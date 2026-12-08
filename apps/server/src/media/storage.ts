@@ -1,0 +1,89 @@
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+export class MediaStorage {
+  readonly uploadsDir: string;
+  readonly assetsDir: string;
+  readonly previewsDir: string;
+
+  constructor(readonly dataDir: string) {
+    for (const name of ['uploads', 'assets', 'previews']) mkdirSync(resolve(dataDir, name), { recursive: true });
+    this.uploadsDir = realpathSync(resolve(dataDir, 'uploads'));
+    this.assetsDir = realpathSync(resolve(dataDir, 'assets'));
+    this.previewsDir = realpathSync(resolve(dataDir, 'previews'));
+  }
+
+  private safeName(name: string): string {
+    if (!name || name === '.' || name === '..' || basename(name) !== name || name.includes('/') || name.includes('\\') || name.includes('\0')) {
+      throw new Error('Ungültiger Medienpfad.');
+    }
+    return name;
+  }
+
+  uploadPath(name: string): string { return join(this.uploadsDir, this.safeName(name)); }
+  assetPath(name: string): string { return join(this.assetsDir, this.safeName(name)); }
+  previewPath(id: string, mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'): string {
+    return join(this.previewsDir, `${this.safeName(id)}.${mimeType === 'image/png' ? 'png' : 'jpg'}`);
+  }
+
+  private contained(path: string, dir: string): boolean {
+    const rel = relative(realpathSync(dir), path);
+    return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  }
+
+  private resolveFile(path: string, dirs: string[]): string {
+    const absolute = resolve(path);
+    if (!dirs.some((dir) => this.contained(absolute, dir))) throw new Error('Ungültiger Medienpfad.');
+    // Never serve a symlink that can point beyond the media directory.
+    if (existsSync(absolute) && !dirs.some((dir) => this.contained(realpathSync(absolute), dir))) {
+      throw new Error('Ungültiger Medienpfad.');
+    }
+    return absolute;
+  }
+
+  resolveAssetPath(path: string): string { return this.resolveFile(path, [this.assetsDir]); }
+
+  deleteFile(path: string): void {
+    const target = this.resolveFile(path, [this.uploadsDir, this.assetsDir, this.previewsDir]);
+    if (existsSync(target)) {
+      if (!lstatSync(target).isFile()) throw new Error('Ungültiger Medienpfad.');
+      unlinkSync(target);
+    }
+  }
+
+  writePreview(id: string, data: Buffer, mimeType: 'image/jpeg' | 'image/png'): string {
+    const path = this.previewPath(id, mimeType);
+    const previous = this.previewPath(id, mimeType === 'image/png' ? 'image/jpeg' : 'image/png');
+    this.deleteFile(previous);
+    // Refuse symlink overwrite, including one installed between requests.
+    if (existsSync(path) && !lstatSync(path).isFile()) throw new Error('Ungültiger Medienpfad.');
+    this.resolveFile(path, [this.previewsDir]);
+    writeFileSync(path, data, { flag: 'w' });
+    return path;
+  }
+
+  findPreview(id: string): { path: string; mimeType: 'image/jpeg' | 'image/png' } | null {
+    for (const mimeType of ['image/jpeg', 'image/png'] as const) {
+      const path = this.previewPath(id, mimeType);
+      if (existsSync(path)) {
+        this.resolveFile(path, [this.previewsDir]);
+        if (statSync(path).isFile()) return { path, mimeType };
+      }
+    }
+    return null;
+  }
+
+  readPreview(id: string): { data: Buffer; mimeType: 'image/jpeg' | 'image/png' } | null {
+    const preview = this.findPreview(id);
+    return preview ? { data: readFileSync(preview.path), mimeType: preview.mimeType } : null;
+  }
+
+  measureUsedBytes(): number {
+    const measure = (dir: string): number => readdirSync(dir, { withFileTypes: true }).reduce((total, entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return total + measure(path);
+      return total + (entry.isFile() ? statSync(path).size : 0);
+    }, 0);
+    return [this.uploadsDir, this.assetsDir, this.previewsDir].reduce((total, dir) => total + measure(dir), 0);
+  }
+}
