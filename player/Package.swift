@@ -32,7 +32,12 @@ if hasNDI {
                                swiftSettings: [.unsafeFlags(["-Xcc", "-I" + ndiDir + "/include"])]))
 }
 
-targets.append(.executableTarget(name: "wall-player", dependencies: executableDependencies))
+// A compile-time define instead of `canImport`, which can pick up stale NDI modules from .build.
+targets.append(.executableTarget(
+    name: "wall-player",
+    dependencies: executableDependencies,
+    swiftSettings: hasNDI ? [.define("WALL_PLAYER_NDI")] : []
+))
 
 let package = Package(
     name: "WallPlayer",

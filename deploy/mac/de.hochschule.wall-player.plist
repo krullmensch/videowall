@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: install-player.sh replaces __HOME__ with the user's home directory. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>de.hochschule.wall-player</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/wall-player</string>
+        <string>--config</string>
+        <string>__HOME__/Library/Application Support/wall-player/config.json</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/wall-player.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/wall-player.log</string>
+</dict>
+</plist>

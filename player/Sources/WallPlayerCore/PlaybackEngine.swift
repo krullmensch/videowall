@@ -90,6 +90,9 @@ public final class PlaybackEngine {
         self.sink = sink
         self.clock = clock
         self.blackFrames = (0..<3).map { _ in PlaybackEngine.makeBlackFrame() }
+        // The first slice compiles the CoreImage/Metal pipeline (~100 ms). Do it now so it neither
+        // stalls a tick nor shows up in maxSliceMillis.
+        _ = try? slicer.slice(PlaybackEngine.makeBlackFrame(width: 3240, height: 1920))
 
         player.isMuted = true
         player.actionAtItemEnd = .advance
@@ -119,6 +122,15 @@ public final class PlaybackEngine {
 
     public var stats: Stats {
         queue.sync { currentStats }
+    }
+
+    /// Returns the current stats and starts a new interval for `intervalMaxSliceMillis`.
+    public func reportStats() -> Stats {
+        queue.sync {
+            let snapshot = currentStats
+            currentStats.intervalMaxSliceMillis = 0
+            return snapshot
+        }
     }
 
     public func start() {
@@ -170,7 +182,9 @@ public final class PlaybackEngine {
         }
 
         let frames: [CVPixelBuffer]
-        if let entry = currentEntry() {
+        let entry = currentEntry()
+        currentStats.currentFile = entry?.url.lastPathComponent
+        if let entry {
             if let newFrames = copyAndSlice(from: entry.output) {
                 frames = newFrames
                 lastFrames = newFrames
@@ -207,6 +221,7 @@ public final class PlaybackEngine {
             let frames = try slicer.slice(pixelBuffer)
             let millis = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
             currentStats.maxSliceMillis = max(currentStats.maxSliceMillis, millis)
+            currentStats.intervalMaxSliceMillis = max(currentStats.intervalMaxSliceMillis, millis)
             return frames
         } catch {
             if !loggedSliceError {
@@ -342,14 +357,14 @@ public final class PlaybackEngine {
         FileHandle.standardError.write(Data("wall-player: \(message)\n".utf8))
     }
 
-    private static func makeBlackFrame() -> CVPixelBuffer {
+    private static func makeBlackFrame(width: Int = 1920, height: Int = 1080) -> CVPixelBuffer {
         let attributes: [String: Any] = [
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
             kCVPixelBufferMetalCompatibilityKey as String: true,
         ]
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
-            kCFAllocatorDefault, 1920, 1080, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer
+            kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer
         )
         guard status == kCVReturnSuccess, let buffer else {
             fatalError("could not allocate black frame (CVReturn \(status))")
@@ -358,10 +373,10 @@ public final class PlaybackEngine {
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
         let base = CVPixelBufferGetBaseAddress(buffer)!
-        for row in 0..<1080 {
+        for row in 0..<height {
             // BGRA little endian: B=0, G=0, R=0, A=255.
-            let pixels = (base + row * bytesPerRow).bindMemory(to: UInt32.self, capacity: 1920)
-            for column in 0..<1920 {
+            let pixels = (base + row * bytesPerRow).bindMemory(to: UInt32.self, capacity: width)
+            for column in 0..<width {
                 pixels[column] = 0xFF00_0000
             }
         }

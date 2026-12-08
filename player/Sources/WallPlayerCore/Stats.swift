@@ -10,6 +10,10 @@ public struct Stats: Equatable {
     public var blackFrames: Int = 0
     /// Slowest `FrameSlicer.slice` call so far, in milliseconds.
     public var maxSliceMillis: Double = 0
+    /// Slowest slice since the previous `PlaybackEngine.reportStats()` call, in milliseconds.
+    public var intervalMaxSliceMillis: Double = 0
+    /// File name of the item on screen, nil while black frames are sent.
+    public var currentFile: String?
 
     public init() {}
 }
