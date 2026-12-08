@@ -1,0 +1,237 @@
+import type { Asset, Clip, ClipBereich, Timeline } from './types.js';
+
+export const DEFAULT_IMAGE_DURATION_SECONDS = 30;
+const DURATION_TOLERANCE_SECONDS = 0.05;
+
+export type TimelineValidationCode =
+  | 'invalid_version'
+  | 'duplicate_clip_id'
+  | 'invalid_start'
+  | 'invalid_duration'
+  | 'invalid_bereich'
+  | 'invalid_einpassung'
+  | 'invalid_versatz'
+  | 'invalid_in_punkt'
+  | 'unknown_asset'
+  | 'exceeds_source_duration'
+  | 'overlap';
+
+export interface TimelineValidationError {
+  code: TimelineValidationCode;
+  clipId?: string;
+  otherClipId?: string;
+  message: string;
+}
+
+export interface TimelineValidationResult {
+  valid: boolean;
+  errors: TimelineValidationError[];
+}
+
+export function domainsCollide(a: ClipBereich, b: ClipBereich): boolean {
+  return a === 'alle' || b === 'alle' || a === b;
+}
+
+export function clipsOverlap(
+  a: Pick<Clip, 'bereich' | 'start' | 'dauer'>,
+  b: Pick<Clip, 'bereich' | 'start' | 'dauer'>,
+): boolean {
+  if (!domainsCollide(a.bereich, b.bereich)) {
+    return false;
+  }
+  const aEnd = a.start + a.dauer;
+  const bEnd = b.start + b.dauer;
+  return a.start < bEnd && b.start < aEnd;
+}
+
+export function computeTimelineDuration(timeline: Timeline): number {
+  let maxEnd = 0;
+  for (const clip of timeline.clips) {
+    const end = clip.start + clip.dauer;
+    if (end > maxEnd) {
+      maxEnd = end;
+    }
+  }
+  return Math.round(maxEnd * 1000) / 1000;
+}
+
+function isValidBereich(value: unknown): value is ClipBereich {
+  return value === 'alle' || value === 1 || value === 2 || value === 3;
+}
+
+export function validateTimeline(
+  timeline: Timeline,
+  assets: ReadonlyArray<Pick<Asset, 'id' | 'typ' | 'dauer'>>,
+): TimelineValidationResult {
+  const errors: TimelineValidationError[] = [];
+
+  if (!timeline || timeline.version !== 1 || !Array.isArray(timeline.clips)) {
+    return {
+      valid: false,
+      errors: [{ code: 'invalid_version', message: 'Timeline muss Version 1 mit Clip-Liste haben.' }],
+    };
+  }
+
+  const assetMap = new Map(assets.map((asset) => [asset.id, asset]));
+  const seenIds = new Set<string>();
+
+  for (const clip of timeline.clips) {
+    if (!clip.id || seenIds.has(clip.id)) {
+      errors.push({
+        code: 'duplicate_clip_id',
+        clipId: clip.id,
+        message: `Clip-ID "${clip.id}" ist leer oder doppelt vergeben.`,
+      });
+    } else {
+      seenIds.add(clip.id);
+    }
+
+    if (!isValidBereich(clip.bereich)) {
+      errors.push({
+        code: 'invalid_bereich',
+        clipId: clip.id,
+        message: `Ungültiger Bereich für Clip "${clip.id}".`,
+      });
+    }
+
+    if (clip.einpassung !== 'füllen' && clip.einpassung !== 'einpassen') {
+      errors.push({
+        code: 'invalid_einpassung',
+        clipId: clip.id,
+        message: `Ungültige Einpassung für Clip "${clip.id}".`,
+      });
+    }
+
+    if (!Number.isFinite(clip.start) || clip.start < 0) {
+      errors.push({
+        code: 'invalid_start',
+        clipId: clip.id,
+        message: `Startzeit von Clip "${clip.id}" muss >= 0 sein.`,
+      });
+    }
+
+    if (!Number.isFinite(clip.dauer) || clip.dauer <= 0) {
+      errors.push({
+        code: 'invalid_duration',
+        clipId: clip.id,
+        message: `Dauer von Clip "${clip.id}" muss > 0 sein.`,
+      });
+    }
+
+    if (clip.versatz !== undefined) {
+      const { x, y } = clip.versatz;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < -1 || x > 1 || y < -1 || y > 1) {
+        errors.push({
+          code: 'invalid_versatz',
+          clipId: clip.id,
+          message: `Versatz von Clip "${clip.id}" muss zwischen -1 und 1 liegen.`,
+        });
+      }
+    }
+
+    const inPunkt = clip.inPunkt ?? 0;
+    if (!Number.isFinite(inPunkt) || inPunkt < 0) {
+      errors.push({
+        code: 'invalid_in_punkt',
+        clipId: clip.id,
+        message: `In-Punkt von Clip "${clip.id}" muss >= 0 sein.`,
+      });
+    }
+
+    const asset = assetMap.get(clip.assetId);
+    if (!asset) {
+      errors.push({
+        code: 'unknown_asset',
+        clipId: clip.id,
+        message: `Asset "${clip.assetId}" gehört nicht zu diesem Beitrag.`,
+      });
+    } else if (asset.typ === 'video' && typeof asset.dauer === 'number') {
+      if (inPunkt + clip.dauer > asset.dauer + DURATION_TOLERANCE_SECONDS) {
+        errors.push({
+          code: 'exceeds_source_duration',
+          clipId: clip.id,
+          message: `Clip "${clip.id}" überschreitet die Videolänge (${asset.dauer.toFixed(1)} s).`,
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < timeline.clips.length; i++) {
+    for (let j = i + 1; j < timeline.clips.length; j++) {
+      const a = timeline.clips[i];
+      const b = timeline.clips[j];
+      if (clipsOverlap(a, b)) {
+        errors.push({
+          code: 'overlap',
+          clipId: a.id,
+          otherClipId: b.id,
+          message: `Clip "${a.id}" überschneidet sich mit Clip "${b.id}".`,
+        });
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+  };
+}
+
+let clipCounter = 0;
+
+function makeClipId(): string {
+  clipCounter += 1;
+  return `clip-${Date.now().toString(36)}-${clipCounter.toString(36)}`;
+}
+
+export function defaultAssetDuration(asset: Pick<Asset, 'typ' | 'dauer'>): number {
+  if (asset.typ === 'video' && typeof asset.dauer === 'number' && asset.dauer > 0) {
+    return Math.round(asset.dauer * 100) / 100;
+  }
+  return DEFAULT_IMAGE_DURATION_SECONDS;
+}
+
+export function createFullWallClip(
+  asset: Pick<Asset, 'id' | 'typ' | 'dauer'>,
+  start: number = 0,
+): Clip {
+  return {
+    id: makeClipId(),
+    assetId: asset.id,
+    bereich: 'alle',
+    start,
+    dauer: defaultAssetDuration(asset),
+    inPunkt: asset.typ === 'video' ? 0 : undefined,
+    einpassung: 'füllen',
+    versatz: { x: 0, y: 0 },
+  };
+}
+
+export function createThreeMonitorClips(
+  assets: [
+    Pick<Asset, 'id' | 'typ' | 'dauer'>,
+    Pick<Asset, 'id' | 'typ' | 'dauer'>,
+    Pick<Asset, 'id' | 'typ' | 'dauer'>,
+  ],
+  start: number = 0,
+): Clip[] {
+  const duration = Math.min(
+    defaultAssetDuration(assets[0]),
+    defaultAssetDuration(assets[1]),
+    defaultAssetDuration(assets[2]),
+  );
+
+  return ([1, 2, 3] as const).map((monitor, index) => {
+    const asset = assets[index];
+    return {
+      id: makeClipId(),
+      assetId: asset.id,
+      bereich: monitor,
+      start,
+      dauer: duration,
+      inPunkt: asset.typ === 'video' ? 0 : undefined,
+      einpassung: 'füllen',
+      versatz: { x: 0, y: 0 },
+    };
+  });
+}

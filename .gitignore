@@ -6,3 +6,11 @@
 player/Tests/WallPlayerCoreTests/Fixtures/*.mp4
 tools/messversuch/media/
 tools/messversuch/runs/
+node_modules/
+dist/
+.vite/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+

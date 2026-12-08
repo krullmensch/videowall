@@ -1,0 +1,98 @@
+export type AssetTyp = 'video' | 'bild';
+
+export type BeitragStatus =
+  | 'entwurf'
+  | 'eingereicht'
+  | 'freigegeben'
+  | 'abgelehnt'
+  | 'archiviert';
+
+export type RenderStatus =
+  | 'ausstehend'
+  | 'geplant'
+  | 'laeuft'
+  | 'fertig'
+  | 'fehler';
+
+export type ClipBereich = 'alle' | 1 | 2 | 3;
+
+export type ClipEinpassung = 'füllen' | 'einpassen';
+
+export type MonitorRotation = 'cw' | 'ccw';
+
+export interface Versatz {
+  x: number;
+  y: number;
+}
+
+export interface Asset {
+  id: string;
+  beitragId: string;
+  originalName: string;
+  typ: AssetTyp;
+  mimeType: string;
+  breite: number;
+  hoehe: number;
+  dauer?: number;
+  groesseBytes: number;
+  pfad: string;
+  erstelltAm: string;
+}
+
+export interface Clip {
+  id: string;
+  assetId: string;
+  bereich: ClipBereich;
+  start: number;
+  dauer: number;
+  inPunkt?: number;
+  einpassung: ClipEinpassung;
+  versatz?: Versatz;
+}
+
+export interface Timeline {
+  version: 1;
+  clips: Clip[];
+}
+
+export interface Beitrag {
+  id: string;
+  titel: string;
+  einreicherName: string;
+  kontakt?: string;
+  status: BeitragStatus;
+  erstelltAm: string;
+  aktualisiertAm: string;
+  timeline: Timeline;
+  renderStatus: RenderStatus;
+  renderFortschritt?: number;
+  renderFehler?: string;
+  sofortRendern: boolean;
+  dauer: number;
+  vorschauBild?: string;
+}
+
+export interface QueueEintrag {
+  beitragId: string;
+  position: number;
+}
+
+export interface Einstellungen {
+  bezelPx: number;
+  fps: number;
+  notfallBeitragId: string | null;
+  renderFensterStart: string;
+  renderFensterEnde: string;
+  archivZiel: string;
+  drehungProMonitor: [MonitorRotation, MonitorRotation, MonitorRotation];
+}
+
+export interface PlayerStatus {
+  currentBeitragId: string | null;
+  positionSeconds: number;
+  ndiActive: boolean;
+  diskUsedBytes: number;
+  diskFreeBytes: number;
+  hasPreviewImage: boolean;
+  updatedAt: string;
+}
