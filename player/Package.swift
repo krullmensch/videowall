@@ -12,7 +12,7 @@ var products: [Product] = [
 var executableDependencies: [Target.Dependency] = ["WallPlayerCore"]
 var targets: [Target] = [
     .target(name: "WallPlayerCore"),
-    .testTarget(name: "WallPlayerCoreTests", dependencies: ["WallPlayerCore"]),
+    .testTarget(name: "WallPlayerCoreTests", dependencies: ["WallPlayerCore"], exclude: ["Fixtures"]),
 ]
 
 if hasNDI {
