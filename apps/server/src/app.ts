@@ -12,6 +12,8 @@ import { SessionRepo } from './db/sessionRepo.js';
 import { MediaStorage } from './media/storage.js';
 import { registerAdminAuth } from './routes/adminAuth.js';
 import { registerPublicBeitraege } from './routes/publicBeitraege.js';
+import { createFfprobeProber, type MediaProber } from './media/probe.js';
+import { registerTusUploads } from './media/tusPlugin.js';
 
 export interface BuildAppOptions {
   dataDir: string;
@@ -21,6 +23,7 @@ export interface BuildAppOptions {
   staticDir?: string;
   now?: () => Date;
   logger?: boolean;
+  mediaProber?: MediaProber;
 }
 
 export interface AppContext {
@@ -32,6 +35,7 @@ export interface AppContext {
   sessions: SessionRepo;
   storage: MediaStorage;
   now: () => Date;
+  mediaProber: MediaProber;
 }
 
 export type ServerApp = FastifyInstance & { ctx: AppContext };
@@ -50,6 +54,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
       sessions: new SessionRepo(db, () => now().getTime()),
       storage: new MediaStorage(options.dataDir),
       now,
+      mediaProber: options.mediaProber ?? createFfprobeProber(),
     };
     const app = Fastify({ logger: options.logger ?? false }) as unknown as ServerApp;
     app.decorate('ctx', ctx);
@@ -58,6 +63,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     app.get('/api/health', async () => ({ ok: true }));
     registerAdminAuth(app, ctx);
     registerPublicBeitraege(app, ctx);
+    registerTusUploads(app, ctx, ctx.mediaProber);
     return app;
   } catch (error) {
     db.close();
