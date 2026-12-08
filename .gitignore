@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+.superpowers/
+*.xcodeproj
+.DS_Store
+player/Tests/WallPlayerCoreTests/Fixtures/*.mp4
+tools/messversuch/media/
+tools/messversuch/runs/
