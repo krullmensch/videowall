@@ -1,0 +1,208 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import type { Database } from 'better-sqlite3';
+import { readConfig } from '../src/config.js';
+import { hashPassword, verifyPassword } from '../src/auth/password.js';
+import { openDatabase } from '../src/db/schema.js';
+import { BeitraegeRepo } from '../src/db/beitraegeRepo.js';
+import { QueueRepo } from '../src/db/queueRepo.js';
+import { EinstellungenRepo } from '../src/db/einstellungenRepo.js';
+import { PlayerStatusRepo } from '../src/db/playerStatusRepo.js';
+import { SessionRepo } from '../src/db/sessionRepo.js';
+
+let db: Database | undefined;
+
+afterEach(() => {
+  db?.close();
+  db = undefined;
+});
+
+describe('password hashing', () => {
+  it('verifies the right password and rejects a wrong password', () => {
+    const stored = hashPassword('correct horse battery staple');
+    expect(verifyPassword('correct horse battery staple', stored)).toBe(true);
+    expect(verifyPassword('wrong password', stored)).toBe(false);
+  });
+
+  it('uses a fresh salt for each hash of the same password', () => {
+    expect(hashPassword('same password')).not.toBe(hashPassword('same password'));
+  });
+
+  it('rejects malformed stored hashes without throwing', () => {
+    expect(verifyPassword('anything', 'not-a-valid-hash')).toBe(false);
+  });
+});
+
+describe('server configuration', () => {
+  it('uses documented defaults and explicit credentials', () => {
+    const config = readConfig({ ADMIN_PASSWORD: 'admin-secret', DEVICE_TOKEN: 'device-secret' });
+    expect(config).toMatchObject({
+      host: '0.0.0.0',
+      port: 3000,
+      adminPassword: 'admin-secret',
+      deviceToken: 'device-secret',
+    });
+    expect(config.dbPath).toBe(`${config.dataDir}/wall.sqlite`);
+  });
+
+  it('rejects invalid ports and missing credentials', () => {
+    expect(() => readConfig({ ADMIN_PASSWORD: 'a', DEVICE_TOKEN: 'b', PORT: '70000' })).toThrow(/PORT/);
+    expect(() => readConfig({ DEVICE_TOKEN: 'b' })).toThrow(/ADMIN_PASSWORD/);
+    expect(() => readConfig({ ADMIN_PASSWORD: 'a' })).toThrow(/DEVICE_TOKEN/);
+  });
+});
+
+describe('SQLite repositories', () => {
+  it('initializes schema, enables foreign keys, and seeds singleton settings once', () => {
+    db = openDatabase(':memory:', 'first-secret');
+    const settings = new EinstellungenRepo(db);
+
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(settings.get()).toMatchObject({
+      bezelPx: 99,
+      fps: 30,
+      notfallBeitragId: null,
+      renderFensterStart: '01:00',
+      renderFensterEnde: '06:00',
+      archivZiel: '',
+      drehungProMonitor: ['cw', 'cw', 'cw'],
+    });
+    expect(verifyPassword('first-secret', settings.getPasswordHash())).toBe(true);
+  });
+
+  it('keeps seeded settings when an existing database is reopened', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'videowand-sqlite-test-'));
+    const dbPath = join(directory, 'wall.sqlite');
+    let originalHash = '';
+    try {
+      const first = openDatabase(dbPath, 'original-secret');
+      originalHash = new EinstellungenRepo(first).getPasswordHash();
+      expect(first.pragma('journal_mode', { simple: true })).toBe('wal');
+      first.close();
+
+      const reopened = openDatabase(dbPath, 'replacement-secret');
+      const settings = new EinstellungenRepo(reopened);
+      expect(settings.getPasswordHash()).toBe(originalHash);
+      expect(verifyPassword('original-secret', settings.getPasswordHash())).toBe(true);
+      expect(verifyPassword('replacement-secret', settings.getPasswordHash())).toBe(false);
+      expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(7);
+      reopened.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('creates unguessable drafts, persists assets, and cascades asset deletion', () => {
+    db = openDatabase(':memory:', 'secret');
+    const repo = new BeitraegeRepo(db);
+    const draft = repo.createDraft({ titel: 'Testbeitrag', einreicherName: 'Ada', kontakt: 'ada@example.test' });
+
+    expect(draft.id.length).toBeGreaterThanOrEqual(20);
+    expect(draft.status).toBe('entwurf');
+    expect(draft.timeline).toEqual({ version: 1, clips: [] });
+    const asset = repo.addAsset(draft.id, {
+      originalName: 'clip.mp4', typ: 'video', mimeType: 'video/mp4', breite: 1920, hoehe: 1080,
+      dauer: 12.5, groesseBytes: 4096, pfad: '/media/clip.mp4',
+    });
+
+    expect(repo.findById(draft.id)?.assets).toEqual([asset]);
+    expect(repo.listAssets(draft.id)).toEqual([asset]);
+    expect(repo.findAssetById(asset.id)).toEqual(asset);
+    expect(repo.listAll()).toHaveLength(1);
+    expect(repo.listByStatus('entwurf')).toHaveLength(1);
+    expect(repo.updateDraft(draft.id, { titel: 'Updated', kontakt: undefined })?.titel).toBe('Updated');
+    expect(repo.setStatus(draft.id, 'eingereicht')?.status).toBe('eingereicht');
+    expect(repo.setRenderState(draft.id, { renderStatus: 'laeuft', renderFortschritt: 35 })?.renderFortschritt).toBe(35);
+    expect(repo.markSofortRendern(draft.id)?.sofortRendern).toBe(true);
+    expect(repo.deleteById(draft.id)).toBe(true);
+    expect(repo.listAssets(draft.id)).toEqual([]);
+    expect(repo.findAssetById(asset.id)).toBeNull();
+  });
+
+  it('updates and removes assets independently and safely handles missing records', () => {
+    db = openDatabase(':memory:', 'secret');
+    const repo = new BeitraegeRepo(db);
+    const draft = repo.createDraft();
+    const asset = repo.addAsset(draft.id, {
+      originalName: 'still.png', typ: 'bild', mimeType: 'image/png', breite: 800, hoehe: 600,
+      groesseBytes: 128, pfad: '/media/still.png',
+    });
+
+    expect(repo.deleteAsset(asset.id)).toBe(true);
+    expect(repo.deleteAsset(asset.id)).toBe(false);
+    expect(repo.findById('missing')).toBeNull();
+    expect(repo.updateDraft('missing', { titel: 'x' })).toBeNull();
+    expect(repo.setStatus('missing', 'abgelehnt')).toBeNull();
+    expect(repo.setRenderState('missing', { renderStatus: 'fehler' })).toBeNull();
+    expect(repo.markSofortRendern('missing')).toBeNull();
+    expect(repo.deleteById('missing')).toBe(false);
+  });
+
+  it('updates queue order, play-now state, and revision only for actual changes', () => {
+    db = openDatabase(':memory:', 'secret');
+    const beitragRepo = new BeitraegeRepo(db);
+    const queue = new QueueRepo(db);
+    const one = beitragRepo.createDraft().id;
+    const two = beitragRepo.createDraft().id;
+    const three = beitragRepo.createDraft().id;
+
+    expect(queue.appendIfAbsent(one).revision).toBe(1);
+    expect(queue.appendIfAbsent(one).revision).toBe(1);
+    expect(queue.appendIfAbsent(two).revision).toBe(2);
+    expect(queue.replaceOrder([two, one, three])).toMatchObject({ items: [two, one, three], revision: 3 });
+    expect(queue.setPlayNow(three)).toMatchObject({ playNow: three, revision: 4 });
+    expect(queue.remove(one)).toMatchObject({ items: [two, three], playNow: three, revision: 5 });
+    expect(queue.remove(three)).toMatchObject({ items: [two], playNow: null, revision: 6 });
+    expect(queue.remove('missing').revision).toBe(6);
+    expect(queue.list()).toEqual([two]);
+  });
+
+  it('updates singleton settings while preserving omitted values and password hash', () => {
+    db = openDatabase(':memory:', 'secret');
+    const repo = new EinstellungenRepo(db);
+    const hash = repo.getPasswordHash();
+    expect(repo.update({ bezelPx: 125, drehungProMonitor: ['ccw', 'cw', 'ccw'] })).toMatchObject({
+      bezelPx: 125,
+      fps: 30,
+      drehungProMonitor: ['ccw', 'cw', 'ccw'],
+    });
+    repo.setPasswordHash('replacement-hash');
+    expect(repo.getPasswordHash()).toBe('replacement-hash');
+    expect(repo.update({ archivZiel: '/archive' }).bezelPx).toBe(125);
+    expect(hash).not.toBe('');
+  });
+
+  it('stores and reads the singleton player heartbeat', () => {
+    db = openDatabase(':memory:', 'secret');
+    const repo = new PlayerStatusRepo(db);
+    expect(repo.get()).toBeNull();
+    const saved = repo.saveHeartbeat({
+      currentBeitragId: 'contribution-1', positionSeconds: 42.25, ndiActive: true,
+      diskUsedBytes: 1000, diskFreeBytes: 2000, hasPreviewImage: true,
+    });
+    expect(saved).toMatchObject({
+      currentBeitragId: 'contribution-1', positionSeconds: 42.25, ndiActive: true,
+      diskUsedBytes: 1000, diskFreeBytes: 2000, hasPreviewImage: true,
+    });
+    expect(Date.parse(saved.updatedAt)).not.toBeNaN();
+    expect(repo.get()).toEqual(saved);
+  });
+
+  it('expires sessions and allows explicit deletion', () => {
+    db = openDatabase(':memory:', 'secret');
+    let now = 1_000;
+    const repo = new SessionRepo(db, () => now);
+    const token = repo.create(500);
+    expect(token.length).toBeGreaterThanOrEqual(32);
+    expect(repo.isValid(token)).toBe(true);
+    expect(repo.isValid('unknown')).toBe(false);
+    now += 501;
+    expect(repo.isValid(token)).toBe(false);
+
+    const next = repo.create(500);
+    repo.delete(next);
+    expect(repo.isValid(next)).toBe(false);
+  });
+});
