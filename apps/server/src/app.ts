@@ -14,6 +14,10 @@ import { registerAdminAuth } from './routes/adminAuth.js';
 import { registerPublicBeitraege } from './routes/publicBeitraege.js';
 import { createFfprobeProber, type MediaProber } from './media/probe.js';
 import { registerTusUploads } from './media/tusPlugin.js';
+import { registerAdminBeitraege } from './routes/adminBeitraege.js';
+import { registerAdminQueue } from './routes/adminQueue.js';
+import { registerAdminEinstellungen } from './routes/adminEinstellungen.js';
+import { registerDeviceRoutes } from './routes/device.js';
 
 export interface BuildAppOptions {
   dataDir: string;
@@ -50,7 +54,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
       beitraege: new BeitraegeRepo(db),
       queue: new QueueRepo(db),
       einstellungen: new EinstellungenRepo(db),
-      playerStatus: new PlayerStatusRepo(db),
+      playerStatus: new PlayerStatusRepo(db, now),
       sessions: new SessionRepo(db, () => now().getTime()),
       storage: new MediaStorage(options.dataDir),
       now,
@@ -63,6 +67,10 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     app.get('/api/health', async () => ({ ok: true }));
     registerAdminAuth(app, ctx);
     registerPublicBeitraege(app, ctx);
+    registerAdminBeitraege(app, ctx);
+    registerAdminQueue(app, ctx);
+    registerAdminEinstellungen(app, ctx);
+    registerDeviceRoutes(app, ctx, options.deviceToken);
     registerTusUploads(app, ctx, ctx.mediaProber);
     return app;
   } catch (error) {

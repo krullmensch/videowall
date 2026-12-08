@@ -21,10 +21,10 @@ function mapStatus(row: PlayerStatusRow): PlayerStatus {
 }
 
 export class PlayerStatusRepo {
-  constructor(private readonly db: Database.Database) {}
+  constructor(private readonly db: Database.Database, private readonly now: () => Date = () => new Date()) {}
 
   saveHeartbeat(input: HeartbeatInput): PlayerStatus {
-    const updatedAt = new Date().toISOString();
+    const updatedAt = this.now().toISOString();
     this.db.prepare(`
       INSERT INTO player_status
         (singleton, current_beitrag_id, position_seconds, ndi_active, disk_used_bytes,

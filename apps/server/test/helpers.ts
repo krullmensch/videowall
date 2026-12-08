@@ -2,12 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { buildApp } from '../src/app.js';
+import { buildApp, type BuildAppOptions } from '../src/app.js';
 
 export const TEST_ADMIN_PASSWORD = 'test-admin-password';
 export const TEST_DEVICE_TOKEN = 'test-device-token';
 
-export async function createTestApp(): Promise<{
+export async function createTestApp(overrides: Partial<BuildAppOptions> = {}): Promise<{
   app: FastifyInstance & { ctx: Awaited<ReturnType<typeof buildApp>>['ctx'] };
   tempDir: string;
   cleanup: () => Promise<void>;
@@ -22,6 +22,7 @@ export async function createTestApp(): Promise<{
       adminPassword: TEST_ADMIN_PASSWORD,
       deviceToken: TEST_DEVICE_TOKEN,
       logger: false,
+      ...overrides,
     });
   } catch (error) {
     rmSync(tempDir, { recursive: true, force: true });

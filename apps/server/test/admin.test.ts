@@ -1,0 +1,151 @@
+import { existsSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createTestApp } from './helpers.js';
+
+type T = Awaited<ReturnType<typeof createTestApp>>;
+
+describe('admin routes', () => {
+  let t: T;
+  let cookie: string;
+  beforeEach(async () => { t = await createTestApp(); cookie = await t.loginAdmin(); });
+  afterEach(async () => { await t.cleanup(); });
+
+  const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: object) =>
+    t.app.inject({ method, url, payload, headers: { cookie } });
+  const dashboard = async () => (await call('GET', '/api/admin/dashboard')).json();
+
+  function submitted(titel = 'T'): string {
+    const b = t.app.ctx.beitraege.createDraft({ titel, einreicherName: 'N' });
+    t.app.ctx.beitraege.setStatus(b.id, 'eingereicht');
+    return b.id;
+  }
+  function rendered(): string {
+    const id = submitted();
+    t.app.ctx.beitraege.setStatus(id, 'freigegeben');
+    t.app.ctx.beitraege.setRenderState(id, { renderStatus: 'fertig', renderFortschritt: 100 });
+    return id;
+  }
+
+  it('rejects all admin endpoints without cookie', async () => {
+    const routes: Array<['GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', string]> = [
+      ['GET', '/api/admin/dashboard'], ['GET', '/api/admin/player/preview'],
+      ['POST', '/api/admin/beitraege/x/freigeben'], ['POST', '/api/admin/beitraege/x/ablehnen'],
+      ['POST', '/api/admin/beitraege/x/sofort-rendern'], ['POST', '/api/admin/beitraege/x/archivieren'],
+      ['DELETE', '/api/admin/beitraege/x'], ['PUT', '/api/admin/queue'], ['POST', '/api/admin/queue/play-now'],
+      ['DELETE', '/api/admin/queue/x'], ['GET', '/api/admin/einstellungen'], ['PATCH', '/api/admin/einstellungen'],
+    ];
+    for (const [method, url] of routes) {
+      const res = await t.app.inject({ method, url, payload: method === 'GET' || method === 'DELETE' ? undefined : {} });
+      expect(res.statusCode, `${method} ${url}`).toBe(401);
+    }
+  });
+
+  it('approves into render list but not queue', async () => {
+    const id = submitted();
+    expect((await dashboard()).eingang).toHaveLength(1);
+    const res = await call('POST', `/api/admin/beitraege/${id}/freigeben`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().beitrag).toMatchObject({ status: 'freigegeben', renderStatus: 'geplant', renderFortschritt: 0 });
+    const d = await dashboard();
+    expect(d.renderListe.map((b: { id: string }) => b.id)).toEqual([id]);
+    expect(d.renderListe[0].renderStatus).toBe('geplant');
+    expect(d.queue).toEqual([]);
+    expect(d.eingang).toEqual([]);
+    expect((await call('POST', `/api/admin/beitraege/${id}/freigeben`)).statusCode).toBe(409);
+    expect((await call('POST', '/api/admin/beitraege/nope/freigeben')).statusCode).toBe(404);
+  });
+
+  it('rejects queue changes for unrendered contributions without mutation', async () => {
+    const id = submitted();
+    await call('POST', `/api/admin/beitraege/${id}/freigeben`);
+    const before = t.app.ctx.queue.getPlaylistState();
+    expect((await call('PUT', '/api/admin/queue', { beitragIds: [id] })).statusCode).toBe(400);
+    const notApproved = submitted('x');
+    expect((await call('PUT', '/api/admin/queue', { beitragIds: [notApproved] })).statusCode).toBe(400);
+    expect((await call('PUT', '/api/admin/queue', { beitragIds: 'x' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/admin/queue/play-now', { beitragId: id })).statusCode).toBe(400);
+    expect(t.app.ctx.queue.getPlaylistState()).toEqual(before);
+  });
+
+  it('reorders, plays now and removes rendered contributions', async () => {
+    const a = rendered();
+    const b = rendered();
+    t.app.ctx.queue.appendIfAbsent(a);
+    t.app.ctx.queue.appendIfAbsent(b);
+    const rev = t.app.ctx.queue.getPlaylistState().revision;
+    expect((await call('PUT', '/api/admin/queue', { beitragIds: [a, a] })).statusCode).toBe(400);
+    const put = await call('PUT', '/api/admin/queue', { beitragIds: [b, a] });
+    expect(put.statusCode).toBe(200);
+    expect(put.json().playlist).toMatchObject({ items: [b, a], revision: rev + 1 });
+    const play = await call('POST', '/api/admin/queue/play-now', { beitragId: a });
+    expect(play.json().playlist).toMatchObject({ playNow: a, revision: rev + 2 });
+    const del = await call('DELETE', `/api/admin/queue/${a}`);
+    expect(del.json().playlist.items).toEqual([b]);
+    expect(del.json().playlist.playNow).toBeNull();
+    expect((await dashboard()).queue.map((q: { beitrag: { id: string } }) => q.beitrag.id)).toEqual([b]);
+  });
+
+  it('handles sofort-rendern, ablehnen, archivieren and delete', async () => {
+    const e = submitted();
+    expect((await call('POST', `/api/admin/beitraege/${e}/sofort-rendern`)).statusCode).toBe(409);
+    await call('POST', `/api/admin/beitraege/${e}/freigeben`);
+    const so = await call('POST', `/api/admin/beitraege/${e}/sofort-rendern`);
+    expect(so.statusCode).toBe(200);
+    expect(so.json().beitrag).toMatchObject({ sofortRendern: true, renderStatus: 'geplant' });
+    expect((await call('POST', '/api/admin/beitraege/nope/sofort-rendern')).statusCode).toBe(404);
+
+    const rej = await call('POST', `/api/admin/beitraege/${e}/ablehnen`);
+    expect(rej.json().beitrag.status).toBe('abgelehnt');
+    expect((await dashboard()).abgelehnte).toHaveLength(1);
+
+    const r = rendered();
+    t.app.ctx.queue.appendIfAbsent(r);
+    t.app.ctx.einstellungen.update({ notfallBeitragId: r });
+    const arch = await call('POST', `/api/admin/beitraege/${r}/archivieren`);
+    expect(arch.json().beitrag.status).toBe('archiviert');
+    expect(t.app.ctx.queue.list()).toEqual([]);
+    expect(t.app.ctx.einstellungen.get().notfallBeitragId).toBeNull();
+    expect((await dashboard()).archivierte).toHaveLength(1);
+
+    const d = rendered();
+    t.app.ctx.queue.appendIfAbsent(d);
+    const pfad = t.app.ctx.storage.assetPath('del.png');
+    writeFileSync(pfad, 'x');
+    t.app.ctx.beitraege.addAsset(d, { originalName: 'a.png', typ: 'bild', mimeType: 'image/png', breite: 1, hoehe: 1, groesseBytes: 1, pfad });
+    const prev = t.app.ctx.storage.writePreview(d, Buffer.from('p'), 'image/png');
+    expect((await call('DELETE', `/api/admin/beitraege/${d}`)).json()).toEqual({ ok: true });
+    expect(existsSync(pfad)).toBe(false);
+    expect(existsSync(prev)).toBe(false);
+    expect(t.app.ctx.beitraege.findById(d)).toBeNull();
+    expect(t.app.ctx.queue.list()).toEqual([]);
+    expect((await call('DELETE', `/api/admin/beitraege/${d}`)).statusCode).toBe(404);
+  });
+
+  it('patches and validates einstellungen', async () => {
+    const ok = await call('PATCH', '/api/admin/einstellungen', {
+      bezelPx: 20, fps: 25, drehungProMonitor: ['ccw', 'cw', 'ccw'], renderFensterStart: '22:30', renderFensterEnde: '06:00', archivZiel: '/tmp/x',
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ bezelPx: 20, fps: 25, drehungProMonitor: ['ccw', 'cw', 'ccw'], renderFensterStart: '22:30', renderFensterEnde: '06:00', archivZiel: '/tmp/x' });
+    expect((await call('GET', '/api/admin/einstellungen')).json().bezelPx).toBe(20);
+
+    const before = t.app.ctx.einstellungen.get();
+    const unrendered = submitted();
+    t.app.ctx.beitraege.setStatus(unrendered, 'freigegeben');
+    const bad: object[] = [
+      { bezelPx: -5 }, { bezelPx: 1.5 }, { fps: 10 }, { fps: 61 }, { drehungProMonitor: ['cw', 'cw'] },
+      { drehungProMonitor: ['cw', 'cw', 'x'] }, { renderFensterStart: '25:00' }, { renderFensterEnde: '7:00' },
+      { notfallBeitragId: unrendered }, { notfallBeitragId: 'nope' }, { archivZiel: 5 },
+    ];
+    for (const payload of bad) expect((await call('PATCH', '/api/admin/einstellungen', payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    expect(t.app.ctx.einstellungen.get()).toEqual(before);
+
+    const good = rendered();
+    expect((await call('PATCH', '/api/admin/einstellungen', { notfallBeitragId: good })).json().notfallBeitragId).toBe(good);
+    expect((await call('PATCH', '/api/admin/einstellungen', { notfallBeitragId: null })).json().notfallBeitragId).toBeNull();
+  });
+
+  it('returns 404 for player preview before heartbeat', async () => {
+    expect((await call('GET', '/api/admin/player/preview')).statusCode).toBe(404);
+  });
+});
