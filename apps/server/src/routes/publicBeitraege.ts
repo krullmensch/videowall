@@ -1,0 +1,154 @@
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import type { FastifyInstance } from 'fastify';
+import { computeTimelineDuration, validateTimeline } from '@videowand/shared';
+import type { Beitrag, BeitragDetailResponse, Timeline } from '@videowand/shared';
+import type { AppContext } from '../app.js';
+import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
+
+const toDetail = ({ assets, ...beitrag }: BeitragMitAssets): BeitragDetailResponse => ({ beitrag, assets });
+const isEditable = (status: Beitrag['status']): boolean => status === 'entwurf' || status === 'eingereicht';
+const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
+const NOT_EDITABLE = { error: 'Beitrag kann nicht mehr bearbeitet werden.' };
+
+function parseRange(header: string, size: number): { start: number; end: number } | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start: number;
+  let end: number;
+  if (m[1] === '') {
+    const suffix = Number(m[2]);
+    if (suffix <= 0) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start >= size || start > end) return null;
+  return { start, end };
+}
+
+function removeFile(ctx: AppContext, pfad: string): void {
+  try { ctx.storage.deleteFile(pfad); } catch { /* already missing */ }
+}
+
+export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): void {
+  app.get('/api/einstellungen/public', async () => {
+    const { bezelPx, fps } = ctx.einstellungen.get();
+    return { bezelPx, fps };
+  });
+
+  app.post('/api/beitraege', async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    for (const key of ['titel', 'einreicherName', 'kontakt']) {
+      if (body[key] !== undefined && typeof body[key] !== 'string') return reply.code(400).send({ error: `${key} muss ein Text sein.` });
+    }
+    const created = ctx.beitraege.createDraft({
+      titel: body.titel as string | undefined,
+      einreicherName: body.einreicherName as string | undefined,
+      kontakt: body.kontakt as string | undefined,
+    });
+    return reply.code(201).send(toDetail(created));
+  });
+
+  app.get('/api/beitraege/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const found = ctx.beitraege.findById(id);
+    if (!found) return reply.code(404).send(NOT_FOUND);
+    return toDetail(found);
+  });
+
+  app.patch('/api/beitraege/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    for (const key of ['titel', 'einreicherName', 'kontakt']) {
+      if (body[key] !== undefined && typeof body[key] !== 'string') return reply.code(400).send({ error: `${key} muss ein Text sein.` });
+    }
+    const patch: { titel?: string; einreicherName?: string; kontakt?: string; timeline?: Timeline; dauer?: number } = {};
+    if (body.titel !== undefined) patch.titel = body.titel as string;
+    if (body.einreicherName !== undefined) patch.einreicherName = body.einreicherName as string;
+    if (body.kontakt !== undefined) patch.kontakt = body.kontakt as string;
+    if (body.timeline !== undefined) {
+      const timeline = body.timeline as Timeline;
+      const result = validateTimeline(timeline, existing.assets);
+      if (!result.valid) return reply.code(400).send({ error: 'Ungültige Timeline.', errors: result.errors });
+      patch.timeline = timeline;
+      patch.dauer = computeTimelineDuration(timeline);
+    }
+    const updated = ctx.beitraege.updateDraft(id, patch);
+    if (!updated) return reply.code(404).send(NOT_FOUND);
+    return toDetail(updated);
+  });
+
+  app.post('/api/beitraege/:id/einreichen', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    if (existing.titel.trim().length === 0) return reply.code(400).send({ error: 'Bitte einen Titel angeben.' });
+    if (existing.einreicherName.trim().length === 0) return reply.code(400).send({ error: 'Bitte deinen Namen angeben.' });
+    if (existing.timeline.clips.length === 0) return reply.code(400).send({ error: 'Die Timeline enthält keine Clips.' });
+    const result = validateTimeline(existing.timeline, existing.assets);
+    if (!result.valid) return reply.code(400).send({ error: 'Ungültige Timeline.', errors: result.errors });
+    ctx.beitraege.updateDraft(id, { dauer: computeTimelineDuration(existing.timeline) });
+    const updated = ctx.beitraege.setStatus(id, 'eingereicht');
+    if (!updated) return reply.code(404).send(NOT_FOUND);
+    return toDetail(updated);
+  });
+
+  app.post('/api/beitraege/:id/zurueckziehen', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    for (const a of existing.assets) removeFile(ctx, a.pfad);
+    ctx.beitraege.deleteById(id);
+    return { ok: true };
+  });
+
+  app.delete('/api/beitraege/:id/assets/:assetId', async (request, reply) => {
+    const { id, assetId } = request.params as { id: string; assetId: string };
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    const asset = ctx.beitraege.findAssetById(assetId);
+    if (!asset || asset.beitragId !== id) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    if (existing.timeline.clips.some((c) => c.assetId === assetId)) {
+      return reply.code(409).send({ error: 'Datei wird noch in der Timeline verwendet.' });
+    }
+    removeFile(ctx, asset.pfad);
+    ctx.beitraege.deleteAsset(assetId);
+    return { ok: true };
+  });
+
+  app.get('/api/assets/:assetId/file', async (request, reply) => {
+    const { assetId } = request.params as { assetId: string };
+    const asset = ctx.beitraege.findAssetById(assetId);
+    if (!asset) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    let resolved: string;
+    try { resolved = ctx.storage.resolveAssetPath(asset.pfad); } catch { return reply.code(404).send({ error: 'Datei nicht gefunden.' }); }
+    if (!existsSync(resolved)) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    const size = statSync(resolved).size;
+    reply.header('Accept-Ranges', 'bytes').header('Content-Type', asset.mimeType);
+    const rangeHeader = request.headers.range;
+    if (rangeHeader) {
+      const range = parseRange(rangeHeader, size);
+      if (!range) return reply.code(416).header('Content-Range', `bytes */${size}`).send();
+      return reply.code(206)
+        .header('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
+        .header('Content-Length', range.end - range.start + 1)
+        .send(createReadStream(resolved, { start: range.start, end: range.end }));
+    }
+    return reply.code(200).header('Content-Length', size).send(createReadStream(resolved));
+  });
+
+  app.get('/api/beitraege/:id/preview', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const preview = ctx.storage.readPreview(id);
+    if (!preview) return reply.code(404).send({ error: 'Vorschau nicht gefunden.' });
+    return reply.code(200).header('Content-Type', preview.mimeType).send(preview.data);
+  });
+}

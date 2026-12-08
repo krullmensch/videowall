@@ -11,6 +11,7 @@ import { PlayerStatusRepo } from './db/playerStatusRepo.js';
 import { SessionRepo } from './db/sessionRepo.js';
 import { MediaStorage } from './media/storage.js';
 import { registerAdminAuth } from './routes/adminAuth.js';
+import { registerPublicBeitraege } from './routes/publicBeitraege.js';
 
 export interface BuildAppOptions {
   dataDir: string;
@@ -56,6 +57,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     app.addHook('onClose', async () => { db.close(); });
     app.get('/api/health', async () => ({ ok: true }));
     registerAdminAuth(app, ctx);
+    registerPublicBeitraege(app, ctx);
     return app;
   } catch (error) {
     db.close();
