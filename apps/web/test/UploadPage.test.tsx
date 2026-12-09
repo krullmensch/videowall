@@ -1,0 +1,166 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import type { Asset, Beitrag } from '@videowand/shared';
+import * as api from '../src/api/client';
+import { App } from '../src/App';
+
+vi.mock('../src/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/api/client')>();
+  return {
+    ...actual,
+    getPublicEinstellungen: vi.fn(),
+    createBeitrag: vi.fn(),
+    getBeitrag: vi.fn(),
+    updateBeitrag: vi.fn(),
+    einreichen: vi.fn(),
+    zurueckziehen: vi.fn(),
+    deleteAsset: vi.fn(),
+    uploadAssetWithTus: vi.fn(),
+  };
+});
+
+const SAMPLE_ASSET: Asset = {
+  id: 'asset-1',
+  beitragId: 'b-1',
+  originalName: 'plakat.png',
+  typ: 'bild',
+  mimeType: 'image/png',
+  breite: 3438,
+  hoehe: 1920,
+  groesseBytes: 123456,
+  pfad: '/tmp/plakat.png',
+  erstelltAm: '2026-12-09T10:00:00.000Z',
+};
+
+const DRAFT_BEITRAG: Beitrag = {
+  id: 'b-1',
+  titel: '',
+  einreicherName: '',
+  status: 'entwurf',
+  erstelltAm: '2026-12-09T10:00:00.000Z',
+  aktualisiertAm: '2026-12-09T10:00:00.000Z',
+  timeline: { version: 1, clips: [] },
+  renderStatus: 'ausstehend',
+  sofortRendern: false,
+  dauer: 0,
+};
+
+describe('UploadPage & StatusPage', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
+  });
+
+  it('validates missing title and submitter before calling einreichen', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Bitte gib einen Titel an.');
+    expect(api.einreichen).not.toHaveBeenCalled();
+
+    await user.type(screen.getByLabelText(/Titel/i), 'Semesterfilm');
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Bitte gib deinen Namen an.');
+    expect(api.einreichen).not.toHaveBeenCalled();
+  });
+
+  it('submits contribution with clip and shows private status link on /beitrag/:id', async () => {
+    const user = userEvent.setup();
+    const submittedBeitrag: Beitrag = {
+      ...DRAFT_BEITRAG,
+      titel: 'Semesterfilm',
+      einreicherName: 'Mara Muster',
+      status: 'eingereicht',
+      dauer: 30,
+      timeline: {
+        version: 1,
+        clips: [
+          {
+            id: 'c-1',
+            assetId: SAMPLE_ASSET.id,
+            bereich: 'alle',
+            start: 0,
+            dauer: 30,
+            einpassung: 'füllen',
+          },
+        ],
+      },
+    };
+
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    vi.mocked(api.uploadAssetWithTus).mockReturnValue({
+      promise: Promise.resolve(SAMPLE_ASSET.id),
+      abort: vi.fn(),
+    });
+    vi.mocked(api.getBeitrag)
+      .mockResolvedValueOnce({ beitrag: DRAFT_BEITRAG, assets: [SAMPLE_ASSET] })
+      .mockResolvedValue({ beitrag: submittedBeitrag, assets: [SAMPLE_ASSET] });
+    vi.mocked(api.updateBeitrag).mockResolvedValue({ beitrag: submittedBeitrag, assets: [SAMPLE_ASSET] });
+    vi.mocked(api.einreichen).mockResolvedValue({ beitrag: submittedBeitrag, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await user.type(screen.getByLabelText(/Titel/i), 'Semesterfilm');
+    await user.type(screen.getByLabelText(/Dein Name/i), 'Mara Muster');
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['pngdata'], 'plakat.png', { type: 'image/png' });
+    await user.upload(fileInput, file);
+
+    await screen.findByText('plakat.png');
+    await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+
+    await waitFor(() => expect(api.einreichen).toHaveBeenCalledWith('b-1'));
+    expect(await screen.findByText(/Privater Status-Link/i)).toBeInTheDocument();
+    expect(screen.getByText(/\/beitrag\/b-1$/)).toBeInTheDocument();
+  });
+
+  it('shows read-only notice and hides edit/withdraw buttons on StatusPage when approved', async () => {
+    const approvedBeitrag: Beitrag = {
+      ...DRAFT_BEITRAG,
+      titel: 'Freigegebenes Werk',
+      einreicherName: 'Timo Test',
+      status: 'freigegeben',
+      renderStatus: 'fertig',
+      dauer: 30,
+      timeline: {
+        version: 1,
+        clips: [
+          {
+            id: 'c-1',
+            assetId: SAMPLE_ASSET.id,
+            bereich: 'alle',
+            start: 0,
+            dauer: 30,
+            einpassung: 'füllen',
+          },
+        ],
+      },
+    };
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: approvedBeitrag, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Änderungen speichern/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Beitrag zurückziehen/i })).not.toBeInTheDocument();
+  });
+});
