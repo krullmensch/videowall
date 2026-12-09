@@ -150,6 +150,7 @@ function MonitorPreview({ channel }: { channel: InstagramChannel }) {
       className="monitor-preview"
       data-testid={`monitor-preview-${channel.id}`}
       data-preset={channel.presetId}
+      role="img"
       aria-label="Schematische Vorschau der drei Monitore"
       style={{ '--zoom': config.zoomFactor } as CSSProperties}
     >
@@ -470,9 +471,11 @@ export function InstagramStoriesTab({ busy, onBusy, onError, onNotice }: Instagr
     void act(async () => {
       const result = await syncInstagramNow();
       await load();
-      const stories = result.newStories === 1 ? '1 neue Story' : `${result.newStories} neue Stories`;
+      const newStories = result.channels.reduce((sum, c) => sum + c.newStories, 0);
+      const expiredStories = result.channels.reduce((sum, c) => sum + c.expiredStories, 0);
+      const stories = newStories === 1 ? '1 neue Story' : `${newStories} neue Stories`;
       const failed = result.failed > 0 ? `, ${result.failed} Kanal/Kanäle mit Fehler` : '';
-      onNotice(`Abruf abgeschlossen: ${stories}, ${result.expiredStories} abgelaufen${failed}.`);
+      onNotice(`Abruf abgeschlossen: ${stories}, ${expiredStories} abgelaufen${failed}.`);
     });
 
   const handleBlock = (story: InstagramStory) =>
@@ -654,6 +657,8 @@ function StoryRow({
   onToggle: (story: InstagramStory) => void;
 }) {
   const [previewFailed, setPreviewFailed] = useState(false);
+  // A story without a preview yet may get one once rendering progresses; retry the image then.
+  useEffect(() => setPreviewFailed(false), [story.activeRenderId, story.renderStatus]);
   const blocked = story.status === 'blocked';
   const expired = Date.parse(story.expiresAt) <= nowMs;
   return (

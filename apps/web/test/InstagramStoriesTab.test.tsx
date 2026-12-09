@@ -420,19 +420,21 @@ describe('InstagramStoriesTab', () => {
     const user = userEvent.setup();
     const { props } = setup();
     vi.mocked(api.syncInstagramNow).mockResolvedValue({
-      channelsChecked: 3,
-      synced: 3,
+      channels: [
+        { channelId: 'ch-1', status: 'synced', newStories: 1, expiredStories: 1 },
+        { channelId: 'ch-2', status: 'synced', newStories: 1, expiredStories: 0 },
+        { channelId: 'ch-3', status: 'skipped', skippedReason: 'disabled', newStories: 0, expiredStories: 0 },
+      ],
+      synced: 2,
       failed: 0,
-      skipped: 0,
-      newStories: 2,
-      expiredStories: 1,
+      skipped: 1,
     });
 
     await screen.findByRole('article', { name: 'Kanal @digital_hsbi' });
     await user.click(screen.getByRole('button', { name: 'Jetzt synchronisieren' }));
 
     await waitFor(() => expect(api.syncInstagramNow).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith(expect.stringContaining('2 neue Stories')));
+    await waitFor(() => expect(props.onNotice).toHaveBeenCalledWith('Abruf abgeschlossen: 2 neue Stories, 1 abgelaufen.'));
     expect(api.getInstagramOverview).toHaveBeenCalledTimes(2);
   });
 

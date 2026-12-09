@@ -128,13 +128,21 @@ export const updateAdminEinstellungen = (body: UpdateEinstellungenRequest) =>
   request<Einstellungen>('PATCH', '/api/admin/einstellungen', body);
 
 // Admin – Instagram Stories
+/** Wire shape of `POST /api/admin/instagram/sync` (server `SyncSummary`). */
+export interface InstagramSyncChannelResult {
+  channelId: string;
+  status: 'synced' | 'failed' | 'skipped';
+  skippedReason?: string;
+  newStories: number;
+  expiredStories: number;
+  error?: string;
+}
+
 export interface InstagramSyncResult {
-  channelsChecked: number;
+  channels: InstagramSyncChannelResult[];
   synced: number;
   failed: number;
   skipped: number;
-  newStories: number;
-  expiredStories: number;
 }
 
 export const getInstagramOverview = () =>
