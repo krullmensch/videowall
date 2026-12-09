@@ -17,6 +17,9 @@ export interface ServerConfig {
   deviceToken: string;
   /** null when no Instagram variable is set (feature disabled). */
   instagram: InstagramServerConfig | null;
+  archiveRoot: string | null;
+  filebrowserIndexUrl: string | null;
+  filebrowserIndexToken: string | null;
 }
 
 const INSTAGRAM_VARIABLES = ['IG_APP_ID', 'IG_APP_SECRET', 'IG_TOKEN_ENCRYPTION_KEY', 'PUBLIC_BASE_URL'] as const;
@@ -62,5 +65,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     adminPassword,
     deviceToken,
     instagram: readInstagramConfig(env),
+    archiveRoot: env.ARCHIVE_ROOT?.trim() ? resolve(env.ARCHIVE_ROOT.trim()) : null,
+    filebrowserIndexUrl: env.FILEBROWSER_INDEX_URL?.trim() || null,
+    filebrowserIndexToken: env.FILEBROWSER_INDEX_TOKEN?.trim() || null,
   };
 }

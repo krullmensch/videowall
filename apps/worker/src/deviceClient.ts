@@ -1,8 +1,10 @@
-import { createWriteStream, mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import { createReadStream, createWriteStream, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type {
+  DeviceArchiveUploadJobResponse,
+  DeviceHeartbeatRequest,
   DeviceInstagramRenderStatusRequest,
   DevicePlaylistResponse,
   DeviceRenderJobResponse,
@@ -59,6 +61,49 @@ export class DeviceClient {
     return (await res.json()) as DeviceRenderJobResponse;
   }
 
+  async sendHeartbeat(body: DeviceHeartbeatRequest): Promise<unknown> {
+    const res = await this.request('POST', '/api/device/heartbeat', body);
+    return res.json();
+  }
+
+  /** `null` when the server has no archive upload job for the worker (HTTP 204). */
+  async getNextArchiveUpload(): Promise<DeviceArchiveUploadJobResponse | null> {
+    const res = await this.request('GET', '/api/device/archive-uploads/next');
+    if (res.status === 204) return null;
+    return (await res.json()) as DeviceArchiveUploadJobResponse;
+  }
+
+  /** Streams a rendered contribution MP4 to the server using the download/transfer timeout. */
+  async uploadRenderedVideo(beitragId: string, filePath: string): Promise<unknown> {
+    const path = `/api/device/beitraege/${encodeURIComponent(beitragId)}/rendered`;
+    const size = statSync(filePath).size;
+    const stream = createReadStream(filePath);
+    try {
+      const init: RequestInit & { duplex: 'half' } = {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(size),
+        },
+        body: Readable.toWeb(stream) as unknown as BodyInit,
+        duplex: 'half',
+        signal: AbortSignal.timeout(this.downloadTimeoutMs),
+      };
+      const res = await this.fetchImpl(`${this.baseUrl}${path}`, init);
+      await this.throwIfNotOk(res, 'PUT', path);
+      return await this.parseJsonOrEmpty(res);
+    } catch (error) {
+      stream.destroy();
+      throw error;
+    }
+  }
+
+  async reportRenderedVideoMissing(beitragId: string): Promise<unknown> {
+    const res = await this.request('POST', `/api/device/beitraege/${encodeURIComponent(beitragId)}/rendered-missing`);
+    return this.parseJsonOrEmpty(res);
+  }
+
   async reportBeitragStatus(beitragId: string, body: DeviceRenderStatusRequest): Promise<unknown> {
     const res = await this.request('POST', `/api/device/render-jobs/${encodeURIComponent(beitragId)}/status`, body);
     return res.json();
@@ -75,7 +120,15 @@ export class DeviceClient {
 
   /** Streams the story's source media to `<targetPath>.tmp.<pid>` and renames it into place. */
   async downloadStoryMedia(storyId: string, targetPath: string): Promise<void> {
-    const path = `/api/device/instagram/stories/${encodeURIComponent(storyId)}/media`;
+    await this._downloadToFile(`/api/device/instagram/stories/${encodeURIComponent(storyId)}/media`, targetPath);
+  }
+
+  /** Streams a contribution asset to `<targetPath>.tmp.<pid>` and renames it into place. */
+  async downloadAsset(assetId: string, targetPath: string): Promise<void> {
+    await this._downloadToFile(`/api/device/assets/${encodeURIComponent(assetId)}`, targetPath);
+  }
+
+  private async _downloadToFile(path: string, targetPath: string): Promise<void> {
     const res = await this.request('GET', path, undefined, this.downloadTimeoutMs);
     if (!res.body) throw new DeviceApiError(res.status, 'GET', path, 'empty body');
 
@@ -108,15 +161,24 @@ export class DeviceClient {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) {
-      let detail = '';
-      try {
-        detail = (await res.text()).slice(0, 200);
-      } catch {
-        // ignore unreadable error body
-      }
-      throw new DeviceApiError(res.status, method, path, detail);
-    }
+    await this.throwIfNotOk(res, method, path);
     return res;
+  }
+
+  private async throwIfNotOk(res: Response, method: string, path: string): Promise<void> {
+    if (res.ok) return;
+    let detail = '';
+    try {
+      detail = (await res.text()).slice(0, 200);
+    } catch {
+      // ignore unreadable error body
+    }
+    throw new DeviceApiError(res.status, method, path, detail);
+  }
+
+  private async parseJsonOrEmpty(res: Response): Promise<unknown> {
+    if (res.status === 204) return undefined;
+    const text = await res.text();
+    return text ? JSON.parse(text) : undefined;
   }
 }

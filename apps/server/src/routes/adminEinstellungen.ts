@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Einstellungen } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import { requireAdmin } from '../auth/guards.js';
+import { runCleanup } from '../media/cleanupService.js';
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const isInt = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
@@ -51,10 +52,29 @@ export function registerAdminEinstellungen(app: FastifyInstance, ctx: AppContext
     }
     const before = ctx.einstellungen.get();
     const updated = ctx.einstellungen.update(patch);
-    // Stories are rendered for a specific bezel/fps: re-plan them (the old render keeps playing until replaced).
+    if (
+      JSON.stringify(updated.drehungProMonitor) !== JSON.stringify(before.drehungProMonitor)
+      || updated.fps !== before.fps
+      || updated.notfallBeitragId !== before.notfallBeitragId
+    ) {
+      ctx.queue.bumpRevision();
+    }
+    // Stories and contributions are rendered for a specific bezel/fps: re-plan them (old renders keep playing until replaced).
     if (updated.bezelPx !== before.bezelPx || updated.fps !== before.fps) {
       ctx.instagram.refreshTargetHashesForAllActive(updated.bezelPx, updated.fps);
+      ctx.beitraege.replanAllApproved();
     }
     return updated;
   });
+
+  app.post('/api/admin/kalibrierung', { preHandler }, async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    if (typeof body.active !== 'boolean') {
+      return reply.code(400).send({ error: 'active muss ein Boolean sein.' });
+    }
+    const playlist = ctx.queue.setCalibrationActive(body.active);
+    return { active: body.active, playlist };
+  });
+
+  app.post('/api/admin/cleanup', { preHandler }, async () => runCleanup(ctx));
 }

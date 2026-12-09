@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -27,6 +27,10 @@ vi.mock('../src/api/client', async (importOriginal) => {
     removeFromQueue: vi.fn(),
     sofortRendern: vi.fn(),
     archivieren: vi.fn(),
+    archivExport: vi.fn(),
+    setKalibrierung: vi.fn(),
+    neuRendernAlle: vi.fn(),
+    runAdminCleanup: vi.fn(),
     adminDeleteBeitrag: vi.fn(),
     updateAdminEinstellungen: vi.fn(),
     getInstagramOverview: vi.fn(),
@@ -143,10 +147,27 @@ describe('AdminDashboardPage', () => {
     vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
     vi.mocked(api.freigeben).mockResolvedValue({});
     vi.mocked(api.playNow).mockResolvedValue({});
+    vi.mocked(api.putQueue).mockResolvedValue({});
+    vi.mocked(api.sofortRendern).mockResolvedValue({});
+    vi.mocked(api.setKalibrierung).mockResolvedValue({ active: true, playlist: {} });
+    vi.mocked(api.neuRendernAlle).mockResolvedValue({ count: 2 });
+    vi.mocked(api.archivExport).mockResolvedValue({
+      beitrag: makeBeitrag({ id: 'b-arch', status: 'archiviert', archivStatus: 'exportiert' }),
+    });
+    vi.mocked(api.runAdminCleanup).mockResolvedValue({
+      deletedDrafts: 2,
+      cleanedRejectedAssets: 1,
+      deletedStaleUploads: 3,
+      freedBytes: 1_048_576,
+    });
     vi.mocked(api.updateAdminEinstellungen).mockResolvedValue({
       ...SAMPLE_DASHBOARD.einstellungen,
       bezelPx: 112,
     });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('shows AdminLoginPage when unauthenticated and loads dashboard after login', async () => {
@@ -275,5 +296,248 @@ describe('AdminDashboardPage', () => {
     renderAdmin('/admin?tab=instagram&oauth=error&reason=boom');
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Die Verbindung mit Instagram ist fehlgeschlagen.');
+  });
+
+  it('steuert Kalibrierungstestbild, Batch-Re-Render und Speicherbereinigung unter Einstellungen sowie Banner auf Jetzt läuft', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard)
+      .mockResolvedValueOnce(SAMPLE_DASHBOARD)
+      .mockResolvedValueOnce({ ...SAMPLE_DASHBOARD, kalibrierungAktiv: true })
+      .mockResolvedValue({ ...SAMPLE_DASHBOARD, kalibrierungAktiv: false });
+
+    renderAdmin();
+
+    // Einstellungen öffnen und Testbild aktivieren
+    await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+    expect(screen.getByLabelText(/Render-Fenster Start/i)).toHaveAttribute('placeholder', '01:00');
+    expect(screen.getByLabelText(/Render-Fenster Ende/i)).toHaveAttribute('placeholder', '06:00');
+    expect(screen.getByText(/Upload-Limit: 4 GB/)).toBeInTheDocument();
+    expect(screen.getByText(/Entwürfe 7 Tage, Abgelehnte 14 Tage/)).toBeInTheDocument();
+    expect(screen.getByText(/Kein ARCHIVE_ROOT konfiguriert/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Testbild auf der Wand anzeigen' }));
+    await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(true));
+    expect(await screen.findByText('Testbild aktiv')).toBeInTheDocument();
+
+    // Jetzt läuft zeigt Banner mit Testbild beenden
+    await user.click(screen.getByRole('button', { name: 'Jetzt läuft' }));
+    expect(await screen.findByText(/Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Testbild beenden' }));
+    await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(false));
+
+    // Batch-Re-Render und Aufräumen
+    await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
+    await user.click(screen.getByRole('button', { name: 'Alle freigegebenen Beiträge neu rendern' }));
+    await waitFor(() => expect(api.neuRendernAlle).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('status')).toHaveTextContent('2 Beiträge zum erneuten Rendern eingeplant.');
+
+    await user.click(screen.getByRole('button', { name: 'Jetzt aufräumen' }));
+    await waitFor(() => expect(api.runAdminCleanup).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Aufgeräumt: 2 Entwürfe, 1 abgelehnte Medien, 3 veraltete Uploads (1.0 MB freigegeben).',
+    );
+  });
+
+  it('überschreibt bearbeitete Einstellungen nicht beim Aktualisieren bis zum Speichern', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+
+    const bezel = screen.getByLabelText(/Stegbreite/i);
+    await user.clear(bezel);
+    await user.type(bezel, '125');
+
+    await user.click(screen.getByRole('button', { name: 'Aktualisieren' }));
+    await waitFor(() => expect(api.getDashboard).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText(/Stegbreite/i)).toHaveValue(125);
+
+    await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+    await waitFor(() =>
+      expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(expect.objectContaining({ bezelPx: 125 })),
+    );
+  });
+
+  it('zeigt Queue-Badges, bereite Beiträge außerhalb der Warteschlange und fügt sie hinzu', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: {
+        ...SAMPLE_DASHBOARD.jetztLaeuft,
+        playerStatus: { ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!, currentBeitragId: 'b-q1' },
+      },
+      einstellungen: {
+        ...SAMPLE_DASHBOARD.einstellungen,
+        notfallBeitragId: 'b-q1',
+      },
+      renderListe: [
+        ...SAMPLE_DASHBOARD.renderListe,
+        makeBeitrag({
+          id: 'b-ready-2',
+          titel: 'Bereiter Zusatz',
+          einreicherName: 'Dora Bereit',
+          status: 'freigegeben',
+          renderStatus: 'fertig',
+          dauer: 45,
+        }),
+      ],
+    });
+
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: /Warteschlange/i }));
+
+    expect(screen.getByText('Läuft gerade')).toBeInTheDocument();
+    expect(screen.getByText('Notfall')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Bereite Beiträge (nicht in Warteschlange)' })).toBeInTheDocument();
+    expect(screen.getByText(/Bereiter Zusatz/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'In Warteschlange' }));
+    await waitFor(() => expect(api.putQueue).toHaveBeenCalledWith(['b-q1', 'b-ready-2']));
+  });
+
+  it('zeigt deutsche Render-Status, deaktiviert doppeltes Sofort-Rendern und zeigt Archiv-Status/Aktionen', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      archiveConfigured: true,
+      renderListe: [
+        makeBeitrag({ id: 'r-1', titel: 'Nacht-Job', renderStatus: 'geplant', sofortRendern: false }),
+        makeBeitrag({ id: 'r-2', titel: 'Sofort-Job', renderStatus: 'geplant', sofortRendern: true }),
+        makeBeitrag({ id: 'r-3', titel: 'Laufend-Job', renderStatus: 'laeuft', renderFortschritt: 42 }),
+        makeBeitrag({ id: 'r-4', titel: 'Fehler-Job', renderStatus: 'fehler', renderFehler: 'ffmpeg exit 1' }),
+      ],
+      archivierte: [
+        makeBeitrag({
+          id: 'a-1',
+          titel: 'Wartet-Archiv',
+          status: 'archiviert',
+          archivStatus: 'warte_auf_video',
+        }),
+        makeBeitrag({
+          id: 'a-2',
+          titel: 'Exportiert-Archiv',
+          status: 'archiviert',
+          archivStatus: 'exportiert',
+          archivPfad: '/archive/2026/a-2',
+        }),
+        makeBeitrag({
+          id: 'a-3',
+          titel: 'Fehler-Archiv',
+          status: 'archiviert',
+          archivStatus: 'fehler',
+          archivFehler: 'EACCES',
+        }),
+      ],
+    });
+
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: /Render-Status/i }));
+
+    expect(screen.getByText('Geplant (Nachtfenster)')).toBeInTheDocument();
+    expect(screen.getByText('Sofort geplant')).toBeInTheDocument();
+    expect(screen.getByText('Läuft')).toBeInTheDocument();
+    expect(screen.getByText('42 %')).toBeInTheDocument();
+    expect(screen.getByText('Fehler')).toBeInTheDocument();
+
+    const rowSofort = screen.getByText('Sofort-Job').closest('tr')!;
+    expect(within(rowSofort).getByRole('button', { name: 'Sofort rendern' })).toBeDisabled();
+    const rowNacht = screen.getByText('Nacht-Job').closest('tr')!;
+    expect(within(rowNacht).getByRole('button', { name: 'Sofort rendern' })).toBeEnabled();
+
+    expect(screen.getByText('Wartet auf Video vom Mac')).toBeInTheDocument();
+    expect(screen.getByText('Exportiert')).toBeInTheDocument();
+    expect(screen.getByText('/archive/2026/a-2')).toBeInTheDocument();
+    expect(screen.getByText('Export-Fehler')).toBeInTheDocument();
+    expect(screen.getByText('EACCES')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Ohne Video exportieren' }));
+    await waitFor(() => expect(api.archivExport).toHaveBeenCalledWith('a-1', { ohneVideo: true }));
+
+    const retryButtons = screen.getAllByRole('button', { name: 'Export erneut versuchen' });
+    await user.click(retryButtons[retryButtons.length - 1]!);
+    await waitFor(() => expect(api.archivExport).toHaveBeenCalledWith('a-3'));
+  });
+
+  it('pollt alle 5 Sekunden auf den Tabs Jetzt läuft und Render-Status', async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+    renderAdmin();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api.getDashboard).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(api.getDashboard).toHaveBeenCalledTimes(2);
+
+    // Wechsel zu Eingang pausiert das Polling
+    fireEvent.click(screen.getByRole('button', { name: /Eingang/i }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(api.getDashboard).toHaveBeenCalledTimes(2);
+
+    // Wechsel zu Render-Status aktiviert Polling wieder
+    fireEvent.click(screen.getByRole('button', { name: /Render-Status/i }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(api.getDashboard).toHaveBeenCalledTimes(3);
+  });
+
+  it('aktualisiert Instagram Stories bei manuellem Klick auf Aktualisieren und zeichnet Calibration-Canvas mit 2D-Kontext', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Instagram Stories' }));
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('button', { name: 'Aktualisieren' }));
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalledTimes(2));
+
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const fillRect = vi.fn();
+    const strokeRect = vi.fn();
+    const fillText = vi.fn();
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect,
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      arc: vi.fn(),
+      strokeRect,
+      fillText,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    };
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
+      expect(screen.getByRole('img', { name: 'Kalibrierungs-Testbild der Videowand' })).toBeInTheDocument();
+      expect(strokeRect).toHaveBeenCalledTimes(3);
+      expect(fillText).toHaveBeenCalledWith('▲ OBEN', expect.any(Number), expect.any(Number));
+      expect(fillText).toHaveBeenCalledWith('90° cw', expect.any(Number), expect.any(Number));
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
   });
 });

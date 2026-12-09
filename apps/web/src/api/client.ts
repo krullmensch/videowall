@@ -1,7 +1,9 @@
 import { Upload } from 'tus-js-client';
 import type {
+  AdminCleanupResult,
   AdminDashboardResponse,
   AdminInstagramOverviewResponse,
+  Beitrag,
   BeitragDetailResponse,
   CreateBeitragRequest,
   CreateInstagramChannelRequest,
@@ -112,8 +114,16 @@ export const ablehnen = (id: string) =>
   request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/ablehnen`);
 export const sofortRendern = (id: string) =>
   request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/sofort-rendern`);
-export const archivieren = (id: string) =>
-  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/archivieren`);
+export const archivieren = (id: string, body: { ohneVideo?: boolean } = {}) =>
+  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/archivieren`, body);
+export const archivExport = (id: string, body: { ohneVideo?: boolean } = {}) =>
+  request<{ beitrag: Beitrag }>('POST', `/api/admin/beitraege/${enc(id)}/archiv-export`, body);
+export const setKalibrierung = (active: boolean) =>
+  request<{ active: boolean; playlist: unknown }>('POST', '/api/admin/kalibrierung', { active });
+export const neuRendernAlle = () =>
+  request<{ count: number }>('POST', '/api/admin/beitraege/neu-rendern');
+export const runAdminCleanup = () =>
+  request<AdminCleanupResult>('POST', '/api/admin/cleanup');
 export const adminDeleteBeitrag = (id: string) =>
   request<unknown>('DELETE', `/api/admin/beitraege/${enc(id)}`);
 export const putQueue = (beitragIds: string[]) =>

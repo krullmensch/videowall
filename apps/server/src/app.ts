@@ -13,6 +13,7 @@ import { PlayerStatusRepo } from './db/playerStatusRepo.js';
 import { SessionRepo } from './db/sessionRepo.js';
 import { InstagramRepo } from './db/instagramRepo.js';
 import { MediaStorage } from './media/storage.js';
+import { runCleanup } from './media/cleanupService.js';
 import type { InstagramServerConfig } from './config.js';
 import { MetaInstagramProvider, type InstagramStoryProvider } from './instagram/provider.js';
 import { InstagramSyncService } from './instagram/syncService.js';
@@ -42,6 +43,14 @@ export interface BuildAppOptions {
   instagramProvider?: InstagramStoryProvider;
   /** Start the background story sync and token refresh timers (default `false`, keeps tests deterministic). */
   enableInstagramSchedulers?: boolean;
+  /** Root directory for archived contribution exports (`null`/absent disables export). */
+  archiveRoot?: string | null;
+  /** Optional Filebrowser re-index webhook URL called after archive export. */
+  filebrowserIndexUrl?: string | null;
+  /** Optional Bearer token for the Filebrowser re-index webhook. */
+  filebrowserIndexToken?: string | null;
+  /** Start the hourly cleanup maintenance timer (default `false`, keeps tests deterministic). */
+  enableMaintenanceSchedulers?: boolean;
 }
 
 /** Pending OAuth `state` values: state → channel, hashed admin session and expiry (epoch ms). */
@@ -49,6 +58,7 @@ export type InstagramOAuthStates = Map<string, { channelId: string; sessionHash:
 
 const SCHEDULER_TICK_MS = 60_000;
 const TOKEN_REFRESH_INTERVAL_MS = 6 * 3_600_000;
+const MAINTENANCE_INTERVAL_MS = 3_600_000;
 
 export interface AppContext {
   db: Database.Database;
@@ -67,6 +77,10 @@ export interface AppContext {
   instagramProvider: InstagramStoryProvider;
   instagramTokenCrypto: TokenCrypto | null;
   instagramOAuthStates: InstagramOAuthStates;
+  archiveRoot: string | null;
+  filebrowserIndexUrl: string | null;
+  filebrowserIndexToken: string | null;
+  log?: (message: string) => void;
 }
 
 export type ServerApp = FastifyInstance & { ctx: AppContext };
@@ -89,7 +103,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     const log = (message: string): void => { app.log.warn(message); };
     const ctx: AppContext = {
       db,
-      beitraege: new BeitraegeRepo(db),
+      beitraege: new BeitraegeRepo(db, now),
       queue: new QueueRepo(db),
       einstellungen,
       playerStatus: new PlayerStatusRepo(db, now),
@@ -104,13 +118,17 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
       instagramProvider,
       instagramTokenCrypto,
       instagramOAuthStates: new Map(),
+      archiveRoot: options.archiveRoot ?? null,
+      filebrowserIndexUrl: options.filebrowserIndexUrl ?? null,
+      filebrowserIndexToken: options.filebrowserIndexToken ?? null,
+      log,
     };
     const app = Fastify({ logger: options.logger ?? false }) as unknown as ServerApp;
     app.decorate('ctx', ctx);
     app.register(cookie);
-    let stopSchedulers = (): void => {};
+    const stopSchedulers: Array<() => void> = [];
     app.addHook('onClose', async () => {
-      stopSchedulers();
+      for (const stop of stopSchedulers) stop();
       db.close();
     });
     app.get('/api/health', async () => ({ ok: true }));
@@ -125,7 +143,8 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     if (options.staticDir) registerSpa(app, options.staticDir);
     // Started last so a failing setup step above never leaves a timer behind. Without Instagram configuration
     // (no real token key) a sync would misreport stored tokens as undecryptable, so nothing is scheduled then.
-    if (options.enableInstagramSchedulers === true && instagramTokenCrypto) stopSchedulers = startInstagramSchedulers(app, ctx);
+    if (options.enableInstagramSchedulers === true && instagramTokenCrypto) stopSchedulers.push(startInstagramSchedulers(app, ctx));
+    if (options.enableMaintenanceSchedulers === true) stopSchedulers.push(startMaintenanceScheduler(app, ctx));
     return app;
   } catch (error) {
     db.close();
@@ -175,6 +194,31 @@ function startInstagramSchedulers(app: FastifyInstance, ctx: AppContext): () => 
   };
 
   const timer = setInterval(() => { void tick(); }, SCHEDULER_TICK_MS);
+  timer.unref?.();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
+/** Run storage cleanup once an hour independently of Instagram configuration. */
+function startMaintenanceScheduler(app: FastifyInstance, ctx: AppContext): () => void {
+  let running = false;
+  let stopped = false;
+
+  const tick = (): void => {
+    if (running || stopped) return;
+    running = true;
+    try {
+      runCleanup(ctx);
+    } catch (error) {
+      app.log.warn(`Wartungs-Cleanup fehlgeschlagen (${error instanceof Error ? error.name : 'Fehler'}).`);
+    } finally {
+      running = false;
+    }
+  };
+
+  const timer = setInterval(tick, MAINTENANCE_INTERVAL_MS);
   timer.unref?.();
   return () => {
     stopped = true;

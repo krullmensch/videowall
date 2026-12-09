@@ -1,5 +1,6 @@
 import CoreImage
 import CoreVideo
+import Foundation
 import Metal
 
 /// Failures raised while validating or rendering a three-monitor frame.
@@ -10,9 +11,23 @@ public enum FrameSlicerError: Error, Equatable {
 
 /// Crops a wall frame into three portrait slices and rotates them for landscape outputs.
 public final class FrameSlicer {
-    private let rotations: [Rotation]
+    private let rotationsLock = NSLock()
+    private var rotations: [Rotation]
     private let context: CIContext
     private let pixelBufferPool: CVPixelBufferPool?
+
+    public var currentRotations: [Rotation] {
+        rotationsLock.lock()
+        defer { rotationsLock.unlock() }
+        return rotations
+    }
+
+    public func setRotations(_ rotations: [Rotation]) {
+        precondition(rotations.count == WallGeometry.monitorCount, "Exactly three monitor rotations are required")
+        rotationsLock.lock()
+        self.rotations = rotations
+        rotationsLock.unlock()
+    }
 
     /// Creates a slicer with one rotation direction for each monitor, in wall order.
     public init(rotations: [Rotation]) {
@@ -55,6 +70,7 @@ public final class FrameSlicer {
             throw FrameSlicerError.bufferAllocationFailed
         }
 
+        let activeRotations = currentRotations
         let sourceImage = CIImage(cvPixelBuffer: source)
         var outputs: [CVPixelBuffer] = []
         outputs.reserveCapacity(WallGeometry.monitorCount)
@@ -68,7 +84,7 @@ public final class FrameSlicer {
             }
 
             let cropped = sourceImage.cropped(to: WallGeometry.cropRect(monitor: monitor))
-            let transformed = cropped.transformed(by: WallGeometry.transform(for: rotations[monitor], monitor: monitor))
+            let transformed = cropped.transformed(by: WallGeometry.transform(for: activeRotations[monitor], monitor: monitor))
             context.render(transformed, to: outputBuffer, bounds: outputBounds, colorSpace: nil)
             outputs.append(outputBuffer)
         }

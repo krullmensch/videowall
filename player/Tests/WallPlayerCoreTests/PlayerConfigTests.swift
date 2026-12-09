@@ -48,6 +48,14 @@ final class PlayerConfigTests: XCTestCase {
         XCTAssertThrowsError(try loadConfig(#"{"fps":30}"#))
     }
 
+    func testFallbackImageDecoded() throws {
+        let withImage = try loadConfig(#"{"mediaDir":"/media","fallbackImage":"standby.png"}"#)
+        XCTAssertEqual(withImage.fallbackImage, "standby.png")
+
+        let withoutImage = try loadConfig(#"{"mediaDir":"/media"}"#)
+        XCTAssertNil(withoutImage.fallbackImage)
+    }
+
     private func loadConfig(_ json: String) throws -> PlayerConfig {
         let url = temporaryDirectory.appendingPathComponent("config.json")
         try Data(json.utf8).write(to: url)

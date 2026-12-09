@@ -1,9 +1,13 @@
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, renameSync, rmSync, statSync } from 'node:fs';
+import { Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import {
+  MAX_UPLOAD_BYTES,
   buildInterleavedPlaylist,
   buildStoryRenderId,
   type Beitrag,
+  type DeviceArchiveUploadJobResponse,
   type DeviceHeartbeatRequest,
   type DeviceInstagramRenderStatusRequest,
   type DeviceInstagramStoryRenderJob,
@@ -15,7 +19,12 @@ import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
 import type { InstagramStoryRenderJob } from '../db/instagramRepo.js';
 import { requireDevice } from '../auth/guards.js';
+import { exportBeitragToArchive } from '../media/archiveExport.js';
 import { decodePreview, isWithinRenderWindow, parseRange, streamAsset } from './mediaUtil.js';
+
+class PayloadTooLargeError extends Error {
+  statusCode = 413;
+}
 
 const strip = ({ assets: _assets, ...beitrag }: BeitragMitAssets): Beitrag => beitrag;
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -77,7 +86,17 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     const ig = ctx.instagram.getSettings();
     const stories = ctx.instagram.listPlayableStoryRenderIds(ctx.now().toISOString());
     const items = buildInterleavedPlaylist(p.items, stories, ig.insertEveryNBeitraege, ig.storiesPerSlot);
-    return { items, fallbackId: e.notfallBeitragId, playNow: p.playNow, revision: p.revision, rotations: e.drehungProMonitor, fps: e.fps };
+    return {
+      items,
+      fallbackId: e.notfallBeitragId,
+      playNow: p.playNow,
+      playNowRevision: ctx.queue.getPlayNowRevision(),
+      revision: p.revision,
+      rotations: e.drehungProMonitor,
+      fps: e.fps,
+      calibration: { active: ctx.queue.getCalibrationActive(), bezelPx: e.bezelPx },
+      keepArchiveIds: ctx.beitraege.listPendingArchiveUploads(),
+    };
   });
 
   app.post('/api/device/heartbeat', { preHandler, bodyLimit: BODY_LIMIT }, async (request, reply) => {
@@ -107,8 +126,10 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     const e = ctx.einstellungen.get();
     // Fresh stories always go first and ignore the night render window: they expire after 24 h.
     expireElapsedStories(ctx);
-    // A worker that died/shut down mid-render leaves `laeuft` behind; hand such stories out again after the timeout.
-    ctx.instagram.requeueStaleRunningStories(new Date(ctx.now().getTime() - STALE_RENDER_TIMEOUT_MS).toISOString());
+    // A worker that died/shut down mid-render leaves `laeuft` behind; hand such jobs out again after the timeout.
+    const staleCutoff = new Date(ctx.now().getTime() - STALE_RENDER_TIMEOUT_MS).toISOString();
+    ctx.instagram.requeueStaleRunningStories(staleCutoff);
+    ctx.beitraege.requeueStaleRunningBeitraege(staleCutoff);
     const storyJob = ctx.instagram.listPendingStoryRenderJobs()[0];
     if (storyJob) {
       const ig = ctx.instagram.getSettings();
@@ -226,5 +247,86 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
   app.get('/api/device/assets/:assetId', { preHandler }, async (request, reply) => {
     const { assetId } = request.params as { assetId: string };
     return streamAsset(ctx, assetId, request, reply);
+  });
+
+  app.get('/api/device/archive-uploads/next', { preHandler }, async (_request, reply) => {
+    const beitragId = ctx.beitraege.listPendingArchiveUploads()[0];
+    if (!beitragId) return reply.code(204).send();
+    const response: DeviceArchiveUploadJobResponse = { beitragId };
+    return response;
+  });
+
+  app.register(async (scope) => {
+    scope.addContentTypeParser(['video/mp4', 'application/octet-stream'], (_req, payload, done) => done(null, payload));
+
+    scope.put('/api/device/beitraege/:beitragId/rendered', { preHandler }, async (request, reply) => {
+      const { beitragId } = request.params as { beitragId: string };
+      const existing = ctx.beitraege.findById(beitragId);
+      const payload = request.body as Readable | undefined;
+      if (!existing) {
+        payload?.destroy?.();
+        return reply.code(404).send({ error: 'Beitrag nicht gefunden.' });
+      }
+      if (existing.status !== 'archiviert') {
+        payload?.destroy?.();
+        return reply.code(409).send({ error: 'Beitrag ist nicht archiviert.' });
+      }
+      if (!payload || typeof payload.pipe !== 'function') {
+        return reply.code(400).send({ error: 'Video-Stream fehlt.' });
+      }
+      const contentLength = Number(request.headers['content-length']);
+      if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES) {
+        payload.destroy();
+        return reply.code(413).send({ error: 'Datei überschreitet das Upload-Limit.' });
+      }
+
+      const targetPath = ctx.storage.renderedPath(beitragId);
+      const tmpPath = `${targetPath}.tmp.${process.pid}`;
+      let totalBytes = 0;
+
+      const limitStream = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_UPLOAD_BYTES) {
+            callback(new PayloadTooLargeError('Datei überschreitet das Upload-Limit.'));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+
+      try {
+        await pipeline(payload, limitStream, createWriteStream(tmpPath));
+        if (totalBytes === 0) {
+          rmSync(tmpPath, { force: true });
+          return reply.code(400).send({ error: 'Leeres Video nicht zulässig.' });
+        }
+        renameSync(tmpPath, targetPath);
+      } catch (err) {
+        rmSync(tmpPath, { force: true });
+        if (err instanceof PayloadTooLargeError) {
+          return reply.code(413).send({ error: err.message });
+        }
+        throw err;
+      }
+
+      // Admin may have exported without video while this upload was running.
+      if (ctx.beitraege.findById(beitragId)?.archivStatus === 'exportiert') {
+        ctx.storage.deleteFile(targetPath);
+      } else {
+        ctx.beitraege.setArchiveState(beitragId, { renderedPfad: targetPath });
+        await exportBeitragToArchive(ctx, beitragId);
+      }
+      return { ok: true, beitrag: strip(ctx.beitraege.findById(beitragId)!) };
+    });
+  });
+
+  app.post('/api/device/beitraege/:beitragId/rendered-missing', { preHandler }, async (request, reply) => {
+    const { beitragId } = request.params as { beitragId: string };
+    const existing = ctx.beitraege.findById(beitragId);
+    if (!existing) return reply.code(404).send({ error: 'Beitrag nicht gefunden.' });
+    if (existing.status !== 'archiviert') return reply.code(409).send({ error: 'Beitrag ist nicht archiviert.' });
+    await exportBeitragToArchive(ctx, beitragId, { allowWithoutVideo: true });
+    return { ok: true, beitrag: strip(ctx.beitraege.findById(beitragId)!) };
   });
 }

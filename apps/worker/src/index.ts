@@ -1,11 +1,13 @@
+import { BeitragRenderer } from './beitragRenderer.js';
 import { readWorkerConfig } from './config.js';
 import { DeviceClient } from './deviceClient.js';
+import { HeartbeatReporter } from './heartbeat.js';
 import { PlaylistSyncManager } from './playlistSync.js';
 import { StoryExpiryStore } from './storyExpiryStore.js';
 import { StoryRenderer } from './storyRenderer.js';
 import { WorkerLoop } from './workerLoop.js';
 
-/** Freshly rendered `story_*.mp4` must survive until `fertig` has made it into a server playlist. */
+/** Freshly rendered `story_*.mp4` / `<beitragId>.mp4` must survive until `fertig` reaches a server playlist. */
 const ORPHAN_GRACE_MS = 10 * 60_000;
 
 function main(): void {
@@ -14,7 +16,9 @@ function main(): void {
   const expiryStore = new StoryExpiryStore(config.mediaDir);
   const playlistSync = new PlaylistSyncManager({ mediaDir: config.mediaDir, expiryStore, orphanGraceMs: ORPHAN_GRACE_MS });
   const renderer = new StoryRenderer({ config, client, expiryStore, playlistSync });
-  const loop = new WorkerLoop({ config, client, renderer, playlistSync });
+  const beitragRenderer = new BeitragRenderer({ config, client, playlistSync });
+  const heartbeat = new HeartbeatReporter({ mediaDir: config.mediaDir, client, playlistSync });
+  const loop = new WorkerLoop({ config, client, renderer, beitragRenderer, heartbeat, playlistSync });
 
   const shutdown = (signal: string): void => {
     console.log(`${signal} empfangen, beende wall-worker.`);

@@ -134,6 +134,8 @@ describe.skipIf(!toolsAvailable)('Instagram Stories end-to-end (server → worke
       playlistPollMs: 1000,
       jobPollMs: 1000,
       expiryCheckMs: 1000,
+      heartbeatIntervalMs: 1000,
+      archivePollMs: 1000,
       storyRenderMode: 'immediate_throttled',
       renderFensterStart: '01:00',
       renderFensterEnde: '06:00',

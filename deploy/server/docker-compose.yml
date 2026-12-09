@@ -11,11 +11,16 @@ services:
       PORT: "3000"
       DATA_DIR: /data/media
       DB_PATH: /data/db/wall.sqlite
+      TZ: "${TZ:-Europe/Berlin}"
+      ARCHIVE_ROOT: /archive
+      FILEBROWSER_INDEX_URL: "${FILEBROWSER_INDEX_URL:-}"
+      FILEBROWSER_INDEX_TOKEN: "${FILEBROWSER_INDEX_TOKEN:-}"
     ports:
       - "${HOST_PORT:-3000}:3000"
     volumes:
       - wall-db:/data/db
       - wall-media:/data/media
+      - ${ARCHIVE_HOST_DIR:-./archive}:/archive
 
 volumes:
   wall-db:

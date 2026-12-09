@@ -13,6 +13,8 @@ public final class NDISink: FrameSink {
     private static let initialized = NDIlib_initialize()
     private var senders: [NDIlib_send_instance_t] = []
 
+    public var isNDIActive: Bool { !senders.isEmpty }
+
     public init(names: [String]) throws {
         guard names.count == 3, Self.initialized else { throw NDISinkError.initFailed }
 

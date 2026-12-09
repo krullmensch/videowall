@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { Asset, Beitrag, BeitragStatus, RenderStatus, Timeline } from '@videowand/shared';
+import type { ArchivStatus, Asset, Beitrag, BeitragStatus, RenderStatus, Timeline } from '@videowand/shared';
 
 export type BeitragMitAssets = Beitrag & { assets: Asset[] };
 export type CreateDraftInput = Partial<Pick<Beitrag, 'titel' | 'einreicherName' | 'kontakt'>>;
@@ -15,12 +15,20 @@ export type RenderStatePatch = {
   dauer?: number;
   vorschauBild?: string | null;
 };
+export type ArchiveStatePatch = {
+  archivStatus?: ArchivStatus | null;
+  archivPfad?: string | null;
+  archivFehler?: string | null;
+  renderedPfad?: string | null;
+};
 
 type BeitragRow = {
   id: string; titel: string; einreicher_name: string; kontakt: string | null; status: BeitragStatus;
   erstellt_am: string; aktualisiert_am: string; timeline_json: string; render_status: RenderStatus;
   render_fortschritt: number | null; render_fehler: string | null; sofort_rendern: number;
   dauer: number; vorschau_bild: string | null;
+  archiv_status: ArchivStatus | null; archiv_pfad: string | null; archiv_fehler: string | null;
+  archiviert_am: string | null; abgelehnt_am: string | null; rendered_pfad: string | null;
 };
 
 type AssetRow = {
@@ -46,15 +54,21 @@ function mapBeitrag(row: BeitragRow, assets: Asset[] = []): BeitragMitAssets {
     ...(row.render_fortschritt === null ? {} : { renderFortschritt: row.render_fortschritt }),
     ...(row.render_fehler === null ? {} : { renderFehler: row.render_fehler }),
     sofortRendern: row.sofort_rendern === 1, dauer: row.dauer,
-    ...(row.vorschau_bild === null ? {} : { vorschauBild: row.vorschau_bild }), assets,
+    ...(row.vorschau_bild === null ? {} : { vorschauBild: row.vorschau_bild }),
+    ...(row.archiv_status === null ? {} : { archivStatus: row.archiv_status }),
+    ...(row.archiv_pfad === null ? {} : { archivPfad: row.archiv_pfad }),
+    ...(row.archiv_fehler === null ? {} : { archivFehler: row.archiv_fehler }),
+    ...(row.archiviert_am === null ? {} : { archiviertAm: row.archiviert_am }),
+    ...(row.abgelehnt_am === null ? {} : { abgelehntAm: row.abgelehnt_am }),
+    assets,
   };
 }
 
 export class BeitraegeRepo {
-  constructor(private readonly db: Database.Database) {}
+  constructor(private readonly db: Database.Database, private readonly now: () => Date = () => new Date()) {}
 
   createDraft(input: CreateDraftInput = {}): BeitragMitAssets {
-    const now = new Date().toISOString();
+    const now = this.now().toISOString();
     const id = randomUUID();
     this.db.prepare(`
       INSERT INTO beitraege (id, titel, einreicher_name, kontakt, erstellt_am, aktualisiert_am)
@@ -88,13 +102,20 @@ export class BeitraegeRepo {
     const assignments = entries.map(([, column]) => `${column} = ?`);
     const values = entries.map(([key]) => key === 'timeline' ? JSON.stringify(patch.timeline) : patch[key]);
     const result = this.db.prepare(`UPDATE beitraege SET ${assignments.join(', ')}, aktualisiert_am = ? WHERE id = ?`)
-      .run(...values, new Date().toISOString(), id);
+      .run(...values, this.now().toISOString(), id);
     return result.changes ? this.findById(id) : null;
   }
 
   setStatus(id: string, status: BeitragStatus): BeitragMitAssets | null {
-    const result = this.db.prepare('UPDATE beitraege SET status = ?, aktualisiert_am = ? WHERE id = ?')
-      .run(status, new Date().toISOString(), id);
+    const nowIso = this.now().toISOString();
+    const extra = status === 'abgelehnt'
+      ? ', abgelehnt_am = ?'
+      : status === 'archiviert'
+        ? ', archiviert_am = ?'
+        : '';
+    const params = status === 'abgelehnt' || status === 'archiviert' ? [status, nowIso, nowIso, id] : [status, nowIso, id];
+    const result = this.db.prepare(`UPDATE beitraege SET status = ?, aktualisiert_am = ?${extra} WHERE id = ?`)
+      .run(...params);
     return result.changes ? this.findById(id) : null;
   }
 
@@ -107,15 +128,85 @@ export class BeitraegeRepo {
     if (entries.length === 0) return this.findById(id);
     const assignments = entries.map(([, column]) => `${column} = ?`);
     const values = entries.map(([key]) => patch[key]);
-    const result = this.db.prepare(`UPDATE beitraege SET ${assignments.join(', ')} WHERE id = ?`)
-      .run(...values, id);
+    const result = this.db.prepare(`UPDATE beitraege SET ${assignments.join(', ')}, aktualisiert_am = ? WHERE id = ?`)
+      .run(...values, this.now().toISOString(), id);
     return result.changes ? this.findById(id) : null;
   }
 
   markSofortRendern(id: string, value = true): BeitragMitAssets | null {
     const result = this.db.prepare('UPDATE beitraege SET sofort_rendern = ?, aktualisiert_am = ? WHERE id = ?')
-      .run(value ? 1 : 0, new Date().toISOString(), id);
+      .run(value ? 1 : 0, this.now().toISOString(), id);
     return result.changes ? this.findById(id) : null;
+  }
+
+  /** Re-queue approved contributions stuck in `laeuft` after a worker stopped pinging. */
+  requeueStaleRunningBeitraege(cutoffIso: string): number {
+    return this.db.prepare(`
+      UPDATE beitraege
+      SET render_status = 'geplant', render_fortschritt = 0, aktualisiert_am = ?
+      WHERE status = 'freigegeben' AND render_status = 'laeuft' AND aktualisiert_am < ?
+    `).run(this.now().toISOString(), cutoffIso).changes;
+  }
+
+  /** Re-plan all approved contributions not currently rendering; keeps existing queue items playing until replaced. */
+  replanAllApproved(): number {
+    return this.db.prepare(`
+      UPDATE beitraege
+      SET render_status = 'geplant', render_fortschritt = 0, render_fehler = NULL, aktualisiert_am = ?
+      WHERE status = 'freigegeben' AND render_status != 'laeuft'
+    `).run(this.now().toISOString()).changes;
+  }
+
+  setArchiveState(id: string, patch: ArchiveStatePatch): BeitragMitAssets | null {
+    const fields: Array<[keyof ArchiveStatePatch, string]> = [
+      ['archivStatus', 'archiv_status'], ['archivPfad', 'archiv_pfad'],
+      ['archivFehler', 'archiv_fehler'], ['renderedPfad', 'rendered_pfad'],
+    ];
+    const entries = fields.filter(([key]) => patch[key] !== undefined);
+    if (entries.length === 0) return this.findById(id);
+    const assignments = entries.map(([, column]) => `${column} = ?`);
+    const values = entries.map(([key]) => patch[key]);
+    const result = this.db.prepare(`UPDATE beitraege SET ${assignments.join(', ')}, aktualisiert_am = ? WHERE id = ?`)
+      .run(...values, this.now().toISOString(), id);
+    return result.changes ? this.findById(id) : null;
+  }
+
+  getRenderedPath(id: string): string | null {
+    const row = this.db.prepare('SELECT rendered_pfad FROM beitraege WHERE id = ?').get(id) as { rendered_pfad: string | null } | undefined;
+    return row?.rendered_pfad ?? null;
+  }
+
+  listPendingArchiveUploads(): string[] {
+    const rows = this.db.prepare(`
+      SELECT id FROM beitraege
+      WHERE status = 'archiviert' AND archiv_status = 'warte_auf_video'
+      ORDER BY COALESCE(archiviert_am, aktualisiert_am) ASC, id
+    `).all() as Array<{ id: string }>;
+    return rows.map((row) => row.id);
+  }
+
+  listOldDrafts(cutoffIso: string): BeitragMitAssets[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM beitraege
+      WHERE status = 'entwurf' AND aktualisiert_am < ?
+      ORDER BY aktualisiert_am ASC, id
+    `).all(cutoffIso) as BeitragRow[];
+    return rows.map((row) => mapBeitrag(row, this.listAssets(row.id)));
+  }
+
+  listOldRejectedWithAssets(cutoffIso: string): BeitragMitAssets[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM beitraege
+      WHERE status = 'abgelehnt'
+        AND COALESCE(abgelehnt_am, aktualisiert_am) < ?
+        AND (EXISTS (SELECT 1 FROM assets a WHERE a.beitrag_id = beitraege.id) OR vorschau_bild IS NOT NULL)
+      ORDER BY COALESCE(abgelehnt_am, aktualisiert_am) ASC, id
+    `).all(cutoffIso) as BeitragRow[];
+    return rows.map((row) => mapBeitrag(row, this.listAssets(row.id)));
+  }
+
+  deleteAssetsForBeitrag(beitragId: string): number {
+    return this.db.prepare('DELETE FROM assets WHERE beitrag_id = ?').run(beitragId).changes;
   }
 
   deleteById(id: string): boolean {
@@ -123,7 +214,7 @@ export class BeitraegeRepo {
   }
 
   addAsset(beitragId: string, input: AddAssetInput): Asset {
-    const asset: Asset = { ...input, id: randomUUID(), beitragId, erstelltAm: new Date().toISOString() };
+    const asset: Asset = { ...input, id: randomUUID(), beitragId, erstelltAm: this.now().toISOString() };
     this.db.prepare(`
       INSERT INTO assets (id, beitrag_id, original_name, typ, mime_type, breite, hoehe,
         dauer, groesse_bytes, pfad, erstellt_am)

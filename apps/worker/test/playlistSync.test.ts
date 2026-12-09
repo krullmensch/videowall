@@ -32,11 +32,22 @@ function serverPlaylist(overrides: Partial<DevicePlaylistResponse> = {}): Device
     fallbackId: null,
     playNow: null,
     revision: 1,
-    rotations: [0, 0, 0],
+    rotations: ['cw', 'cw', 'cw'],
     fps: 30,
     ...overrides,
   };
 }
+
+const fullLocal = (overrides: Record<string, unknown> = {}) => ({
+  items: ['b1.mp4', STORY_FILE],
+  fallback: null,
+  playNow: null,
+  revision: 1,
+  rotations: ['cw', 'cw', 'cw'],
+  fps: 30,
+  calibration: { active: false, bezelPx: 99 },
+  ...overrides,
+});
 
 const readPlaylist = () => JSON.parse(readFileSync(join(mediaDir, 'playlist.json'), 'utf8'));
 const touch = (name: string) => writeFileSync(join(mediaDir, name), 'video');
@@ -52,21 +63,72 @@ afterEach(() => {
 });
 
 describe('PlaylistSyncManager', () => {
-  it('maps server item IDs and playNow deterministically to <id>.mp4 and writes playlist.json atomically', () => {
-    manager.syncFromServer(serverPlaylist({ items: ['b1', STORY, 'b2'], playNow: 'b2', revision: 7 }));
+  it('forwards playNowRevision to the player and keeps it when expiry rewrites playlist.json', () => {
+    expiryStore.record(STORY_FILE, new Date('2026-01-01T12:00:00.000Z').toISOString());
+    manager.syncFromServer(
+      serverPlaylist({ playNow: 'b1', playNowRevision: 4, revision: 6 }),
+      new Date('2026-01-01T11:00:00.000Z'),
+    );
+    expect(readPlaylist()).toMatchObject({ playNow: 'b1.mp4', playNowRevision: 4, revision: 6 });
 
-    expect(readPlaylist()).toEqual({ items: ['b1.mp4', STORY_FILE, 'b2.mp4'], playNow: 'b2.mp4', revision: 7 });
+    manager.enforceLocalExpiry(new Date('2026-01-01T13:00:00.000Z'));
+    expect(readPlaylist()).toMatchObject({ items: ['b1.mp4'], playNow: null, playNowRevision: 4, revision: 6 });
+  });
+
+  it('maps server item IDs, fallbackId, playNow and calibration into playlist.json atomically', () => {
+    manager.syncFromServer(
+      serverPlaylist({
+        items: ['b1', STORY, 'b2'],
+        fallbackId: 'notfall',
+        playNow: 'b2',
+        revision: 7,
+        rotations: ['ccw', 'cw', 'ccw'],
+        fps: 60,
+        calibration: { active: true, bezelPx: 112 },
+      }),
+    );
+
+    expect(readPlaylist()).toEqual(
+      fullLocal({
+        items: ['b1.mp4', STORY_FILE, 'b2.mp4'],
+        fallback: 'notfall.mp4',
+        playNow: 'b2.mp4',
+        revision: 7,
+        rotations: ['ccw', 'cw', 'ccw'],
+        fps: 60,
+        calibration: { active: true, bezelPx: 112 },
+      }),
+    );
     expect(readdirSync(mediaDir).filter((n) => n.includes('.tmp'))).toEqual([]);
 
     manager.syncFromServer(serverPlaylist({ items: ['b1'], playNow: null, revision: 8 }));
-    expect(readPlaylist()).toEqual({ items: ['b1.mp4'], playNow: null, revision: 8 });
+    expect(readPlaylist()).toEqual(fullLocal({ items: ['b1.mp4'], playNow: null, revision: 8 }));
   });
 
-  it('Review Focus #5: removes expired stories locally from playlist.json while server is unreachable, keeping server revision and setting playNow to null', () => {
+  it('Review Focus #5: removes expired stories locally from playlist.json while server is unreachable, keeping metadata/revision and setting playNow to null', () => {
     touch('b1.mp4');
     touch(STORY_FILE);
-    manager.syncFromServer(serverPlaylist({ playNow: STORY, revision: 42 }));
-    expect(readPlaylist()).toEqual({ items: ['b1.mp4', STORY_FILE], playNow: STORY_FILE, revision: 42 });
+    manager.syncFromServer(
+      serverPlaylist({
+        fallbackId: 'notfall',
+        playNow: STORY,
+        revision: 42,
+        rotations: ['ccw', 'cw', 'cw'],
+        fps: 50,
+        calibration: { active: true, bezelPx: 105 },
+      }),
+    );
+    expect(readPlaylist()).toEqual(
+      fullLocal({
+        items: ['b1.mp4', STORY_FILE],
+        fallback: 'notfall.mp4',
+        playNow: STORY_FILE,
+        revision: 42,
+        rotations: ['ccw', 'cw', 'cw'],
+        fps: 50,
+        calibration: { active: true, bezelPx: 105 },
+      }),
+    );
     expiryStore.record(STORY_FILE, '2026-12-09T12:00:00.000Z');
 
     // Before expiry nothing happens.
@@ -76,7 +138,17 @@ describe('PlaylistSyncManager', () => {
 
     expect(manager.enforceLocalExpiry(new Date('2026-12-09T12:01:00.000Z'))).toBe(1);
 
-    expect(readPlaylist()).toEqual({ items: ['b1.mp4'], playNow: null, revision: 42 });
+    expect(readPlaylist()).toEqual(
+      fullLocal({
+        items: ['b1.mp4'],
+        fallback: 'notfall.mp4',
+        playNow: null,
+        revision: 42,
+        rotations: ['ccw', 'cw', 'cw'],
+        fps: 50,
+        calibration: { active: true, bezelPx: 105 },
+      }),
+    );
     expect(existsSync(join(mediaDir, STORY_FILE))).toBe(false);
     expect(existsSync(join(mediaDir, 'b1.mp4'))).toBe(true);
     expect(expiryStore.listExpired(new Date('2026-12-09T12:01:00.000Z'))).toEqual([]);
@@ -90,7 +162,7 @@ describe('PlaylistSyncManager', () => {
     const later = new Date('2026-12-09T12:01:00.000Z');
 
     manager.enforceLocalExpiry(later);
-    expect(readPlaylist()).toEqual({ items: [], playNow: null, revision: 3 });
+    expect(readPlaylist()).toEqual(fullLocal({ items: [], playNow: null, revision: 3 }));
     expect(existsSync(join(mediaDir, STORY_FILE))).toBe(true);
 
     manager.markActivePlayback(null);
@@ -108,12 +180,12 @@ describe('PlaylistSyncManager', () => {
       new Date('2026-12-09T12:30:00.000Z'),
     );
 
-    expect(readPlaylist()).toEqual({ items: ['b1.mp4'], playNow: null, revision: 5 });
+    expect(readPlaylist()).toEqual(fullLocal({ items: ['b1.mp4'], playNow: null, revision: 5 }));
     expect(existsSync(join(mediaDir, STORY_FILE))).toBe(false);
     expect(existsSync(join(mediaDir, 'b1.mp4'))).toBe(true);
   });
 
-  it('survives missing or corrupt .story-expiry.json and playlist.json without throwing and cleans up orphaned story_*.mp4 files', () => {
+  it('survives missing or corrupt .story-expiry.json and playlist.json without throwing and cleans up orphaned files', () => {
     // missing everything
     expect(() => manager.enforceLocalExpiry(new Date())).not.toThrow();
 
@@ -127,7 +199,7 @@ describe('PlaylistSyncManager', () => {
     expect(() => manager.enforceLocalExpiry(new Date())).not.toThrow();
     expect(() => manager.syncFromServer(serverPlaylist({ items: ['b1', STORY], revision: 9 }))).not.toThrow();
 
-    expect(readPlaylist()).toEqual({ items: ['b1.mp4', STORY_FILE], playNow: null, revision: 9 });
+    expect(readPlaylist()).toEqual(fullLocal({ items: ['b1.mp4', STORY_FILE], playNow: null, revision: 9 }));
     expect(existsSync(join(mediaDir, 'story_gone_00000000.mp4'))).toBe(false);
     expect(existsSync(join(mediaDir, STORY_FILE))).toBe(true);
     expect(existsSync(join(mediaDir, 'b1.mp4'))).toBe(true);
@@ -139,33 +211,60 @@ describe('PlaylistSyncManager', () => {
     });
   });
 
-  it('does not touch regular contribution files even when they are not in the playlist', () => {
+  it('cleans up orphaned regular .mp4 files while sparing items, fallback, keepArchiveIds, activePlayback, dotfiles and .tmp files', () => {
+    touch('b1.mp4');
     touch('old-beitrag.mp4');
-    manager.syncFromServer(serverPlaylist({ items: ['b1'], revision: 2 }));
-    expect(existsSync(join(mediaDir, 'old-beitrag.mp4'))).toBe(true);
+    touch('notfall.mp4');
+    touch('archive-pending.mp4');
+    touch('playing-now.mp4');
+    touch('.hidden-preview.mp4');
+    touch('rendering.mp4.tmp');
+    touch('notes.txt');
+
+    manager.markActivePlayback('playing-now.mp4');
+    manager.syncFromServer(
+      serverPlaylist({
+        items: ['b1'],
+        fallbackId: 'notfall',
+        keepArchiveIds: ['archive-pending'],
+        revision: 2,
+      }),
+    );
+
+    expect(existsSync(join(mediaDir, 'old-beitrag.mp4'))).toBe(false);
+    expect(existsSync(join(mediaDir, 'b1.mp4'))).toBe(true);
+    expect(existsSync(join(mediaDir, 'notfall.mp4'))).toBe(true);
+    expect(existsSync(join(mediaDir, 'archive-pending.mp4'))).toBe(true);
+    expect(existsSync(join(mediaDir, 'playing-now.mp4'))).toBe(true);
+    expect(existsSync(join(mediaDir, '.hidden-preview.mp4'))).toBe(true);
+    expect(existsSync(join(mediaDir, 'rendering.mp4.tmp'))).toBe(true);
+    expect(existsSync(join(mediaDir, 'notes.txt'))).toBe(true);
   });
 
-  it('spares orphaned story files younger than orphanGraceMs', () => {
+  it('spares orphaned .mp4 files younger than orphanGraceMs', () => {
     const graceful = new PlaylistSyncManager({ mediaDir, expiryStore, orphanGraceMs: 60_000 });
     touch('story_fresh_11111111.mp4');
     touch('story_stale_22222222.mp4');
+    touch('beitrag_fresh.mp4');
+    touch('beitrag_stale.mp4');
     const old = new Date(Date.now() - 10 * 60_000);
     utimesSync(join(mediaDir, 'story_stale_22222222.mp4'), old, old);
+    utimesSync(join(mediaDir, 'beitrag_stale.mp4'), old, old);
 
     graceful.syncFromServer(serverPlaylist({ items: ['b1'], revision: 2 }));
 
     expect(existsSync(join(mediaDir, 'story_fresh_11111111.mp4'))).toBe(true);
     expect(existsSync(join(mediaDir, 'story_stale_22222222.mp4'))).toBe(false);
+    expect(existsSync(join(mediaDir, 'beitrag_fresh.mp4'))).toBe(true);
+    expect(existsSync(join(mediaDir, 'beitrag_stale.mp4'))).toBe(false);
   });
 
   it('creates mediaDir on first sync', () => {
     const nested = join(mediaDir, 'nested', 'media');
     new PlaylistSyncManager({ mediaDir: nested }).syncFromServer(serverPlaylist({ items: [], revision: 0 }));
-    expect(JSON.parse(readFileSync(join(nested, 'playlist.json'), 'utf8'))).toEqual({
-      items: [],
-      playNow: null,
-      revision: 0,
-    });
+    expect(JSON.parse(readFileSync(join(nested, 'playlist.json'), 'utf8'))).toEqual(
+      fullLocal({ items: [], revision: 0 }),
+    );
   });
 });
 
@@ -207,6 +306,8 @@ describe('readWorkerConfig', () => {
       playlistPollMs: 12_000,
       jobPollMs: 5_000,
       expiryCheckMs: 60_000,
+      heartbeatIntervalMs: 10_000,
+      archivePollMs: 30_000,
       storyRenderMode: 'immediate_throttled',
       renderFensterStart: '01:00',
       renderFensterEnde: '06:00',
@@ -226,6 +327,8 @@ describe('readWorkerConfig', () => {
       WALL_FFMPEG_THREADS: '4',
       WALL_USE_TASKPOLICY: 'false',
       WALL_EXPIRY_CHECK_MS: '1000',
+      WALL_HEARTBEAT_INTERVAL_MS: '2500',
+      WALL_ARCHIVE_POLL_MS: '45000',
     });
     expect(custom).toMatchObject({
       mediaDir: '/m',
@@ -234,6 +337,8 @@ describe('readWorkerConfig', () => {
       ffmpegThreads: 4,
       useTaskPolicy: false,
       expiryCheckMs: 1000,
+      heartbeatIntervalMs: 2500,
+      archivePollMs: 45000,
     });
   });
 
@@ -249,8 +354,8 @@ describe('readWorkerConfig', () => {
 describe('DeviceClient', () => {
   let server: Server;
   let baseUrl: string;
-  const seen: Array<{ method?: string; url?: string; auth?: string; body: string }> = [];
-  let responder: (url: string) => { status: number; body?: string | Buffer; headers?: Record<string, string> };
+  const seen: Array<{ method?: string; url?: string; auth?: string; headers: Record<string, string | string[] | undefined>; body: string }> = [];
+  let responder: (url: string, method?: string) => { status: number; body?: string | Buffer; headers?: Record<string, string> };
 
   beforeEach(async () => {
     seen.length = 0;
@@ -258,8 +363,14 @@ describe('DeviceClient', () => {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
-        seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: Buffer.concat(chunks).toString() });
-        const r = responder(req.url ?? '');
+        seen.push({
+          method: req.method,
+          url: req.url,
+          auth: req.headers.authorization,
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString(),
+        });
+        const r = responder(req.url ?? '', req.method);
         res.writeHead(r.status, r.headers);
         res.end(r.body);
       });
@@ -288,26 +399,96 @@ describe('DeviceClient', () => {
     ]);
   });
 
-  it('downloads story media atomically and reports story status as JSON', async () => {
-    responder = (url) =>
-      url.endsWith('/media')
-        ? { status: 200, body: Buffer.from('mediabytes'), headers: { 'content-type': 'video/mp4' } }
-        : { status: 200, body: '{"ignored":false}', headers: { 'content-type': 'application/json' } };
+  it('downloads story media and contribution assets atomically and reports statuses as JSON', async () => {
+    responder = (url) => {
+      if (url.endsWith('/media')) {
+        return { status: 200, body: Buffer.from('mediabytes'), headers: { 'content-type': 'video/mp4' } };
+      }
+      if (url.startsWith('/api/device/assets/')) {
+        return { status: 200, body: Buffer.from('assetbytes'), headers: { 'content-type': 'image/png' } };
+      }
+      return { status: 200, body: '{"ignored":false}', headers: { 'content-type': 'application/json' } };
+    };
     const client = new DeviceClient({ serverUrl: baseUrl, deviceToken: 'secret' });
     mkdirSync(join(mediaDir, 'dl'));
-    const target = join(mediaDir, 'dl', 'story-source.bin');
+    const storyTarget = join(mediaDir, 'dl', 'story-source.bin');
+    const assetTarget = join(mediaDir, 'dl', 'asset-1');
 
-    await client.downloadStoryMedia('s1', target);
-    expect(readFileSync(target, 'utf8')).toBe('mediabytes');
-    expect(readdirSync(join(mediaDir, 'dl'))).toEqual(['story-source.bin']);
+    await client.downloadStoryMedia('s1', storyTarget);
+    expect(readFileSync(storyTarget, 'utf8')).toBe('mediabytes');
+    await client.downloadAsset('a/1', assetTarget);
+    expect(readFileSync(assetTarget, 'utf8')).toBe('assetbytes');
+    expect(readdirSync(join(mediaDir, 'dl')).sort()).toEqual(['asset-1', 'story-source.bin']);
     expect(seen[0]).toMatchObject({ url: '/api/device/instagram/stories/s1/media', auth: 'Bearer secret' });
+    expect(seen[1]).toMatchObject({ url: '/api/device/assets/a%2F1', auth: 'Bearer secret' });
 
     await client.reportStoryStatus('s1', { status: 'laeuft', fortschritt: 10, configHash: 'abc' });
-    expect(seen[1]).toMatchObject({ method: 'POST', url: '/api/device/instagram/render-jobs/s1/status', auth: 'Bearer secret' });
-    expect(JSON.parse(seen[1]!.body)).toEqual({ status: 'laeuft', fortschritt: 10, configHash: 'abc' });
+    expect(seen[2]).toMatchObject({ method: 'POST', url: '/api/device/instagram/render-jobs/s1/status', auth: 'Bearer secret' });
+    expect(JSON.parse(seen[2]!.body)).toEqual({ status: 'laeuft', fortschritt: 10, configHash: 'abc' });
   });
 
-  it('throws on HTTP errors and leaves no partial download behind', async () => {
+  it('sends heartbeat, polls archive uploads, streams PUT rendered video, and reports missing video', async () => {
+    let archiveCall = 0;
+    responder = (url, method) => {
+      if (url === '/api/device/heartbeat' && method === 'POST') {
+        return { status: 200, body: '{"ok":true}', headers: { 'content-type': 'application/json' } };
+      }
+      if (url === '/api/device/archive-uploads/next') {
+        archiveCall += 1;
+        return archiveCall === 1
+          ? { status: 200, body: '{"beitragId":"b1"}', headers: { 'content-type': 'application/json' } }
+          : { status: 204 };
+      }
+      if (url === '/api/device/beitraege/b1/rendered' && method === 'PUT') {
+        return { status: 200, body: '{"archived":true}', headers: { 'content-type': 'application/json' } };
+      }
+      if (url === '/api/device/beitraege/b2/rendered-missing' && method === 'POST') {
+        return { status: 204 };
+      }
+      return { status: 404, body: '{"error":"not found"}' };
+    };
+    const client = new DeviceClient({ serverUrl: baseUrl, deviceToken: 'secret' });
+
+    await client.sendHeartbeat({
+      currentBeitragId: 'b1',
+      positionSeconds: 4.5,
+      ndiActive: true,
+      diskUsedBytes: 100,
+      diskFreeBytes: 200,
+    });
+    expect(seen[0]).toMatchObject({ method: 'POST', url: '/api/device/heartbeat', auth: 'Bearer secret' });
+    expect(JSON.parse(seen[0]!.body)).toEqual({
+      currentBeitragId: 'b1',
+      positionSeconds: 4.5,
+      ndiActive: true,
+      diskUsedBytes: 100,
+      diskFreeBytes: 200,
+    });
+
+    expect(await client.getNextArchiveUpload()).toEqual({ beitragId: 'b1' });
+    expect(await client.getNextArchiveUpload()).toBeNull();
+
+    const videoFile = join(mediaDir, 'b1.mp4');
+    writeFileSync(videoFile, 'mp4-stream-payload');
+    await expect(client.uploadRenderedVideo('b1', videoFile)).resolves.toEqual({ archived: true });
+    expect(seen[3]).toMatchObject({
+      method: 'PUT',
+      url: '/api/device/beitraege/b1/rendered',
+      auth: 'Bearer secret',
+      body: 'mp4-stream-payload',
+    });
+    expect(seen[3]!.headers['content-type']).toBe('video/mp4');
+    expect(seen[3]!.headers['content-length']).toBe(String(Buffer.byteLength('mp4-stream-payload')));
+
+    await expect(client.reportRenderedVideoMissing('b2')).resolves.toBeUndefined();
+    expect(seen[4]).toMatchObject({
+      method: 'POST',
+      url: '/api/device/beitraege/b2/rendered-missing',
+      auth: 'Bearer secret',
+    });
+  });
+
+  it('throws DeviceApiError on HTTP errors and leaves no partial download behind', async () => {
     responder = () => ({ status: 404, body: '{"error":"Datei nicht gefunden."}' });
     const client = new DeviceClient({ serverUrl: baseUrl, deviceToken: 'secret' });
     const target = join(mediaDir, 'x.bin');
@@ -315,5 +496,9 @@ describe('DeviceClient', () => {
     await expect(client.downloadStoryMedia('nope', target)).rejects.toThrow(/404/);
     expect(existsSync(target)).toBe(false);
     expect(readdirSync(mediaDir).filter((n) => n.includes('.tmp'))).toEqual([]);
+
+    const videoFile = join(mediaDir, 'b1.mp4');
+    writeFileSync(videoFile, 'abc');
+    await expect(client.uploadRenderedVideo('b1', videoFile)).rejects.toThrow(/PUT \/api\/device\/beitraege\/b1\/rendered -> HTTP 404/);
   });
 });

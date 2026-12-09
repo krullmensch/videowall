@@ -8,6 +8,8 @@ export interface WorkerConfig {
   playlistPollMs: number;
   jobPollMs: number;
   expiryCheckMs: number;
+  heartbeatIntervalMs: number;
+  archivePollMs: number;
   storyRenderMode: 'immediate_throttled' | 'window_only';
   renderFensterStart: string;
   renderFensterEnde: string;
@@ -66,6 +68,8 @@ export function readWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     playlistPollMs: positiveInt(env, 'WALL_PLAYLIST_POLL_MS', 12_000),
     jobPollMs: positiveInt(env, 'WALL_JOB_POLL_MS', 5_000),
     expiryCheckMs: positiveInt(env, 'WALL_EXPIRY_CHECK_MS', 60_000),
+    heartbeatIntervalMs: positiveInt(env, 'WALL_HEARTBEAT_INTERVAL_MS', 10_000),
+    archivePollMs: positiveInt(env, 'WALL_ARCHIVE_POLL_MS', 30_000),
     storyRenderMode: oneOf(env, 'WALL_STORY_RENDER_MODE', STORY_RENDER_MODES, 'immediate_throttled'),
     renderFensterStart: str(env, 'WALL_RENDER_WINDOW_START', '01:00'),
     renderFensterEnde: str(env, 'WALL_RENDER_WINDOW_END', '06:00'),

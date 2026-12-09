@@ -71,6 +71,24 @@ export interface AdminDashboardResponse {
     macUsedBytes: number | null;
     macFreeBytes: number | null;
   };
+  kalibrierungAktiv?: boolean;
+  archiveConfigured?: boolean;
+}
+
+export interface CalibrationState {
+  active: boolean;
+  bezelPx: number;
+}
+
+export interface DeviceArchiveUploadJobResponse {
+  beitragId: string;
+}
+
+export interface AdminCleanupResult {
+  deletedDrafts: number;
+  cleanedRejectedAssets: number;
+  deletedStaleUploads: number;
+  freedBytes: number;
 }
 
 export interface UpdateEinstellungenRequest {
@@ -87,9 +105,13 @@ export interface DevicePlaylistResponse {
   items: string[];
   fallbackId: string | null;
   playNow: string | null;
+  /** Revision at which `playNow` was last commanded; later revision bumps do not repeat the command. */
+  playNowRevision?: number;
   revision: number;
   rotations: [MonitorRotation, MonitorRotation, MonitorRotation];
   fps: number;
+  calibration?: CalibrationState;
+  keepArchiveIds?: string[];
 }
 
 export interface DeviceHeartbeatRequest {

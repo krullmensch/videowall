@@ -33,6 +33,7 @@ export interface InstagramStoriesTabProps {
   onBusy: (busy: boolean) => void;
   onError: (message: string | null) => void;
   onNotice: (message: string | null) => void;
+  refreshToken?: number;
 }
 
 type SettingsDraft = Record<Exclude<keyof InstagramSettings, 'musicFallbackAsImage'>, string> & {
@@ -100,15 +101,22 @@ function errorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : 'Aktion fehlgeschlagen.';
 }
 
+function formatDaysSuffix(days: number | null): string {
+  return days === null ? '' : ` (${days} ${days === 1 ? 'Tag' : 'Tage'})`;
+}
+
 function connectionBadge(channel: InstagramChannel): { label: string; className: string } {
   switch (channel.connectionStatus) {
     case 'connected':
-      return { label: 'Verbunden', className: 'status-freigegeben' };
-    case 'expiring': {
-      const days = channel.tokenDaysRemaining;
-      const text = days === null ? '' : ` (${days} ${days === 1 ? 'Tag' : 'Tage'})`;
-      return { label: `Läuft bald ab${text}`, className: 'status-warn' };
-    }
+      return {
+        label: `Verbunden${formatDaysSuffix(channel.tokenDaysRemaining)}`,
+        className: 'status-freigegeben',
+      };
+    case 'expiring':
+      return {
+        label: `Läuft bald ab${formatDaysSuffix(channel.tokenDaysRemaining)}`,
+        className: 'status-warn',
+      };
     case 'error':
       return { label: 'Fehler', className: 'status-abgelehnt' };
     default:
@@ -362,7 +370,13 @@ function ChannelCard({ channel, configured, busy, onUpdate, onDisconnect, onDele
   );
 }
 
-export function InstagramStoriesTab({ busy, onBusy, onError, onNotice }: InstagramStoriesTabProps) {
+export function InstagramStoriesTab({
+  busy,
+  onBusy,
+  onError,
+  onNotice,
+  refreshToken,
+}: InstagramStoriesTabProps) {
   const [overview, setOverview] = useState<AdminInstagramOverviewResponse | null>(null);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [newHandle, setNewHandle] = useState('');
@@ -370,12 +384,20 @@ export function InstagramStoriesTab({ busy, onBusy, onError, onNotice }: Instagr
 
   const callbacks = useRef({ onBusy, onError, onNotice });
   callbacks.current = { onBusy, onError, onNotice };
+  const prevRefreshToken = useRef(refreshToken ?? 0);
 
-  const load = useCallback(async () => {
-    const data = await getInstagramOverview();
-    setOverview(data);
-    setDraft(toDraft(data.settings));
-  }, []);
+  const load = useCallback(
+    async (override?: { channel?: InstagramChannel; settings?: InstagramSettings }) => {
+      const data = await getInstagramOverview();
+      const channels = override?.channel
+        ? data.channels.map((c) => (c.id === override.channel!.id ? override.channel! : c))
+        : data.channels;
+      const settings = override?.settings ?? data.settings;
+      setOverview({ ...data, channels, settings });
+      setDraft(toDraft(settings));
+    },
+    [],
+  );
 
   useEffect(() => {
     let active = true;
@@ -392,6 +414,18 @@ export function InstagramStoriesTab({ busy, onBusy, onError, onNotice }: Instagr
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    const current = refreshToken ?? 0;
+    if (current > 0 && current !== prevRefreshToken.current) {
+      prevRefreshToken.current = current;
+      void load().catch((err) => {
+        callbacks.current.onError(
+          err instanceof ApiError ? err.message : 'Instagram-Daten konnten nicht geladen werden.',
+        );
+      });
+    }
+  }, [refreshToken, load]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 60_000);
@@ -424,6 +458,9 @@ export function InstagramStoriesTab({ busy, onBusy, onError, onNotice }: Instagr
     act(async () => {
       const res = await updateInstagramChannel(channel.id, body);
       replaceChannel(res.channel);
+      if (body.presetId !== undefined || body.presetConfig !== undefined) {
+        await load({ channel: res.channel });
+      }
     });
 
   const handleDisconnect = (channel: InstagramChannel) => {
@@ -509,6 +546,7 @@ export function InstagramStoriesTab({ busy, onBusy, onError, onNotice }: Instagr
       const res = await updateInstagramSettings(body);
       setOverview((prev) => (prev ? { ...prev, settings: res.settings } : prev));
       setDraft(toDraft(res.settings));
+      await load({ settings: res.settings });
       onNotice('Story-Einstellungen gespeichert.');
     });
   };

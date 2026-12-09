@@ -156,7 +156,7 @@ describe('InstagramStoriesTab', () => {
   it('rendert Kanal-Karten mit Verbindungsstatus und OAuth-Aktionen', async () => {
     setup();
     const digital = await channelCard('digital_hsbi');
-    expect(digital.getByText('Verbunden')).toBeInTheDocument();
+    expect(digital.getByText('Verbunden (54 Tage)')).toBeInTheDocument();
     expect(digital.getByRole('button', { name: 'Verbindung trennen' })).toBeInTheDocument();
     expect(digital.getByText(/Letzter Abruf/)).toBeInTheDocument();
 
@@ -507,6 +507,59 @@ describe('InstagramStoriesTab', () => {
     await screen.findByRole('article', { name: 'Kanal @digital_hsbi' });
     expect(screen.getByRole('button', { name: 'Jetzt synchronisieren' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Story-Einstellungen speichern' })).toBeDisabled();
+  });
+
+  it('zeigt verbleibende Token-Tage für verbundene Kanäle (Singular, Plural und ohne Tage)', async () => {
+    setup(
+      makeOverview({
+        channels: [
+          makeChannel({ id: 'ch-1', handle: 'one_day', connectionStatus: 'connected', tokenDaysRemaining: 1 }),
+          makeChannel({ id: 'ch-2', handle: 'no_days', connectionStatus: 'connected', tokenDaysRemaining: null }),
+        ],
+      }),
+    );
+
+    const oneDay = await channelCard('one_day');
+    expect(oneDay.getByText('Verbunden (1 Tag)')).toBeInTheDocument();
+
+    const noDays = await channelCard('no_days');
+    expect(noDays.getByText('Verbunden')).toBeInTheDocument();
+  });
+
+  it('lädt Stories nach Preset-Wechsel, Einstellungs-Speicherung und refreshToken neu', async () => {
+    const user = userEvent.setup();
+    const initial = makeOverview();
+    const replanned = makeOverview({
+      stories: [makeStory({ renderStatus: 'geplant' })],
+    });
+    vi.mocked(api.getInstagramOverview)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(replanned)
+      .mockResolvedValueOnce(replanned)
+      .mockResolvedValueOnce(replanned);
+    vi.mocked(api.updateInstagramChannel).mockResolvedValue({
+      channel: makeChannel({ presetId: 'sync_3x', presetConfig: {} }),
+    });
+    vi.mocked(api.updateInstagramSettings).mockResolvedValue({
+      settings: { ...DEFAULT_INSTAGRAM_SETTINGS, imageDurationSec: 20 },
+    });
+
+    const props = { busy: false, onBusy: vi.fn(), onError: vi.fn(), onNotice: vi.fn(), refreshToken: 0 };
+    const { rerender } = render(<InstagramStoriesTab {...props} />);
+
+    const card = await channelCard('digital_hsbi');
+    await user.selectOptions(card.getByLabelText('Darstellungsvariante'), 'sync_3x');
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('geplant')).toBeInTheDocument();
+
+    const imgDur = screen.getByLabelText(/Dauer Foto-Stories/);
+    await user.clear(imgDur);
+    await user.type(imgDur, '20');
+    await user.click(screen.getByRole('button', { name: 'Story-Einstellungen speichern' }));
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalledTimes(3));
+
+    rerender(<InstagramStoriesTab {...props} refreshToken={1} />);
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalledTimes(4));
   });
 
   it('meldet Ladefehler über onError', async () => {

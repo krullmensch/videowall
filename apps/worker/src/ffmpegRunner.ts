@@ -32,6 +32,8 @@ export interface RunFfmpegRenderArgs {
   ffmpegBin: string;
   ffprobeBin: string;
   encoder: 'h264_videotoolbox' | 'libx264';
+  /** Retry once with `libx264` when `h264_videotoolbox` exits non-zero. Default `true`. */
+  allowSoftwareFallback?: boolean;
   threads: number;
   useTaskPolicy: boolean;
   fps: number;
@@ -175,6 +177,24 @@ async function extractPreview(args: RunFfmpegRenderArgs, videoPath: string, dura
   }
 }
 
+async function encodeOnce(args: RunFfmpegRenderArgs, tmpPath: string): Promise<RunResult> {
+  const cmd = buildFfmpegCommand({
+    ffmpegBin: args.ffmpegBin,
+    useTaskPolicy: args.useTaskPolicy,
+    ffmpegArgs: buildRenderArgs(args, tmpPath),
+  });
+  return runProcess(cmd.command, cmd.args, {
+    signal: args.signal,
+    timeoutMs: args.timeoutMs,
+    onStdoutLine: (line) => {
+      const match = /^out_time_(?:us|ms)=(\d+)$/.exec(line);
+      if (match && args.onProgress) {
+        args.onProgress(Math.min(1, Number(match[1]) / 1_000_000 / args.durationSec));
+      }
+    },
+  });
+}
+
 /**
  * Renders `args.plan` to `<outputPath>.tmp` (throttled), grabs a JPEG preview, then atomically renames
  * to `outputPath`. Any failure/abort/timeout kills ffmpeg and removes the `.tmp` file.
@@ -182,21 +202,16 @@ async function extractPreview(args: RunFfmpegRenderArgs, videoPath: string, dura
 export async function runFfmpegRender(args: RunFfmpegRenderArgs): Promise<RunFfmpegRenderResult> {
   const tmpPath = `${args.outputPath}.tmp`;
   try {
-    const cmd = buildFfmpegCommand({
-      ffmpegBin: args.ffmpegBin,
-      useTaskPolicy: args.useTaskPolicy,
-      ffmpegArgs: buildRenderArgs(args, tmpPath),
-    });
-    const result = await runProcess(cmd.command, cmd.args, {
-      signal: args.signal,
-      timeoutMs: args.timeoutMs,
-      onStdoutLine: (line) => {
-        const match = /^out_time_(?:us|ms)=(\d+)$/.exec(line);
-        if (match && args.onProgress) {
-          args.onProgress(Math.min(1, Number(match[1]) / 1_000_000 / args.durationSec));
-        }
-      },
-    });
+    let result = await encodeOnce(args, tmpPath);
+    if (
+      result.code !== 0 &&
+      args.encoder === 'h264_videotoolbox' &&
+      args.allowSoftwareFallback !== false &&
+      !args.signal?.aborted
+    ) {
+      await rm(tmpPath, { force: true });
+      result = await encodeOnce({ ...args, encoder: 'libx264' }, tmpPath);
+    }
     if (result.code !== 0) {
       throw new Error(`ffmpeg beendete sich mit Code ${result.code}: ${result.stderrTail.trim().slice(-800)}`);
     }

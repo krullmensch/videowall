@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type {
+  AdminCleanupResult,
   AdminDashboardResponse,
+  ArchivStatus,
+  Beitrag,
   MonitorRotation,
   UpdateEinstellungenRequest,
 } from '@videowand/shared';
@@ -12,15 +15,20 @@ import {
   adminLogout,
   adminMe,
   adminPlayerPreviewUrl,
+  archivExport,
   archivieren,
   freigeben,
   getDashboard,
+  neuRendernAlle,
   playNow,
   putQueue,
   removeFromQueue,
+  runAdminCleanup,
+  setKalibrierung,
   sofortRendern,
   updateAdminEinstellungen,
 } from '../api/client';
+import { CalibrationPanel } from '../components/CalibrationPanel';
 import { InstagramStoriesTab } from '../components/InstagramStoriesTab';
 import { TimelineEditor } from '../components/TimelineEditor';
 import { AdminLoginPage } from './AdminLoginPage';
@@ -54,6 +62,31 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function renderStatusLabel(b: Beitrag): string {
+  switch (b.renderStatus) {
+    case 'geplant':
+      return b.sofortRendern ? 'Sofort geplant' : 'Geplant (Nachtfenster)';
+    case 'laeuft':
+      return 'Läuft';
+    case 'fertig':
+      return 'Fertig';
+    case 'fehler':
+      return 'Fehler';
+    default:
+      return 'Ausstehend';
+  }
+}
+
+const ARCHIV_STATUS_LABELS: Record<ArchivStatus, { label: string; className: string }> = {
+  warte_auf_video: { label: 'Wartet auf Video vom Mac', className: 'status-warn' },
+  exportiert: { label: 'Exportiert', className: 'status-freigegeben' },
+  fehler: { label: 'Export-Fehler', className: 'status-abgelehnt' },
+};
+
+function formatCleanupSummary(res: AdminCleanupResult): string {
+  return `Aufgeräumt: ${res.deletedDrafts} Entwürfe, ${res.cleanedRejectedAssets} abgelehnte Medien, ${res.deletedStaleUploads} veraltete Uploads (${formatBytes(res.freedBytes)} freigegeben).`;
+}
+
 export function AdminDashboardPage() {
   const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>('checking');
   const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
@@ -62,16 +95,19 @@ export function AdminDashboardPage() {
   const [expandedEingangId, setExpandedEingangId] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [instagramRefreshToken, setInstagramRefreshToken] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [cleanupResult, setCleanupResult] = useState<AdminCleanupResult | null>(null);
   const oauthHandled = useRef(false);
+  const settingsDirtyRef = useRef(false);
 
   const [bezelPx, setBezelPx] = useState(99);
   const [fps, setFps] = useState(30);
   const [notfallBeitragId, setNotfallBeitragId] = useState<string>('');
-  const [renderFensterStart, setRenderFensterStart] = useState('23:00');
-  const [renderFensterEnde, setRenderFensterEnde] = useState('05:00');
+  const [renderFensterStart, setRenderFensterStart] = useState('01:00');
+  const [renderFensterEnde, setRenderFensterEnde] = useState('06:00');
   const [archivZiel, setArchivZiel] = useState('');
   const [rotations, setRotations] = useState<[MonitorRotation, MonitorRotation, MonitorRotation]>([
     'cw',
@@ -79,7 +115,7 @@ export function AdminDashboardPage() {
     'cw',
   ]);
 
-  const syncSettings = (data: AdminDashboardResponse) => {
+  const syncSettings = useCallback((data: AdminDashboardResponse) => {
     const e = data.einstellungen;
     setBezelPx(e.bezelPx);
     setFps(e.fps);
@@ -88,13 +124,15 @@ export function AdminDashboardPage() {
     setRenderFensterEnde(e.renderFensterEnde);
     setArchivZiel(e.archivZiel);
     setRotations([...e.drehungProMonitor] as [MonitorRotation, MonitorRotation, MonitorRotation]);
-  };
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     try {
       const data = await getDashboard();
       setDashboard(data);
-      syncSettings(data);
+      if (!settingsDirtyRef.current) {
+        syncSettings(data);
+      }
       setRefreshKey((k) => k + 1);
       setError(null);
     } catch (err) {
@@ -104,7 +142,7 @@ export function AdminDashboardPage() {
       }
       setError(err instanceof ApiError ? err.message : 'Dashboard konnte nicht geladen werden.');
     }
-  }, []);
+  }, [syncSettings]);
 
   useEffect(() => {
     let active = true;
@@ -144,14 +182,29 @@ export function AdminDashboardPage() {
     setSearchParams({}, { replace: true });
   }, [authState, searchParams, setSearchParams]);
 
-  const runAction = async (fn: () => Promise<unknown>, okMessage?: string) => {
+  // Automatisches 5-Sekunden-Polling auf "Jetzt läuft" und "Render-Status"
+  useEffect(() => {
+    if (authState !== 'authenticated') return;
+    if (tab !== 'jetzt' && tab !== 'render') return;
+    const timer = setInterval(() => {
+      void loadDashboard();
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [authState, tab, loadDashboard]);
+
+  const runAction = async <T,>(
+    fn: () => Promise<T>,
+    okMessage?: string | ((result: T) => string),
+  ) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await fn();
+      const result = await fn();
       await loadDashboard();
-      if (okMessage) setNotice(okMessage);
+      if (okMessage) {
+        setNotice(typeof okMessage === 'function' ? okMessage(result) : okMessage);
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Aktion fehlgeschlagen.');
     } finally {
@@ -186,7 +239,10 @@ export function AdminDashboardPage() {
       archivZiel,
       drehungProMonitor: rotations,
     };
-    await runAction(() => updateAdminEinstellungen(payload), 'Einstellungen gespeichert.');
+    await runAction(async () => {
+      await updateAdminEinstellungen(payload);
+      settingsDirtyRef.current = false;
+    }, 'Einstellungen gespeichert.');
   };
 
   if (authState === 'checking') {
@@ -217,7 +273,14 @@ export function AdminDashboardPage() {
   }
 
   const finishedBeitraege = dashboard.renderListe.filter((b) => b.renderStatus === 'fertig');
+  const currentQueueIds = dashboard.queue.map((q) => q.beitrag.id);
+  const queueIdSet = new Set(currentQueueIds);
+  const unqueuedFinished = finishedBeitraege.filter((b) => !queueIdSet.has(b.id));
   const { playerStatus, aktuellerBeitrag, aktuelleStory, online } = dashboard.jetztLaeuft;
+  const playbackDuration = aktuelleStory?.dauer ?? aktuellerBeitrag?.dauer ?? 0;
+  const playbackPos = playerStatus?.positionSeconds ?? 0;
+  const playbackPercent =
+    playbackDuration > 0 ? Math.min(100, Math.max(0, (playbackPos / playbackDuration) * 100)) : 0;
 
   return (
     <main className="page">
@@ -227,13 +290,21 @@ export function AdminDashboardPage() {
           <p className="muted">Freigaben, Warteschlange, Render-Status und Einstellungen</p>
         </div>
         <div className="action-row">
-          <button type="button" onClick={() => void loadDashboard()} disabled={busy}>
+          <button
+            type="button"
+            onClick={() => {
+              void loadDashboard();
+              if (tab === 'instagram') setInstagramRefreshToken((n) => n + 1);
+            }}
+            disabled={busy}
+          >
             Aktualisieren
           </button>
           <button
             type="button"
             onClick={async () => {
               await adminLogout().catch(() => {});
+              settingsDirtyRef.current = false;
               setDashboard(null);
               setAuthState('unauthenticated');
             }}
@@ -289,6 +360,18 @@ export function AdminDashboardPage() {
 
       {tab === 'jetzt' && <section className="card">
         <h2>Jetzt läuft</h2>
+        {dashboard.kalibrierungAktiv && (
+          <div className="banner hint calibration-banner" role="status">
+            <span>Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv.</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runAction(() => setKalibrierung(false), 'Testbild beendet.')}
+            >
+              Testbild beenden
+            </button>
+          </div>
+        )}
         <div className="badge-row">
           <span className={`badge ${online ? 'status-freigegeben' : 'status-abgelehnt'}`}>
             {online ? 'Online' : 'Offline'}
@@ -309,8 +392,11 @@ export function AdminDashboardPage() {
               <>
                 <h3>Instagram Story · @{aktuelleStory.channelHandle}</h3>
                 <p className="muted">
-                  Position: {formatTime(playerStatus?.positionSeconds ?? 0)} / {formatTime(aktuelleStory.dauer)}
+                  Position: {formatTime(playbackPos)} / {formatTime(aktuelleStory.dauer)}
                 </p>
+                <div className="progress" aria-label="Wiedergabefortschritt">
+                  <div style={{ width: `${playbackPercent}%` }} />
+                </div>
               </>
             ) : aktuellerBeitrag ? (
               <>
@@ -319,8 +405,11 @@ export function AdminDashboardPage() {
                   Einreichende Person: <strong>{aktuellerBeitrag.einreicherName}</strong>
                 </p>
                 <p className="muted">
-                  Position: {formatTime(playerStatus?.positionSeconds ?? 0)} / {formatTime(aktuellerBeitrag.dauer)}
+                  Position: {formatTime(playbackPos)} / {formatTime(aktuellerBeitrag.dauer)}
                 </p>
+                <div className="progress" aria-label="Wiedergabefortschritt">
+                  <div style={{ width: `${playbackPercent}%` }} />
+                </div>
               </>
             ) : (
               <p className="muted">Aktuell kein Beitrag gemeldet.</p>
@@ -431,7 +520,15 @@ export function AdminDashboardPage() {
                 <div className="queue-meta">
                   <span className="queue-pos">{index + 1}.</span>
                   <div>
-                    <strong>{beitrag.titel}</strong>
+                    <div className="badge-row">
+                      <strong>{beitrag.titel}</strong>
+                      {playerStatus?.currentBeitragId === beitrag.id && (
+                        <span className="badge status-freigegeben">Läuft gerade</span>
+                      )}
+                      {dashboard.einstellungen.notfallBeitragId === beitrag.id && (
+                        <span className="badge status-warn">Notfall</span>
+                      )}
+                    </div>
                     <div className="muted small-text">
                       Von {beitrag.einreicherName} · {beitrag.dauer.toFixed(1)} s
                     </div>
@@ -489,6 +586,34 @@ export function AdminDashboardPage() {
             ))}
           </ol>
         )}
+
+        {unqueuedFinished.length > 0 && (
+          <div className="secondary-lists">
+            <h3>Bereite Beiträge (nicht in Warteschlange)</h3>
+            <ul>
+              {unqueuedFinished.map((b) => (
+                <li key={b.id} className="queue-item">
+                  <span>
+                    <strong>{b.titel}</strong> ({b.einreicherName}) · {b.dauer.toFixed(1)} s
+                  </span>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() =>
+                      void runAction(
+                        () => putQueue([...currentQueueIds, b.id]),
+                        `„${b.titel}“ in die Warteschlange aufgenommen.`,
+                      )
+                    }
+                  >
+                    In Warteschlange
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>}
 
       {tab === 'render' && <section className="card">
@@ -511,10 +636,13 @@ export function AdminDashboardPage() {
                   <td>{b.titel}</td>
                   <td>{b.einreicherName}</td>
                   <td>
-                    <span className={`badge render-${b.renderStatus}`}>{b.renderStatus}</span>
+                    <span className={`badge render-${b.renderStatus}`}>{renderStatusLabel(b)}</span>
                     {b.renderStatus === 'laeuft' && (
-                      <div className="progress" aria-label={`Fortschritt ${b.renderFortschritt ?? 0} Prozent`}>
-                        <div style={{ width: `${Math.min(100, Math.max(0, b.renderFortschritt ?? 0))}%` }} />
+                      <div className="render-progress-row">
+                        <div className="progress" aria-label={`Fortschritt ${Math.round(b.renderFortschritt ?? 0)} Prozent`}>
+                          <div style={{ width: `${Math.min(100, Math.max(0, b.renderFortschritt ?? 0))}%` }} />
+                        </div>
+                        <span className="muted small-text">{Math.round(b.renderFortschritt ?? 0)} %</span>
                       </div>
                     )}
                     {b.renderStatus === 'fehler' && b.renderFehler && (
@@ -525,7 +653,7 @@ export function AdminDashboardPage() {
                     {(b.renderStatus === 'geplant' || b.renderStatus === 'fehler') && (
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || (b.renderStatus === 'geplant' && b.sofortRendern)}
                         onClick={() =>
                           void runAction(() => sofortRendern(b.id), `„${b.titel}“ für sofortiges Rendern vorgemerkt.`)
                         }
@@ -544,28 +672,81 @@ export function AdminDashboardPage() {
           <div className="secondary-lists">
             <h3>Archiv &amp; Abgelehnt</h3>
             <ul>
-              {[...dashboard.archivierte, ...dashboard.abgelehnte].map((b) => (
-                <li key={b.id} className="queue-item">
-                  <span>
-                    <strong>{b.titel}</strong> ({b.einreicherName}) – <span className="badge">{b.status}</span>
-                  </span>
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={busy}
-                    onClick={() => void runAction(() => adminDeleteBeitrag(b.id), `„${b.titel}“ gelöscht.`)}
-                  >
-                    Löschen
-                  </button>
-                </li>
-              ))}
+              {[...dashboard.archivierte, ...dashboard.abgelehnte].map((b) => {
+                const archivBadge = b.archivStatus ? ARCHIV_STATUS_LABELS[b.archivStatus] : null;
+                return (
+                  <li key={b.id} className="queue-item">
+                    <div>
+                      <div className="badge-row">
+                        <strong>{b.titel}</strong> ({b.einreicherName})
+                        <span className="badge">{b.status}</span>
+                        {archivBadge && (
+                          <span className={`badge ${archivBadge.className}`}>{archivBadge.label}</span>
+                        )}
+                      </div>
+                      {b.archivPfad && (
+                        <div className="small-text muted">
+                          Archivpfad: <code>{b.archivPfad}</code>
+                        </div>
+                      )}
+                      {b.archivFehler && <div className="small-text error-text">{b.archivFehler}</div>}
+                    </div>
+                    <div className="action-row">
+                      {dashboard.archiveConfigured && b.archivStatus === 'warte_auf_video' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(
+                              () => archivExport(b.id, { ohneVideo: true }),
+                              `„${b.titel}“ ohne Video exportiert.`,
+                            )
+                          }
+                        >
+                          Ohne Video exportieren
+                        </button>
+                      )}
+                      {dashboard.archiveConfigured &&
+                        (b.archivStatus === 'fehler' ||
+                          (b.status === 'archiviert' && b.archivStatus !== 'exportiert')) && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                () => archivExport(b.id),
+                                `Archiv-Export für „${b.titel}“ gestartet.`,
+                              )
+                            }
+                          >
+                            Export erneut versuchen
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busy}
+                        onClick={() => void runAction(() => adminDeleteBeitrag(b.id), `„${b.titel}“ gelöscht.`)}
+                      >
+                        Löschen
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}
       </section>}
 
       {tab === 'instagram' && (
-        <InstagramStoriesTab busy={busy} onBusy={setBusy} onError={setError} onNotice={setNotice} />
+        <InstagramStoriesTab
+          busy={busy}
+          onBusy={setBusy}
+          onError={setError}
+          onNotice={setNotice}
+          refreshToken={instagramRefreshToken}
+        />
       )}
 
       {tab === 'einstellungen' && <section className="card">
@@ -580,7 +761,10 @@ export function AdminDashboardPage() {
                 min={0}
                 max={500}
                 value={bezelPx}
-                onChange={(e) => setBezelPx(Number(e.target.value))}
+                onChange={(e) => {
+                  settingsDirtyRef.current = true;
+                  setBezelPx(Number(e.target.value));
+                }}
               />
             </label>
             <label htmlFor="cfg-fps">
@@ -591,7 +775,10 @@ export function AdminDashboardPage() {
                 min={15}
                 max={60}
                 value={fps}
-                onChange={(e) => setFps(Number(e.target.value))}
+                onChange={(e) => {
+                  settingsDirtyRef.current = true;
+                  setFps(Number(e.target.value));
+                }}
               />
             </label>
             <label htmlFor="cfg-notfall">
@@ -599,7 +786,10 @@ export function AdminDashboardPage() {
               <select
                 id="cfg-notfall"
                 value={notfallBeitragId}
-                onChange={(e) => setNotfallBeitragId(e.target.value)}
+                onChange={(e) => {
+                  settingsDirtyRef.current = true;
+                  setNotfallBeitragId(e.target.value);
+                }}
               >
                 <option value="">Kein Notfall-Beitrag</option>
                 {finishedBeitraege.map((b) => (
@@ -615,8 +805,11 @@ export function AdminDashboardPage() {
                 id="cfg-start"
                 type="text"
                 value={renderFensterStart}
-                onChange={(e) => setRenderFensterStart(e.target.value)}
-                placeholder="23:00"
+                onChange={(e) => {
+                  settingsDirtyRef.current = true;
+                  setRenderFensterStart(e.target.value);
+                }}
+                placeholder="01:00"
               />
             </label>
             <label htmlFor="cfg-end">
@@ -625,8 +818,11 @@ export function AdminDashboardPage() {
                 id="cfg-end"
                 type="text"
                 value={renderFensterEnde}
-                onChange={(e) => setRenderFensterEnde(e.target.value)}
-                placeholder="05:00"
+                onChange={(e) => {
+                  settingsDirtyRef.current = true;
+                  setRenderFensterEnde(e.target.value);
+                }}
+                placeholder="06:00"
               />
             </label>
             <label htmlFor="cfg-archiv">
@@ -635,10 +831,17 @@ export function AdminDashboardPage() {
                 id="cfg-archiv"
                 type="text"
                 value={archivZiel}
-                onChange={(e) => setArchivZiel(e.target.value)}
+                onChange={(e) => {
+                  settingsDirtyRef.current = true;
+                  setArchivZiel(e.target.value);
+                }}
               />
             </label>
           </div>
+
+          <p className="muted small-text">
+            Hinweis: Das Speichern einer geänderten Stegbreite oder Bildrate (FPS) plant alle freigegebenen Beiträge zum erneuten Rendern ein.
+          </p>
 
           <h3>Drehrichtung je Monitor</h3>
           <div className="form-grid">
@@ -649,6 +852,7 @@ export function AdminDashboardPage() {
                   id={`cfg-rot-${idx}`}
                   value={rotations[idx]}
                   onChange={(e) => {
+                    settingsDirtyRef.current = true;
                     const next = [...rotations] as [MonitorRotation, MonitorRotation, MonitorRotation];
                     next[idx] = e.target.value as MonitorRotation;
                     setRotations(next);
@@ -667,6 +871,52 @@ export function AdminDashboardPage() {
             </button>
           </div>
         </form>
+
+        <CalibrationPanel
+          bezelPx={bezelPx}
+          rotations={rotations}
+          active={Boolean(dashboard.kalibrierungAktiv)}
+          busy={busy}
+          onToggle={(nextActive) =>
+            void runAction(
+              () => setKalibrierung(nextActive),
+              nextActive ? 'Testbild auf der Wand aktiviert.' : 'Testbild beendet.',
+            )
+          }
+          onReplanAll={() =>
+            void runAction(
+              () => neuRendernAlle(),
+              (res) =>
+                `${res.count} ${res.count === 1 ? 'Beitrag' : 'Beiträge'} zum erneuten Rendern eingeplant.`,
+            )
+          }
+        />
+
+        <div className="cleanup-box">
+          <h3>Speicher &amp; Aufräumregeln</h3>
+          <p className="muted small-text">
+            Upload-Limit: 4 GB · Aufbewahrung: Entwürfe 7 Tage, Abgelehnte 14 Tage ·{' '}
+            {dashboard.archiveConfigured ? 'Archiv-Mount aktiv' : 'Kein ARCHIVE_ROOT konfiguriert'}
+          </p>
+          <div className="action-row">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void runAction(async () => {
+                  const res = await runAdminCleanup();
+                  setCleanupResult(res);
+                  return res;
+                }, formatCleanupSummary)
+              }
+            >
+              Jetzt aufräumen
+            </button>
+            {cleanupResult && (
+              <span className="muted small-text">{formatCleanupSummary(cleanupResult)}</span>
+            )}
+          </div>
+        </div>
       </section>}
     </main>
   );

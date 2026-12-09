@@ -9,6 +9,14 @@ import {
 } from '@videowand/shared';
 import { hashPassword } from '../auth/password.js';
 
+/** Idempotently add a column to an existing SQLite table when upgrading older schemas. */
+function ensureColumn(db: Database.Database, table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 /** Open the SQLite database, apply idempotent schema creation, and seed defaults. */
 export function openDatabase(dbPath: string, initialAdminPassword: string): Database.Database {
   const db = new Database(dbPath);
@@ -31,7 +39,13 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
       render_fehler TEXT,
       sofort_rendern INTEGER NOT NULL DEFAULT 0 CHECK (sofort_rendern IN (0, 1)),
       dauer REAL NOT NULL DEFAULT 0,
-      vorschau_bild TEXT
+      vorschau_bild TEXT,
+      archiv_status TEXT CHECK (archiv_status IS NULL OR archiv_status IN ('warte_auf_video', 'exportiert', 'fehler')),
+      archiv_pfad TEXT,
+      archiv_fehler TEXT,
+      archiviert_am TEXT,
+      abgelehnt_am TEXT,
+      rendered_pfad TEXT
     );
 
     CREATE TABLE IF NOT EXISTS assets (
@@ -69,7 +83,9 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
     CREATE TABLE IF NOT EXISTS playlist_meta (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       revision INTEGER NOT NULL DEFAULT 0,
-      play_now_beitrag_id TEXT REFERENCES beitraege(id) ON DELETE SET NULL
+      play_now_beitrag_id TEXT REFERENCES beitraege(id) ON DELETE SET NULL,
+      calibration_active INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1)),
+      play_now_revision INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS player_status (
@@ -149,6 +165,15 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
       music_fallback_as_image INTEGER NOT NULL DEFAULT 1 CHECK (music_fallback_as_image IN (0, 1))
     );
   `);
+
+  ensureColumn(db, 'beitraege', 'archiv_status', "TEXT CHECK (archiv_status IS NULL OR archiv_status IN ('warte_auf_video', 'exportiert', 'fehler'))");
+  ensureColumn(db, 'beitraege', 'archiv_pfad', 'TEXT');
+  ensureColumn(db, 'beitraege', 'archiv_fehler', 'TEXT');
+  ensureColumn(db, 'beitraege', 'archiviert_am', 'TEXT');
+  ensureColumn(db, 'beitraege', 'abgelehnt_am', 'TEXT');
+  ensureColumn(db, 'beitraege', 'rendered_pfad', 'TEXT');
+  ensureColumn(db, 'playlist_meta', 'calibration_active', 'INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1))');
+  ensureColumn(db, 'playlist_meta', 'play_now_revision', 'INTEGER NOT NULL DEFAULT 0');
 
   const seed = db.prepare(`
     INSERT OR IGNORE INTO einstellungen

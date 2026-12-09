@@ -14,6 +14,8 @@ export type RenderStatus =
   | 'fertig'
   | 'fehler';
 
+export type ArchivStatus = 'warte_auf_video' | 'exportiert' | 'fehler';
+
 export type ClipBereich = 'alle' | 1 | 2 | 3;
 
 export type ClipEinpassung = 'füllen' | 'einpassen';
@@ -70,6 +72,11 @@ export interface Beitrag {
   sofortRendern: boolean;
   dauer: number;
   vorschauBild?: string;
+  archivStatus?: ArchivStatus;
+  archivPfad?: string;
+  archivFehler?: string;
+  archiviertAm?: string;
+  abgelehntAm?: string;
 }
 
 export interface QueueEintrag {

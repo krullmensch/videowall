@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DeviceInstagramStoryRenderJob, DeviceRenderJobResponse } from '@videowand/shared';
+import type { DeviceBeitragRenderJob, DeviceInstagramStoryRenderJob, DeviceRenderJobResponse } from '@videowand/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readWorkerConfig, type WorkerConfig } from '../src/config.js';
 import { DeviceApiError } from '../src/deviceClient.js';
@@ -48,6 +48,20 @@ function storyJob(overrides: Partial<DeviceInstagramStoryRenderJob> = {}): Devic
   };
 }
 
+function beitragJob(overrides: Partial<DeviceBeitragRenderJob> = {}): DeviceBeitragRenderJob {
+  return {
+    jobType: 'beitrag',
+    beitragId: 'b1',
+    titel: 'Titel',
+    einreicherName: 'Name',
+    timeline: { version: 1, clips: [] },
+    assets: [],
+    bezelPx: 99,
+    fps: 30,
+    ...overrides,
+  };
+}
+
 const silentLog = { info: () => {}, warn: () => {}, error: () => {} };
 
 function deferred<T = void>() {
@@ -61,25 +75,37 @@ function deferred<T = void>() {
 function makeLoop(opts: {
   jobs: Array<DeviceRenderJobResponse | null>;
   renderJob: (job: DeviceInstagramStoryRenderJob) => Promise<void>;
+  renderBeitragJob?: (job: DeviceBeitragRenderJob) => Promise<void>;
+  heartbeatReport?: () => Promise<void>;
+  getNextArchiveUpload?: () => Promise<{ beitragId: string } | null>;
+  uploadRenderedVideo?: (beitragId: string, filePath: string) => Promise<unknown>;
+  reportRenderedVideoMissing?: (beitragId: string) => Promise<unknown>;
   config?: Partial<WorkerConfig>;
   now?: Date;
 }) {
   const queue = [...opts.jobs];
   const client = {
     getNextRenderJob: vi.fn(async () => (queue.length > 1 ? queue.shift()! : (queue[0] ?? null))),
-    getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: [0, 0, 0], fps: 30 })),
+    getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: ['cw', 'cw', 'cw'], fps: 30 })),
+    ...(opts.getNextArchiveUpload ? { getNextArchiveUpload: vi.fn(opts.getNextArchiveUpload) } : {}),
+    ...(opts.uploadRenderedVideo ? { uploadRenderedVideo: vi.fn(opts.uploadRenderedVideo) } : {}),
+    ...(opts.reportRenderedVideoMissing ? { reportRenderedVideoMissing: vi.fn(opts.reportRenderedVideoMissing) } : {}),
   };
   const renderer = { renderJob: vi.fn(opts.renderJob) };
+  const beitragRenderer = opts.renderBeitragJob ? { renderJob: vi.fn(opts.renderBeitragJob) } : undefined;
+  const heartbeat = opts.heartbeatReport ? { report: vi.fn(opts.heartbeatReport) } : undefined;
   const playlistSync = { syncFromServer: vi.fn(), enforceLocalExpiry: vi.fn(() => 0) };
   const loop = new WorkerLoop({
     config: config(opts.config),
     client: client as never,
     renderer: renderer as never,
+    beitragRenderer: beitragRenderer as never,
+    heartbeat: heartbeat as never,
     playlistSync: playlistSync as never,
     now: () => opts.now ?? new Date(),
     log: silentLog,
   });
-  return { loop, client, renderer, playlistSync };
+  return { loop, client, renderer, beitragRenderer, heartbeat, playlistSync };
 }
 
 describe('WorkerLoop', () => {
@@ -110,6 +136,24 @@ describe('WorkerLoop', () => {
     });
     await expect(loop.tickJob()).resolves.toBeUndefined();
     expect(renderer.renderJob).not.toHaveBeenCalled();
+  });
+
+  it('routes beitrag jobs (even without explicit jobType) to beitragRenderer regardless of storyRenderMode', async () => {
+    const outside = new Date(2026, 11, 9, 14, 30);
+    const { loop, renderer, beitragRenderer } = makeLoop({
+      jobs: [{ job: beitragJob() }, { job: beitragJob({ jobType: undefined, beitragId: 'b2' }) }],
+      renderJob: async () => {},
+      renderBeitragJob: async () => {},
+      config: { storyRenderMode: 'window_only' },
+      now: outside,
+    });
+
+    await loop.tickJob();
+    await loop.tickJob();
+    expect(renderer.renderJob).not.toHaveBeenCalled();
+    expect(beitragRenderer!.renderJob).toHaveBeenCalledTimes(2);
+    expect(beitragRenderer!.renderJob.mock.calls[0]![0].beitragId).toBe('b1');
+    expect(beitragRenderer!.renderJob.mock.calls[1]![0].beitragId).toBe('b2');
   });
 
   it("window_only skips story jobs outside the render window; immediate_throttled renders right away", async () => {
@@ -223,17 +267,87 @@ describe('WorkerLoop', () => {
     await expect(loop.tickPlaylist()).resolves.toBeUndefined();
   });
 
-  it('start() schedules ticks and stop() ends them', async () => {
+  it('tickHeartbeat guards overlap and swallows failures', async () => {
+    const gate = deferred();
+    const { loop, heartbeat } = makeLoop({
+      jobs: [null],
+      renderJob: async () => {},
+      heartbeatReport: () => gate.promise,
+    });
+
+    const first = loop.tickHeartbeat();
+    await vi.waitFor(() => expect(heartbeat!.report).toHaveBeenCalledTimes(1));
+    await loop.tickHeartbeat();
+    expect(heartbeat!.report).toHaveBeenCalledTimes(1);
+
+    gate.resolve();
+    await first;
+
+    heartbeat!.report.mockRejectedValueOnce(new Error('net err'));
+    await expect(loop.tickHeartbeat()).resolves.toBeUndefined();
+  });
+
+  it('tickArchive uploads existing rendered MP4, reports missing MP4, and guards overlap', async () => {
+    const gate = deferred();
+    writeFileSync(join(mediaDir, 'b-present.mp4'), 'mp4data');
+
+    const uploadGate = makeLoop({
+      jobs: [null],
+      renderJob: async () => {},
+      getNextArchiveUpload: async () => ({ beitragId: 'b-present' }),
+      uploadRenderedVideo: () => gate.promise,
+      reportRenderedVideoMissing: async () => ({}),
+    });
+
+    const first = uploadGate.loop.tickArchive();
+    await vi.waitFor(() => expect(uploadGate.client.uploadRenderedVideo).toHaveBeenCalledTimes(1));
+    await uploadGate.loop.tickArchive();
+    expect(uploadGate.client.getNextArchiveUpload).toHaveBeenCalledTimes(1);
+    expect(uploadGate.client.uploadRenderedVideo).toHaveBeenCalledWith('b-present', join(mediaDir, 'b-present.mp4'));
+    expect(uploadGate.client.reportRenderedVideoMissing).not.toHaveBeenCalled();
+    gate.resolve();
+    await first;
+
+    const missingCase = makeLoop({
+      jobs: [null],
+      renderJob: async () => {},
+      getNextArchiveUpload: async () => ({ beitragId: 'b-missing' }),
+      uploadRenderedVideo: async () => ({}),
+      reportRenderedVideoMissing: async () => ({}),
+    });
+    await missingCase.loop.tickArchive();
+    expect(missingCase.client.uploadRenderedVideo).not.toHaveBeenCalled();
+    expect(missingCase.client.reportRenderedVideoMissing).toHaveBeenCalledWith('b-missing');
+
+    missingCase.client.getNextArchiveUpload!.mockRejectedValueOnce(new Error('offline'));
+    await expect(missingCase.loop.tickArchive()).resolves.toBeUndefined();
+  });
+
+  it('start() schedules all ticks including heartbeat and archive, and stop() ends them', async () => {
     vi.useFakeTimers();
     try {
-      const { loop, client } = makeLoop({ jobs: [null], renderJob: async () => {}, config: { jobPollMs: 1000, playlistPollMs: 1000, expiryCheckMs: 1000 } });
+      const { loop, client, heartbeat } = makeLoop({
+        jobs: [null],
+        renderJob: async () => {},
+        heartbeatReport: async () => {},
+        getNextArchiveUpload: async () => null,
+        uploadRenderedVideo: async () => ({}),
+        reportRenderedVideoMissing: async () => ({}),
+        config: { jobPollMs: 1000, playlistPollMs: 1000, expiryCheckMs: 1000, heartbeatIntervalMs: 1000, archivePollMs: 1000 },
+      });
       loop.start();
       await vi.advanceTimersByTimeAsync(3100);
-      const calls = client.getNextRenderJob.mock.calls.length;
-      expect(calls).toBeGreaterThanOrEqual(3);
+      const jobCalls = client.getNextRenderJob.mock.calls.length;
+      const hbCalls = heartbeat!.report.mock.calls.length;
+      const archiveCalls = client.getNextArchiveUpload!.mock.calls.length;
+      expect(jobCalls).toBeGreaterThanOrEqual(3);
+      expect(hbCalls).toBeGreaterThanOrEqual(3);
+      expect(archiveCalls).toBeGreaterThanOrEqual(3);
       loop.stop();
       await vi.advanceTimersByTimeAsync(5000);
-      expect(client.getNextRenderJob.mock.calls.length).toBe(calls);
+      expect(client.getNextRenderJob.mock.calls.length).toBe(jobCalls);
+      expect(heartbeat!.report.mock.calls.length).toBe(hbCalls);
+      expect(client.getNextArchiveUpload!.mock.calls.length).toBe(archiveCalls);
     } finally {
       vi.useRealTimers();
     }
@@ -245,7 +359,7 @@ describe('StoryRenderer reporting', () => {
     const client = {
       reportStoryStatus: vi.fn(opts.reportStoryStatus),
       downloadStoryMedia: vi.fn(async () => {}),
-      getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: [0, 0, 0], fps: 30 })),
+      getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: ['cw', 'cw', 'cw'], fps: 30 })),
     };
     const expiryStore = new StoryExpiryStore(mediaDir);
     const playlistSync = { syncFromServer: vi.fn() };
@@ -333,7 +447,7 @@ describe('StoryRenderer reporting', () => {
       const client = {
         reportStoryStatus: vi.fn(async () => ({})),
         downloadStoryMedia: vi.fn(async () => {}),
-        getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: [0, 0, 0], fps: 30 })),
+        getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: ['cw', 'cw', 'cw'], fps: 30 })),
       };
       return { client };
     })();

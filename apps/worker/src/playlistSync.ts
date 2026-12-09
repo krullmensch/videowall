@@ -1,31 +1,64 @@
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { DevicePlaylistResponse } from '@videowand/shared';
+import {
+  DEFAULT_BEZEL_PX,
+  DEFAULT_FPS,
+  type CalibrationState,
+  type DevicePlaylistResponse,
+  type MonitorRotation,
+} from '@videowand/shared';
 import { StoryExpiryStore, writeFileAtomic } from './storyExpiryStore.js';
 
 export interface PlaylistSyncOptions {
   mediaDir: string;
   expiryStore?: StoryExpiryStore;
   /**
-   * Orphaned `story_*.mp4` files modified less than this many ms ago are spared, so a story that
+   * Orphaned `.mp4` files modified less than this many ms ago are spared, so a video that
    * was just rendered but is not yet part of a server playlist is not swept away. Default 0.
    */
   orphanGraceMs?: number;
 }
 
-interface LocalPlaylist {
+export interface LocalPlaylist {
   items: string[];
+  fallback: string | null;
   playNow: string | null;
+  playNowRevision?: number;
   revision: number;
+  rotations: [MonitorRotation, MonitorRotation, MonitorRotation];
+  fps: number;
+  calibration: CalibrationState;
 }
+
+const DEFAULT_ROTATIONS: [MonitorRotation, MonitorRotation, MonitorRotation] = ['cw', 'cw', 'cw'];
 
 const toFileName = (id: string): string => `${id}.mp4`;
 const isStoryFile = (fileName: string): boolean =>
   fileName === basename(fileName) && fileName.startsWith('story_') && fileName.endsWith('.mp4');
+const isMediaMp4File = (fileName: string): boolean =>
+  fileName === basename(fileName) && !fileName.startsWith('.') && !fileName.includes('.tmp') && fileName.endsWith('.mp4');
+
+function isValidRotations(value: unknown): value is [MonitorRotation, MonitorRotation, MonitorRotation] {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((entry) => entry === 'cw' || entry === 'ccw')
+  );
+}
+
+function isValidCalibration(value: unknown): value is CalibrationState {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.active === 'boolean' &&
+    typeof record.bezelPx === 'number' &&
+    Number.isFinite(record.bezelPx)
+  );
+}
 
 /**
- * Owns `<mediaDir>/playlist.json` (the file wall-player reads) and the lifecycle of story render files.
- * Server IDs map deterministically to `<id>.mp4`; regular contribution files are never deleted here.
+ * Owns `<mediaDir>/playlist.json` (the file wall-player reads) and the lifecycle of rendered `.mp4`
+ * media files. Server IDs map deterministically to `<id>.mp4`.
  */
 export class PlaylistSyncManager {
   private readonly mediaDir: string;
@@ -49,14 +82,29 @@ export class PlaylistSyncManager {
   syncFromServer(playlist: DevicePlaylistResponse, now: Date = new Date()): void {
     const expired = new Set(this.expiryStore.listExpired(now));
     const items = playlist.items.map(toFileName).filter((fileName) => !expired.has(fileName));
+    const fallback = playlist.fallbackId ? toFileName(playlist.fallbackId) : null;
     const mappedPlayNow = playlist.playNow === null ? null : toFileName(playlist.playNow);
     const playNow = mappedPlayNow !== null && items.includes(mappedPlayNow) ? mappedPlayNow : null;
+    const calibration = playlist.calibration ?? { active: false, bezelPx: DEFAULT_BEZEL_PX };
 
-    this.writePlaylist({ items, playNow, revision: playlist.revision });
+    this.writePlaylist({
+      items,
+      fallback,
+      playNow,
+      ...(playlist.playNowRevision === undefined ? {} : { playNowRevision: playlist.playNowRevision }),
+      revision: playlist.revision,
+      rotations: playlist.rotations,
+      fps: playlist.fps,
+      calibration,
+    });
 
     const keep = new Set(items);
+    if (fallback) keep.add(fallback);
     if (this.activePlayback) keep.add(this.activePlayback);
-    this.deleteOrphanedStoryFiles(keep, now);
+    for (const archiveId of playlist.keepArchiveIds ?? []) {
+      keep.add(toFileName(archiveId));
+    }
+    this.deleteOrphanedMediaFiles(keep, now);
     this.expiryStore.pruneToSet(keep);
   }
 
@@ -80,7 +128,11 @@ export class PlaylistSyncManager {
         return false;
       });
       if (removedFromPlaylist.size > 0) {
-        this.writePlaylist({ items, playNow: null, revision: current.revision });
+        this.writePlaylist({
+          ...current,
+          items,
+          playNow: null,
+        });
       }
     }
 
@@ -105,18 +157,28 @@ export class PlaylistSyncManager {
     } catch {
       return null;
     }
-    if (typeof parsed !== 'object' || parsed === null) return null;
-    const { items, playNow, revision } = parsed as Record<string, unknown>;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const { items, fallback, playNow, playNowRevision, revision, rotations, fps, calibration } = record;
     if (!Array.isArray(items) || !items.every((item) => typeof item === 'string')) return null;
     if (typeof revision !== 'number' || !Number.isFinite(revision)) return null;
-    return { items, playNow: typeof playNow === 'string' ? playNow : null, revision };
+    return {
+      items,
+      fallback: typeof fallback === 'string' ? fallback : null,
+      playNow: typeof playNow === 'string' ? playNow : null,
+      ...(typeof playNowRevision === 'number' ? { playNowRevision } : {}),
+      revision,
+      rotations: isValidRotations(rotations) ? rotations : [...DEFAULT_ROTATIONS],
+      fps: typeof fps === 'number' && Number.isFinite(fps) ? fps : DEFAULT_FPS,
+      calibration: isValidCalibration(calibration) ? calibration : { active: false, bezelPx: DEFAULT_BEZEL_PX },
+    };
   }
 
   private writePlaylist(playlist: LocalPlaylist): void {
     writeFileAtomic(this.playlistPath, JSON.stringify(playlist, null, 2));
   }
 
-  private deleteOrphanedStoryFiles(keep: ReadonlySet<string>, now: Date): void {
+  private deleteOrphanedMediaFiles(keep: ReadonlySet<string>, now: Date): void {
     let names: string[];
     try {
       names = readdirSync(this.mediaDir);
@@ -124,14 +186,15 @@ export class PlaylistSyncManager {
       return;
     }
     for (const fileName of names) {
-      if (!isStoryFile(fileName) || keep.has(fileName)) continue;
-      if (this.orphanGraceMs > 0) {
-        try {
-          if (now.getTime() - statSync(join(this.mediaDir, fileName)).mtimeMs < this.orphanGraceMs) continue;
-        } catch {
-          continue;
-        }
+      if (!isMediaMp4File(fileName) || keep.has(fileName)) continue;
+      let st;
+      try {
+        st = statSync(join(this.mediaDir, fileName));
+      } catch {
+        continue;
       }
+      if (!st.isFile()) continue;
+      if (this.orphanGraceMs > 0 && now.getTime() - st.mtimeMs < this.orphanGraceMs) continue;
       this.deleteFile(fileName);
     }
   }
