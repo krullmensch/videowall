@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInstagramStoryRenderJob, DeviceRenderJobResponse } from '@videowand/shared';
@@ -236,5 +236,107 @@ describe('WorkerLoop', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('StoryRenderer reporting', () => {
+  function setup(opts: { reportStoryStatus: (id: string, body: Record<string, unknown>) => Promise<unknown>; runRender?: never; fertigRetryDelaysMs?: number[]; job?: DeviceInstagramStoryRenderJob }) {
+    const client = {
+      reportStoryStatus: vi.fn(opts.reportStoryStatus),
+      downloadStoryMedia: vi.fn(async () => {}),
+      getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: [0, 0, 0], fps: 30 })),
+    };
+    const expiryStore = new StoryExpiryStore(mediaDir);
+    const playlistSync = { syncFromServer: vi.fn() };
+    const job = opts.job ?? storyJob();
+    const okRender = async () => {
+      writeFileSync(join(mediaDir, `${job.outputId}.mp4`), 'video');
+      return { durationSec: 2, previewBase64: 'abc' };
+    };
+    const renderer = new StoryRenderer({
+      config: config(),
+      client: client as never,
+      expiryStore,
+      playlistSync: playlistSync as never,
+      runRender: (opts.runRender ?? okRender) as never,
+      probeDurationSec: async () => 3,
+      log: silentLog,
+      fertigRetryDelaysMs: opts.fertigRetryDelaysMs ?? [0, 0],
+    });
+    return { renderer, client, expiryStore, playlistSync, job };
+  }
+
+  it('retries a transient fertig failure and then succeeds without reporting fehler', async () => {
+    let fertigCalls = 0;
+    const { renderer, client, playlistSync } = setup({
+      reportStoryStatus: async (_id, body) => {
+        if (body.status === 'fertig' && ++fertigCalls < 3) throw new Error('network down');
+        return {};
+      },
+    });
+    await expect(renderer.renderJob(storyJob())).resolves.toBeUndefined();
+    const statuses = client.reportStoryStatus.mock.calls.map((c) => c[1].status);
+    expect(statuses.filter((s) => s === 'fertig')).toHaveLength(3);
+    expect(statuses).not.toContain('fehler');
+    expect(playlistSync.syncFromServer).toHaveBeenCalledTimes(1);
+  });
+
+  it('never reports fehler when fertig keeps failing; keeps the rendered file and expiry record', async () => {
+    const { renderer, client, expiryStore, job } = setup({
+      reportStoryStatus: async (_id, body) => {
+        if (body.status === 'fertig') throw new Error('network down');
+        return {};
+      },
+    });
+    await expect(renderer.renderJob(job)).rejects.toThrow('network down');
+    const statuses = client.reportStoryStatus.mock.calls.map((c) => c[1].status);
+    expect(statuses.filter((s) => s === 'fertig')).toHaveLength(3);
+    expect(statuses).not.toContain('fehler');
+    expect(existsSync(join(mediaDir, `${job.outputId}.mp4`))).toBe(true);
+    expect(expiryStore.listExpired(new Date(Date.parse(job.expiresAt) + 1000))).toEqual([`${job.outputId}.mp4`]);
+  });
+
+  it('does not report fehler when the render is aborted (normal shutdown)', async () => {
+    const controller = new AbortController();
+    const { renderer, client } = setup({
+      reportStoryStatus: async () => ({}),
+      runRender: (async (o: { signal?: AbortSignal }) => {
+        controller.abort();
+        throw new Error('ffmpeg render aborted');
+      }) as never,
+    });
+    await expect(renderer.renderJob(storyJob(), controller.signal)).rejects.toThrow('ffmpeg render aborted');
+    const statuses = client.reportStoryStatus.mock.calls.map((c) => c[1].status);
+    expect(statuses).not.toContain('fehler');
+    expect(statuses).not.toContain('fertig');
+  });
+
+  it('treats a music-fallback story (mediaType VIDEO, sourceKind music_thumbnail_fallback) as a still image: no ffprobe', async () => {
+    const probe = vi.fn(async () => 99);
+    let ctxSeen: { sourceDurationSec: number | null; durationSec: number; loops: number } | undefined;
+    const job = storyJob({ mediaType: 'VIDEO', sourceKind: 'music_thumbnail_fallback', imageDurationSec: 4 });
+    const { client } = (() => {
+      const client = {
+        reportStoryStatus: vi.fn(async () => ({})),
+        downloadStoryMedia: vi.fn(async () => {}),
+        getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: [0, 0, 0], fps: 30 })),
+      };
+      return { client };
+    })();
+    const renderer = new StoryRenderer({
+      config: config(),
+      client: client as never,
+      expiryStore: new StoryExpiryStore(mediaDir),
+      playlistSync: { syncFromServer: vi.fn() } as never,
+      probeDurationSec: probe,
+      runRender: (async (o: { durationSec: number }) => {
+        ctxSeen = { sourceDurationSec: null, durationSec: o.durationSec, loops: 1 };
+        return { durationSec: o.durationSec, previewBase64: 'abc' };
+      }) as never,
+      log: silentLog,
+    });
+    await renderer.renderJob(job);
+    expect(probe).not.toHaveBeenCalled();
+    expect(ctxSeen!.durationSec).toBe(4);
   });
 });

@@ -1,9 +1,12 @@
 import { MONITOR_HEIGHT, MONITOR_WIDTH } from '@videowand/shared';
 import type { PresetBuildContext } from './types.js';
 
-/** The story source as ffmpeg input: looped video or a still image shown for `durationSec`. */
+/**
+ * The story source as ffmpeg input: looped video or a still image shown for `durationSec`.
+ * Decided by `sourceKind` only: `music_thumbnail_fallback` stories have mediaType VIDEO but a JPEG source.
+ */
 export function sourceInput(ctx: PresetBuildContext): string[] {
-  if (ctx.job.mediaType === 'VIDEO') {
+  if (ctx.job.sourceKind === 'video') {
     return ctx.loops > 1 ? ['-stream_loop', String(ctx.loops - 1), '-i', ctx.sourcePath] : ['-i', ctx.sourcePath];
   }
   return ['-loop', '1', '-framerate', String(ctx.job.fps), '-t', ctx.durationSec.toFixed(3), '-i', ctx.sourcePath];

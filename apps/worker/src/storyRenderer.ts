@@ -26,9 +26,20 @@ export interface StoryRendererOptions {
   log?: StoryRendererLogger;
   /** Hard cap per ffmpeg run. Default 30 min. */
   renderTimeoutMs?: number;
+  /** Waits between attempts to deliver the `fertig` report (so total attempts = length + 1). Default [1s, 3s]. */
+  fertigRetryDelaysMs?: number[];
 }
 
 const PROGRESS_REPORT_INTERVAL_MS = 5000;
+
+interface StatusBody {
+  status: 'laeuft' | 'fertig' | 'fehler';
+  fortschritt?: number;
+  fehler?: string;
+  outputId?: string;
+  dauer?: number;
+  vorschauBildBase64?: string;
+}
 
 /**
  * Renders one Instagram story job into `<mediaDir>/<outputId>.mp4` and reports to wall-server.
@@ -44,6 +55,7 @@ export class StoryRenderer {
   private readonly now: () => Date;
   private readonly log: StoryRendererLogger;
   private readonly renderTimeoutMs: number;
+  private readonly fertigRetryDelaysMs: number[];
 
   constructor(options: StoryRendererOptions) {
     this.config = options.config;
@@ -55,6 +67,7 @@ export class StoryRenderer {
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? console;
     this.renderTimeoutMs = options.renderTimeoutMs ?? 30 * 60_000;
+    this.fertigRetryDelaysMs = options.fertigRetryDelaysMs ?? [1000, 3000];
   }
 
   async renderJob(job: DeviceInstagramStoryRenderJob, signal?: AbortSignal): Promise<void> {
@@ -66,6 +79,7 @@ export class StoryRenderer {
       return;
     }
 
+    let renderDone = false;
     try {
       await this.report(job, { status: 'laeuft', fortschritt: 0 }, true);
 
@@ -77,7 +91,9 @@ export class StoryRenderer {
       const sourcePath = join(workDir, 'source');
       await this.client.downloadStoryMedia(job.storyId, sourcePath);
 
-      const isVideo = job.mediaType === 'VIDEO';
+      // Only `sourceKind` tells what the downloaded file really is: a music-fallback story has
+      // mediaType VIDEO but its source is a JPEG thumbnail, which must be rendered as a still image.
+      const isVideo = job.sourceKind === 'video';
       const sourceDurationSec = isVideo ? await this.probe(sourcePath) : null;
       const loops = sourceDurationSec === null ? 1 : computeStoryLoopCount(sourceDurationSec, job.minVideoDurationSec);
       const durationSec = sourceDurationSec === null ? job.imageDurationSec : sourceDurationSec * loops;
@@ -110,15 +126,26 @@ export class StoryRenderer {
 
       // Local expiry must be known before the story can show up in a playlist.
       this.expiryStore.record(`${job.outputId}.mp4`, job.expiresAt);
-      await this.report(job, {
+      renderDone = true;
+      await this.reportFertig(job, {
         status: 'fertig',
         outputId: job.outputId,
         dauer: rendered.durationSec,
         vorschauBildBase64: rendered.previewBase64,
-      });
+      }, signal);
     } catch (error) {
-      await rm(`${outputPath}.tmp`, { force: true });
       const message = error instanceof Error ? error.message : String(error);
+      if (renderDone) {
+        // The render itself succeeded; keep the finished file and its expiry record, never report `fehler`.
+        this.log.error(`Story-Render ${job.outputId}: fertig-Meldung fehlgeschlagen, fertige Datei bleibt erhalten: ${message}`);
+        throw error;
+      }
+      await rm(`${outputPath}.tmp`, { force: true });
+      if (signal?.aborted) {
+        // Normal shutdown: don't fail the story on the server; it stays `geplant` and is picked up after restart.
+        this.log.warn(`Story-Render ${job.outputId} abgebrochen (Shutdown): ${message}`);
+        throw error;
+      }
       this.log.error(`Story-Render ${job.outputId} fehlgeschlagen: ${message}`);
       await this.report(job, { status: 'fehler', fehler: message.slice(0, 500) }, true);
       throw error;
@@ -134,10 +161,40 @@ export class StoryRenderer {
     }
   }
 
+  /** Delivers `fertig` with retries (transient network errors must not throw away a finished render). */
+  private async reportFertig(
+    job: DeviceInstagramStoryRenderJob,
+    body: StatusBody,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.report(job, body);
+        return;
+      } catch (error) {
+        const delay = this.fertigRetryDelaysMs[attempt];
+        if (delay === undefined || signal?.aborted) throw error;
+        this.log.warn(
+          `fertig-Meldung für ${job.outputId} fehlgeschlagen (Versuch ${attempt + 1}), neuer Versuch in ${delay} ms: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, delay);
+          function done() {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', done);
+            resolve();
+          }
+          signal?.addEventListener('abort', done, { once: true });
+        });
+        if (signal?.aborted) throw error;
+      }
+    }
+  }
+
   /** Reports to the server. `swallow` = never throw (progress / error paths); the `fertig` path propagates. */
   private async report(
     job: DeviceInstagramStoryRenderJob,
-    body: { status: 'laeuft' | 'fertig' | 'fehler'; fortschritt?: number; fehler?: string; outputId?: string; dauer?: number; vorschauBildBase64?: string },
+    body: StatusBody,
     swallow = false,
   ): Promise<void> {
     try {

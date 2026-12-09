@@ -322,6 +322,26 @@ describe.skipIf(!toolsAvailable)('real ffmpeg story renders', () => {
     expect(await mean(1080 + cardLeft + 2, cardTop + 2, 8, 8)).toBeLessThan(240);
   }, 120_000);
 
+  it('renders a music-fallback story (mediaType VIDEO, sourceKind music_thumbnail_fallback, JPEG source) as a 4 s still image', async () => {
+    const mediaDir = mkdtempSync(join(root, 'media-'));
+    const source = join(root, 'src-music-thumb.jpg');
+    await sharp({ create: { width: 640, height: 640, channels: 3, background: { r: 200, g: 60, b: 90 } } }).jpeg().toFile(source);
+
+    const { renderer, reports } = makeRenderer(mediaDir, source);
+    const job = baseJob({ presetId: 'sync_3x', mediaType: 'VIDEO', sourceKind: 'music_thumbnail_fallback', imageDurationSec: 4 });
+    await renderer.renderJob(job);
+
+    const out = join(mediaDir, 'story_s1_abcd1234.mp4');
+    expect(existsSync(out)).toBe(true);
+    const info = probe(out);
+    expect(info.width).toBe(3240);
+    expect(info.height).toBe(1920);
+    expect(info.duration).toBeGreaterThan(3.8);
+    expect(info.duration).toBeLessThan(4.3);
+    expect(reports.map((r) => r.body.status)).not.toContain('fehler');
+    expect(reports.map((r) => r.body.status)).toContain('fertig');
+  }, 120_000);
+
   it('removes temp files and reports fehler when ffmpeg fails on a corrupt source', async () => {
     const mediaDir = mkdtempSync(join(root, 'media-'));
     const source = join(root, 'corrupt.jpg');
