@@ -21,6 +21,8 @@ const strip = ({ assets: _assets, ...beitrag }: BeitragMitAssets): Beitrag => be
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const BODY_LIMIT = 4 * 1024 * 1024; // 2 MB image as base64 plus JSON overhead
 const LIVE = '__player_live__';
+/** A story in `laeuft` without any progress ping for this long is considered abandoned and re-queued. */
+const STALE_RENDER_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * Expire stories whose 24 h lifetime has elapsed, delete their files and bump the playlist revision
@@ -105,6 +107,8 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     const e = ctx.einstellungen.get();
     // Fresh stories always go first and ignore the night render window: they expire after 24 h.
     expireElapsedStories(ctx);
+    // A worker that died/shut down mid-render leaves `laeuft` behind; hand such stories out again after the timeout.
+    ctx.instagram.requeueStaleRunningStories(new Date(ctx.now().getTime() - STALE_RENDER_TIMEOUT_MS).toISOString());
     const storyJob = ctx.instagram.listPendingStoryRenderJobs()[0];
     if (storyJob) {
       const ig = ctx.instagram.getSettings();

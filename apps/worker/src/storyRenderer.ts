@@ -2,7 +2,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { computeStoryLoopCount, type DeviceInstagramStoryRenderJob } from '@videowand/shared';
 import type { WorkerConfig } from './config.js';
-import type { DeviceClient } from './deviceClient.js';
+import { DeviceApiError, type DeviceClient } from './deviceClient.js';
 import { probeDurationSec, runFfmpegRender } from './ffmpegRunner.js';
 import type { PlaylistSyncManager } from './playlistSync.js';
 import { STORY_RENDER_PRESETS } from './presets/index.js';
@@ -142,7 +142,9 @@ export class StoryRenderer {
       }
       await rm(`${outputPath}.tmp`, { force: true });
       if (signal?.aborted) {
-        // Normal shutdown: don't fail the story on the server; it stays `geplant` and is picked up after restart.
+        // Normal shutdown: don't report `fehler`. The story stays `laeuft` on the server until no progress
+        // ping arrived for the server's stale timeout (5 min); then the server re-queues it as `geplant`
+        // (requeueStaleRunningStories) and it is handed out again after restart.
         this.log.warn(`Story-Render ${job.outputId} abgebrochen (Shutdown): ${message}`);
         throw error;
       }
@@ -173,7 +175,9 @@ export class StoryRenderer {
         return;
       } catch (error) {
         const delay = this.fertigRetryDelaysMs[attempt];
-        if (delay === undefined || signal?.aborted) throw error;
+        // 4xx = the server rejected the report itself (bad hash, unknown story, ...); retrying cannot help.
+        const nonRetryable = error instanceof DeviceApiError && error.status >= 400 && error.status < 500;
+        if (delay === undefined || signal?.aborted || nonRetryable) throw error;
         this.log.warn(
           `fertig-Meldung für ${job.outputId} fehlgeschlagen (Versuch ${attempt + 1}), neuer Versuch in ${delay} ms: ${error instanceof Error ? error.message : String(error)}`,
         );

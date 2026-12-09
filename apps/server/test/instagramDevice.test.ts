@@ -197,6 +197,44 @@ describe('instagram device routes', () => {
     expect(res.json().job.storyId).toBe(story.id);
   });
 
+  describe('stale running story recovery', () => {
+    const MIN = 60_000;
+
+    it('re-queues a story stuck in laeuft for >= 5 minutes and hands it out again', async () => {
+      const story = seedStory();
+      expect((await dev('GET', '/api/device/render-jobs/next')).json().job.storyId).toBe(story.id);
+      expect((await status(story.id, { status: 'laeuft', configHash: HASH_A, fortschritt: 40 })).statusCode).toBe(200);
+      // A running story is not handed out again while it is fresh.
+      expect((await dev('GET', '/api/device/render-jobs/next')).statusCode).toBe(204);
+
+      current = new Date(current.getTime() + 5 * MIN); // exactly at the boundary: updated_at <= now - 5m
+      const res = await dev('GET', '/api/device/render-jobs/next');
+      expect(res.statusCode).toBe(200);
+      expect(res.json().job).toMatchObject({ storyId: story.id, targetConfigHash: HASH_A });
+      expect(ig().getStoryById(story.id)).toMatchObject({ renderStatus: 'geplant', renderFortschritt: 0 });
+    });
+
+    it('does not re-queue or hand out a story with recent laeuft progress (< 5 minutes)', async () => {
+      const story = seedStory();
+      await status(story.id, { status: 'laeuft', configHash: HASH_A, fortschritt: 10 });
+      current = new Date(current.getTime() + 4 * MIN);
+      await status(story.id, { status: 'laeuft', configHash: HASH_A, fortschritt: 60 }); // progress ping refreshes updated_at
+      current = new Date(current.getTime() + 4 * MIN + 59_000); // 8 min after start, < 5 min after last ping
+
+      expect((await dev('GET', '/api/device/render-jobs/next')).statusCode).toBe(204);
+      expect(ig().getStoryById(story.id)).toMatchObject({ renderStatus: 'laeuft', renderFortschritt: 60 });
+    });
+
+    it('only re-queues active laeuft stories', async () => {
+      const blocked = seedStory();
+      await status(blocked.id, { status: 'laeuft', configHash: HASH_A, fortschritt: 5 });
+      ig().blockStory(blocked.id);
+      current = new Date(current.getTime() + 10 * MIN);
+      expect(ig().requeueStaleRunningStories(new Date(current.getTime() - 5 * MIN).toISOString())).toBe(0);
+      expect(ig().getStoryById(blocked.id)).toMatchObject({ renderStatus: 'laeuft' });
+    });
+  });
+
   it('streams story media with Range 206 support', async () => {
     const story = seedStory();
     const url = `/api/device/instagram/stories/${story.id}/media`;

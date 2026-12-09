@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { DeviceInstagramStoryRenderJob, DeviceRenderJobResponse } from '@videowand/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readWorkerConfig, type WorkerConfig } from '../src/config.js';
+import { DeviceApiError } from '../src/deviceClient.js';
 import { StoryRenderer } from '../src/storyRenderer.js';
 import { StoryExpiryStore } from '../src/storyExpiryStore.js';
 import { WorkerLoop } from '../src/workerLoop.js';
@@ -296,11 +297,24 @@ describe('StoryRenderer reporting', () => {
     expect(expiryStore.listExpired(new Date(Date.parse(job.expiresAt) + 1000))).toEqual([`${job.outputId}.mp4`]);
   });
 
+  it('does not retry a fertig report the server rejects with HTTP 4xx', async () => {
+    const { renderer, client, job } = setup({
+      reportStoryStatus: async (_id, body) => {
+        if (body.status === 'fertig') throw new DeviceApiError(404, 'POST', '/api/device/instagram/render-jobs/x/status', 'Story nicht gefunden.');
+        return {};
+      },
+    });
+    await expect(renderer.renderJob(job)).rejects.toThrow('HTTP 404');
+    const statuses = client.reportStoryStatus.mock.calls.map((c) => c[1].status);
+    expect(statuses.filter((s) => s === 'fertig')).toHaveLength(1);
+    expect(statuses).not.toContain('fehler');
+  });
+
   it('does not report fehler when the render is aborted (normal shutdown)', async () => {
     const controller = new AbortController();
     const { renderer, client } = setup({
       reportStoryStatus: async () => ({}),
-      runRender: (async (o: { signal?: AbortSignal }) => {
+      runRender: (async () => {
         controller.abort();
         throw new Error('ffmpeg render aborted');
       }) as never,

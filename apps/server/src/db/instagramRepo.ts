@@ -528,6 +528,19 @@ export class InstagramRepo {
     }));
   }
 
+  /**
+   * Re-queue active stories stuck in `laeuft` (worker shut down / lost the `fertig` report): every
+   * progress ping bumps `updated_at`, so `updated_at <= staleBeforeIso` means no worker is alive on it.
+   * Returns the number of re-queued stories.
+   */
+  requeueStaleRunningStories(staleBeforeIso: string): number {
+    return this.db.prepare(`
+      UPDATE instagram_stories
+      SET render_status = 'geplant', render_fortschritt = 0, updated_at = ?
+      WHERE status = 'active' AND render_status = 'laeuft' AND updated_at <= ?
+    `).run(this.now().toISOString(), staleBeforeIso).changes;
+  }
+
   /** Render ids of stories currently allowed on the wall, in channel order then post time. */
   listPlayableStoryRenderIds(nowIso: string): string[] {
     const rows = this.db.prepare(`
