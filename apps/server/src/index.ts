@@ -13,7 +13,7 @@ function resolveStaticDir(): string | undefined {
 
 async function main(): Promise<void> {
   const { host, port, ...options } = readConfig();
-  const app = await buildApp({ ...options, staticDir: resolveStaticDir(), logger: true });
+  const app = await buildApp({ ...options, staticDir: resolveStaticDir(), logger: true, enableInstagramSchedulers: true });
   let closing = false;
   const shutdown = async () => {
     if (closing) return;

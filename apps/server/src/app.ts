@@ -25,6 +25,7 @@ import { registerTusUploads } from './media/tusPlugin.js';
 import { registerAdminBeitraege } from './routes/adminBeitraege.js';
 import { registerAdminQueue } from './routes/adminQueue.js';
 import { registerAdminEinstellungen } from './routes/adminEinstellungen.js';
+import { registerAdminInstagram } from './routes/adminInstagram.js';
 import { registerDeviceRoutes } from './routes/device.js';
 
 export interface BuildAppOptions {
@@ -118,6 +119,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     registerAdminBeitraege(app, ctx);
     registerAdminQueue(app, ctx);
     registerAdminEinstellungen(app, ctx);
+    registerAdminInstagram(app, ctx);
     registerDeviceRoutes(app, ctx, options.deviceToken);
     registerTusUploads(app, ctx, ctx.mediaProber);
     if (options.staticDir) registerSpa(app, options.staticDir);
