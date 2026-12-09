@@ -121,8 +121,9 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     registerDeviceRoutes(app, ctx, options.deviceToken);
     registerTusUploads(app, ctx, ctx.mediaProber);
     if (options.staticDir) registerSpa(app, options.staticDir);
-    // Started last so a failing setup step above never leaves a timer behind.
-    if (options.enableInstagramSchedulers === true) stopSchedulers = startInstagramSchedulers(app, ctx);
+    // Started last so a failing setup step above never leaves a timer behind. Without Instagram configuration
+    // (no real token key) a sync would misreport stored tokens as undecryptable, so nothing is scheduled then.
+    if (options.enableInstagramSchedulers === true && instagramTokenCrypto) stopSchedulers = startInstagramSchedulers(app, ctx);
     return app;
   } catch (error) {
     db.close();

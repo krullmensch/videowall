@@ -195,13 +195,18 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
         return reply.code(400).send({ error: 'outputId ungültig.' });
       }
       if (!isNum(body.dauer) || body.dauer <= 0) return reply.code(400).send({ error: 'dauer ungültig.' });
-      const decoded = decodePreview(body.vorschauBildBase64);
-      if (!decoded) return reply.code(400).send({ error: 'Vorschaubild ungültig.' });
+      let decoded: ReturnType<typeof decodePreview> = null;
+      if (body.vorschauBildBase64 !== undefined) {
+        decoded = decodePreview(body.vorschauBildBase64);
+        if (!decoded) return reply.code(400).send({ error: 'Vorschaubild ungültig.' });
+      }
       // Check before touching the preview file: a stale or blocked render must not overwrite the live preview.
       if (story.status !== 'active' || configHash !== story.targetConfigHash) return ignored();
-      ctx.storage.writePreview(`story_${storyId}`, decoded.data, decoded.mimeType);
+      if (decoded) ctx.storage.writePreview(`story_${storyId}`, decoded.data, decoded.mimeType);
+      const hasPreview = decoded !== null || ctx.storage.findPreview(`story_${storyId}`) !== null;
       const result = ctx.instagram.promoteRenderedStory(storyId, {
-        outputId: body.outputId, configHash, dauer: body.dauer, vorschauBild: `/api/admin/instagram/stories/${storyId}/preview`,
+        outputId: body.outputId, configHash, dauer: body.dauer,
+        vorschauBild: hasPreview ? `/api/admin/instagram/stories/${storyId}/preview` : '',
       });
       return result.promoted ? { story: result.story } : ignored();
     }

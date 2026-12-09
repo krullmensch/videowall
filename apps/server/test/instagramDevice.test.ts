@@ -238,7 +238,6 @@ describe('instagram device routes', () => {
       expect((await status(story.id, fertigPayload(story.id, HASH_A, { outputId: undefined }))).statusCode).toBe(400);
       expect((await status(story.id, fertigPayload(story.id, HASH_A, { dauer: 0 }))).statusCode).toBe(400);
       expect((await status(story.id, fertigPayload(story.id, HASH_A, { vorschauBildBase64: 'not-an-image' }))).statusCode).toBe(400);
-      expect((await status(story.id, fertigPayload(story.id, HASH_A, { vorschauBildBase64: undefined }))).statusCode).toBe(400);
       expect(ig().getStoryById(story.id)!.renderStatus).toBe('geplant');
       expect(t.app.ctx.storage.findPreview(`story_${story.id}`)).toBeNull();
     });
@@ -263,6 +262,14 @@ describe('instagram device routes', () => {
       expect(revision()).toBe(before + 1);
       expect(t.app.ctx.storage.findPreview(`story_${story.id}`)).not.toBeNull();
       expect((await dev('GET', '/api/device/playlist')).json().items).toContain(renderId);
+    });
+
+    it('accepts fertig without a preview image', async () => {
+      const story = seedStory();
+      const res = await status(story.id, fertigPayload(story.id, HASH_A, { vorschauBildBase64: undefined }));
+      expect(res.statusCode).toBe(200);
+      expect(res.json().story).toMatchObject({ renderStatus: 'fertig', activeRenderId: buildStoryRenderId(story.id, HASH_A) });
+      expect(t.app.ctx.storage.findPreview(`story_${story.id}`)).toBeNull();
     });
 
     it('Review Focus #2: ignores stale fertig completion when configHash mismatches targetConfigHash', async () => {
@@ -455,6 +462,15 @@ describe('instagram background schedulers', () => {
     });
     return { t, provider, advance: async (ms: number) => { current = new Date(current.getTime() + ms); await vi.advanceTimersByTimeAsync(ms); } };
   }
+
+  it('starts no timers without Instagram configuration even when enabled', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const provider = makeProvider();
+    const t = await createTestApp({ instagramProvider: provider, enableInstagramSchedulers: true });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(vi.getTimerCount()).toBe(0);
+    await t.cleanup();
+  });
 
   it('does not start timers by default', async () => {
     const { t, provider, advance } = await setup(undefined);
