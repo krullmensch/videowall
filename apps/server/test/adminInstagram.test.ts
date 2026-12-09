@@ -359,17 +359,44 @@ describe('admin instagram routes', () => {
       const before = ig().getSettings();
       for (const payload of [
         { pollIntervalMinutes: 0 },
+        { pollIntervalMinutes: 61 },
         { pollIntervalMinutes: 1.5 },
         { minVideoDurationSec: 'x' },
+        { minVideoDurationSec: 4 },
+        { minVideoDurationSec: 121 },
         { imageDurationSec: 0 },
+        { imageDurationSec: 4 },
+        { imageDurationSec: 61 },
         { insertEveryNBeitraege: 0 },
+        { insertEveryNBeitraege: 21 },
         { storiesPerSlot: -1 },
+        { storiesPerSlot: 11 },
         { musicFallbackAsImage: 'true' },
       ]) {
         const res = await req(cookie, 'PATCH', '/api/admin/instagram/settings', payload);
         expect(res.statusCode, JSON.stringify(payload)).toBe(400);
       }
       expect(ig().getSettings()).toEqual(before);
+    });
+
+    it('accepts the exact spec boundary values', async () => {
+      const cookie = await t.loginAdmin();
+      for (const payload of [
+        { pollIntervalMinutes: 1 },
+        { pollIntervalMinutes: 60 },
+        { minVideoDurationSec: 5 },
+        { minVideoDurationSec: 120 },
+        { imageDurationSec: 5 },
+        { imageDurationSec: 60 },
+        { insertEveryNBeitraege: 1 },
+        { insertEveryNBeitraege: 20 },
+        { storiesPerSlot: 0 },
+        { storiesPerSlot: 10 },
+      ]) {
+        const res = await req(cookie, 'PATCH', '/api/admin/instagram/settings', payload);
+        expect(res.statusCode, JSON.stringify(payload)).toBe(200);
+        expect(res.json().settings).toMatchObject(payload);
+      }
     });
   });
 

@@ -255,11 +255,11 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     const bad = (error: string) => reply.code(400).send({ error });
     const patch: Partial<InstagramSettings> = {};
     const ranges: Array<[keyof Omit<InstagramSettings, 'musicFallbackAsImage'>, number, number, string]> = [
-      ['pollIntervalMinutes', 1, 1440, 'Abruf-Intervall muss eine ganze Zahl von 1 bis 1440 Minuten sein.'],
-      ['minVideoDurationSec', 1, 300, 'Mindestdauer für Video-Stories muss eine ganze Zahl von 1 bis 300 Sekunden sein.'],
-      ['imageDurationSec', 1, 120, 'Dauer für Foto-Stories muss eine ganze Zahl von 1 bis 120 Sekunden sein.'],
-      ['insertEveryNBeitraege', 1, 100, 'Häufigkeit muss eine ganze Zahl von 1 bis 100 sein.'],
-      ['storiesPerSlot', 0, 50, 'Stories pro Einschub muss eine ganze Zahl von 0 bis 50 sein (0 = alle).'],
+      ['pollIntervalMinutes', 1, 60, 'Abruf-Intervall muss eine ganze Zahl von 1–60 Minuten sein.'],
+      ['minVideoDurationSec', 5, 120, 'Mindestdauer für Video-Stories muss eine ganze Zahl von 5–120 Sekunden sein.'],
+      ['imageDurationSec', 5, 60, 'Dauer für Foto-Stories muss eine ganze Zahl von 5–60 Sekunden sein.'],
+      ['insertEveryNBeitraege', 1, 20, 'Häufigkeit muss eine ganze Zahl von 1–20 sein.'],
+      ['storiesPerSlot', 0, 10, 'Stories pro Einschub muss eine ganze Zahl von 0–10 sein (0 = alle).'],
     ];
     for (const [key, min, max, message] of ranges) {
       if (body[key] === undefined) continue;
