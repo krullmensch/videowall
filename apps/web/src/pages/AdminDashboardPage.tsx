@@ -103,7 +103,6 @@ export function AdminDashboardPage() {
   const oauthHandled = useRef(false);
   const settingsDirtyRef = useRef(false);
 
-  const [bezelPx, setBezelPx] = useState(99);
   const [fps, setFps] = useState(30);
   const [notfallBeitragId, setNotfallBeitragId] = useState<string>('');
   const [renderFensterStart, setRenderFensterStart] = useState('01:00');
@@ -117,7 +116,6 @@ export function AdminDashboardPage() {
 
   const syncSettings = useCallback((data: AdminDashboardResponse) => {
     const e = data.einstellungen;
-    setBezelPx(e.bezelPx);
     setFps(e.fps);
     setNotfallBeitragId(e.notfallBeitragId ?? '');
     setRenderFensterStart(e.renderFensterStart);
@@ -231,7 +229,6 @@ export function AdminDashboardPage() {
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
     const payload: UpdateEinstellungenRequest = {
-      bezelPx: Number(bezelPx),
       fps: Number(fps),
       notfallBeitragId: notfallBeitragId || null,
       renderFensterStart,
@@ -617,7 +614,23 @@ export function AdminDashboardPage() {
       </section>}
 
       {tab === 'render' && <section className="card">
-        <h2>Render-Status</h2>
+        <div className="subcard-head">
+          <h2>Render-Status</h2>
+          <button
+            type="button"
+            disabled={busy || dashboard.renderListe.length === 0}
+            title="Plant alle freigegebenen Beiträge erneut zum Rendern ein (z. B. nach Cache-Verlust auf dem Mac)."
+            onClick={() =>
+              void runAction(
+                () => neuRendernAlle(),
+                (res) =>
+                  `${res.count} ${res.count === 1 ? 'Beitrag' : 'Beiträge'} zum erneuten Rendern eingeplant.`,
+              )
+            }
+          >
+            Alle neu rendern
+          </button>
+        </div>
         {dashboard.renderListe.length === 0 ? (
           <p className="muted">Keine freigegebenen Beiträge vorhanden.</p>
         ) : (
@@ -753,20 +766,6 @@ export function AdminDashboardPage() {
         <h2>Einstellungen</h2>
         <form onSubmit={handleSaveSettings} className="settings-form">
           <div className="form-grid">
-            <label htmlFor="cfg-bezel">
-              Stegbreite (bezelPx)
-              <input
-                id="cfg-bezel"
-                type="number"
-                min={0}
-                max={500}
-                value={bezelPx}
-                onChange={(e) => {
-                  settingsDirtyRef.current = true;
-                  setBezelPx(Number(e.target.value));
-                }}
-              />
-            </label>
             <label htmlFor="cfg-fps">
               Bildrate (FPS)
               <input
@@ -840,7 +839,7 @@ export function AdminDashboardPage() {
           </div>
 
           <p className="muted small-text">
-            Hinweis: Das Speichern einer geänderten Stegbreite oder Bildrate (FPS) plant alle freigegebenen Beiträge zum erneuten Rendern ein.
+            Hinweis: Das Speichern einer geänderten Bildrate (FPS) plant alle freigegebenen Beiträge zum erneuten Rendern ein.
           </p>
 
           <h3>Drehrichtung je Monitor</h3>
@@ -873,7 +872,7 @@ export function AdminDashboardPage() {
         </form>
 
         <CalibrationPanel
-          bezelPx={bezelPx}
+          bezelPx={dashboard.einstellungen.bezelPx}
           rotations={rotations}
           active={Boolean(dashboard.kalibrierungAktiv)}
           busy={busy}
@@ -881,13 +880,6 @@ export function AdminDashboardPage() {
             void runAction(
               () => setKalibrierung(nextActive),
               nextActive ? 'Testbild auf der Wand aktiviert.' : 'Testbild beendet.',
-            )
-          }
-          onReplanAll={() =>
-            void runAction(
-              () => neuRendernAlle(),
-              (res) =>
-                `${res.count} ${res.count === 1 ? 'Beitrag' : 'Beiträge'} zum erneuten Rendern eingeplant.`,
             )
           }
         />

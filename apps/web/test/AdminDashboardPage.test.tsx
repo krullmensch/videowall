@@ -162,7 +162,7 @@ describe('AdminDashboardPage', () => {
     });
     vi.mocked(api.updateAdminEinstellungen).mockResolvedValue({
       ...SAMPLE_DASHBOARD.einstellungen,
-      bezelPx: 112,
+      fps: 25,
     });
   });
 
@@ -214,18 +214,20 @@ describe('AdminDashboardPage', () => {
     await user.click(screen.getByRole('button', { name: 'Jetzt abspielen' }));
     await waitFor(() => expect(api.playNow).toHaveBeenCalledWith('b-q1'));
 
-    // Einstellungen -> bezelPx aktualisieren
+    // Einstellungen -> Stegbreite entfernt, Bildrate (FPS) aktualisieren
     await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
-    const bezelInput = screen.getByLabelText(/Stegbreite/i);
-    await user.clear(bezelInput);
-    await user.type(bezelInput, '112');
+    expect(screen.queryByLabelText(/Stegbreite/i)).not.toBeInTheDocument();
+    const fpsInput = screen.getByLabelText(/Bildrate/i);
+    await user.clear(fpsInput);
+    await user.type(fpsInput, '25');
     await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
 
     await waitFor(() =>
       expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(
-        expect.objectContaining({ bezelPx: 112 }),
+        expect.objectContaining({ fps: 25 }),
       ),
     );
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0]?.[0]).not.toHaveProperty('bezelPx');
   });
   it('zeigt die laufende Instagram Story im Tab "Jetzt läuft"', async () => {
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
@@ -326,16 +328,24 @@ describe('AdminDashboardPage', () => {
     await user.click(screen.getByRole('button', { name: 'Testbild beenden' }));
     await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(false));
 
-    // Batch-Re-Render und Aufräumen
+    // Aufräumen unter Einstellungen (kein Batch-Re-Render-Button dort)
     await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
-    await user.click(screen.getByRole('button', { name: 'Alle freigegebenen Beiträge neu rendern' }));
-    await waitFor(() => expect(api.neuRendernAlle).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole('status')).toHaveTextContent('2 Beiträge zum erneuten Rendern eingeplant.');
+    expect(screen.queryByRole('button', { name: /neu rendern/i })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Jetzt aufräumen' }));
     await waitFor(() => expect(api.runAdminCleanup).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'Aufgeräumt: 2 Entwürfe, 1 abgelehnte Medien, 3 veraltete Uploads (1.0 MB freigegeben).',
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Aufgeräumt: 2 Entwürfe, 1 abgelehnte Medien, 3 veraltete Uploads (1.0 MB freigegeben).',
+      ),
+    );
+
+    // Batch-Re-Render unter Render-Status
+    await user.click(screen.getByRole('button', { name: /Render-Status/i }));
+    await user.click(screen.getByRole('button', { name: 'Alle neu rendern' }));
+    await waitFor(() => expect(api.neuRendernAlle).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('2 Beiträge zum erneuten Rendern eingeplant.'),
     );
   });
 
@@ -346,17 +356,17 @@ describe('AdminDashboardPage', () => {
     renderAdmin();
     await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
 
-    const bezel = screen.getByLabelText(/Stegbreite/i);
-    await user.clear(bezel);
-    await user.type(bezel, '125');
+    const fpsInput = screen.getByLabelText(/Bildrate/i);
+    await user.clear(fpsInput);
+    await user.type(fpsInput, '25');
 
     await user.click(screen.getByRole('button', { name: 'Aktualisieren' }));
     await waitFor(() => expect(api.getDashboard).toHaveBeenCalledTimes(2));
-    expect(screen.getByLabelText(/Stegbreite/i)).toHaveValue(125);
+    expect(screen.getByLabelText(/Bildrate/i)).toHaveValue(25);
 
     await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
     await waitFor(() =>
-      expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(expect.objectContaining({ bezelPx: 125 })),
+      expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(expect.objectContaining({ fps: 25 })),
     );
   });
 

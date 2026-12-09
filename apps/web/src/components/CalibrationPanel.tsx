@@ -13,7 +13,6 @@ export interface CalibrationPanelProps {
   active: boolean;
   busy: boolean;
   onToggle: (nextActive: boolean) => void;
-  onReplanAll: () => void;
 }
 
 const INTERNAL_WIDTH = 960;
@@ -29,7 +28,6 @@ export function CalibrationPanel({
   active,
   busy,
   onToggle,
-  onReplanAll,
 }: CalibrationPanelProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const safeBezel = Number.isFinite(bezelPx) ? Math.max(0, Math.round(bezelPx)) : 0;
@@ -171,9 +169,6 @@ export function CalibrationPanel({
           onClick={() => onToggle(!active)}
         >
           {active ? 'Testbild beenden' : 'Testbild auf der Wand anzeigen'}
-        </button>
-        <button type="button" disabled={busy} onClick={onReplanAll}>
-          Alle freigegebenen Beiträge neu rendern
         </button>
       </div>
     </div>
