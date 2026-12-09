@@ -122,14 +122,21 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
       const presetId = body.presetId ?? channel.presetId;
       if (typeof presetId !== 'string' || !getStoryPreset(presetId)) return bad('Unbekannte Darstellungsvariante (presetId).');
       // Switching preset without a config falls back to that preset's defaults, never to the old preset's options.
-      const raw = body.presetConfig !== undefined ? body.presetConfig : presetId === channel.presetId ? channel.presetConfig : undefined;
+      // Within the same preset a partial presetConfig is merged over the stored one (PATCH semantics).
+      const samePreset = presetId === channel.presetId;
+      const raw = body.presetConfig === undefined
+        ? (samePreset ? channel.presetConfig : undefined)
+        : samePreset && isRecord(body.presetConfig) ? { ...channel.presetConfig, ...body.presetConfig } : body.presetConfig;
       const config = validateStoryPresetConfig(presetId as StoryPresetId, raw);
       if (!config.ok) return bad(config.error);
       patch.presetId = presetId as StoryPresetId;
       patch.presetConfig = config.value as StoryPresetConfig;
     }
 
-    const visibilityChanged = patch.enabled !== undefined && patch.enabled !== channel.enabled && hasVisibleStories(id);
+    // Enabling/disabling and re-ordering both change which stories the playlist contains or in what order.
+    const playlistAffected = (patch.enabled !== undefined && patch.enabled !== channel.enabled)
+      || (channel.enabled && patch.sortOrder !== undefined && patch.sortOrder !== channel.sortOrder);
+    const visibilityChanged = playlistAffected && hasVisibleStories(id);
     const updated = instagram.updateChannel(id, patch)!;
     if (patch.presetId !== undefined) replanChannel(id);
     if (visibilityChanged) instagram.bumpPlaylistRevision();

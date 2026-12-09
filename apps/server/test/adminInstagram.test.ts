@@ -174,7 +174,12 @@ describe('admin instagram routes', () => {
       expect(after.renderStatus).toBe('geplant');
       expect(after.activeRenderId).toBe(story.activeRenderId); // old render keeps playing until replaced
 
-      const hashAfterQr = after.targetConfigHash;
+      // Partial presetConfig is merged over the stored one, not over the defaults.
+      await req(cookie, 'PATCH', `/api/admin/instagram/channels/${channel.id}`, { presetConfig: { qrPlacement: 'left' } });
+      const merged = await req(cookie, 'PATCH', `/api/admin/instagram/channels/${channel.id}`, { presetConfig: { blurStrength: 'medium' } });
+      expect(merged.json().channel.presetConfig).toMatchObject({ showQr: false, qrPlacement: 'left', blurStrength: 'medium' });
+
+      const hashAfterQr = ig().getStoryRecord(story.id)!.targetConfigHash;
       const switched = await req(cookie, 'PATCH', `/api/admin/instagram/channels/${channel.id}`, { presetId: 'sync_3x' });
       expect(switched.json().channel).toMatchObject({ presetId: 'sync_3x', presetConfig: {} });
       expect(ig().getStoryRecord(story.id)!.targetConfigHash).not.toBe(hashAfterQr);
@@ -197,9 +202,17 @@ describe('admin instagram routes', () => {
       expect(ig().listPlayableStoryRenderIds(current.toISOString())).toHaveLength(1);
       await req(cookie, 'PATCH', `/api/admin/instagram/channels/${withStories.id}`, { enabled: true });
       expect(revision()).toBe(r0 + 1); // unchanged value
-      await req(cookie, 'PATCH', `/api/admin/instagram/channels/${withStories.id}`, { enabled: false });
+      // Re-ordering an enabled channel with visible stories changes the playlist order.
+      await req(cookie, 'PATCH', `/api/admin/instagram/channels/${withStories.id}`, { sortOrder: 9 });
       expect(revision()).toBe(r0 + 2);
+      await req(cookie, 'PATCH', `/api/admin/instagram/channels/${withStories.id}`, { sortOrder: 9 });
+      expect(revision()).toBe(r0 + 2);
+      await req(cookie, 'PATCH', `/api/admin/instagram/channels/${withStories.id}`, { enabled: false });
+      expect(revision()).toBe(r0 + 3);
       expect(ig().listPlayableStoryRenderIds(current.toISOString())).toHaveLength(0);
+      // Disabled channels are not on the wall, so re-ordering them is invisible.
+      await req(cookie, 'PATCH', `/api/admin/instagram/channels/${withStories.id}`, { sortOrder: 2 });
+      expect(revision()).toBe(r0 + 3);
     });
 
     it('deletes a channel with its stories, files and previews and bumps the playlist revision', async () => {
