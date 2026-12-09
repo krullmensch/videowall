@@ -39,3 +39,31 @@ it('rejects traversal and symlink escape without deleting files outside media', 
   expect(storage.measureUsedBytes()).toBe(0);
   expect(readFileSync(outside, 'utf8')).toBe('keep');
 });
+
+it('stores Instagram media per channel, validates names, counts bytes and removes channel dirs', () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'videowand-storage-'));
+  dirs.push(dir);
+  const storage = new MediaStorage(join(dir, 'media'));
+  expect(existsSync(storage.instagramDir)).toBe(true);
+
+  const path = storage.instagramMediaPath('chan-1', 'story.mp4');
+  expect(path).toBe(join(storage.instagramDir, 'chan-1', 'story.mp4'));
+  writeFileSync(path, Buffer.from('12345'));
+  expect(storage.resolveInstagramPath(path)).toBe(path);
+  expect(storage.measureUsedBytes()).toBe(5);
+
+  expect(() => storage.instagramMediaPath('../evil', 'a.mp4')).toThrow('Ungültiger Medienpfad.');
+  expect(() => storage.instagramMediaPath('chan-1', '../a.mp4')).toThrow('Ungültiger Medienpfad.');
+  expect(() => storage.instagramMediaPath('', 'a.mp4')).toThrow('Ungültiger Medienpfad.');
+  expect(() => storage.resolveInstagramPath(join(storage.assetsDir, 'x.png'))).toThrow('Ungültiger Medienpfad.');
+  expect(() => storage.resolveInstagramPath(storage.instagramDir)).toThrow('Ungültiger Medienpfad.');
+
+  storage.deleteFile(path);
+  expect(existsSync(path)).toBe(false);
+
+  writeFileSync(storage.instagramMediaPath('chan-2', 'a.jpg'), Buffer.from('xx'));
+  storage.removeChannelInstagramDir('chan-2');
+  expect(existsSync(join(storage.instagramDir, 'chan-2'))).toBe(false);
+  expect(() => storage.removeChannelInstagramDir('../assets')).toThrow('Ungültiger Medienpfad.');
+  storage.removeChannelInstagramDir('never-existed');
+});

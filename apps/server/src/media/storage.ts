@@ -1,16 +1,18 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export class MediaStorage {
   readonly uploadsDir: string;
   readonly assetsDir: string;
   readonly previewsDir: string;
+  readonly instagramDir: string;
 
   constructor(readonly dataDir: string) {
-    for (const name of ['uploads', 'assets', 'previews']) mkdirSync(resolve(dataDir, name), { recursive: true });
+    for (const name of ['uploads', 'assets', 'previews', 'instagram']) mkdirSync(resolve(dataDir, name), { recursive: true });
     this.uploadsDir = realpathSync(resolve(dataDir, 'uploads'));
     this.assetsDir = realpathSync(resolve(dataDir, 'assets'));
     this.previewsDir = realpathSync(resolve(dataDir, 'previews'));
+    this.instagramDir = realpathSync(resolve(dataDir, 'instagram'));
   }
 
   private safeName(name: string): string {
@@ -24,6 +26,16 @@ export class MediaStorage {
   assetPath(name: string): string { return join(this.assetsDir, this.safeName(name)); }
   previewPath(id: string, mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'): string {
     return join(this.previewsDir, `${this.safeName(id)}.${mimeType === 'image/png' ? 'png' : 'jpg'}`);
+  }
+
+  /** Per-channel Instagram media file path; creates the channel directory. */
+  instagramMediaPath(channelId: string, fileName: string): string {
+    const channelDir = join(this.instagramDir, this.safeName(channelId));
+    const path = join(channelDir, this.safeName(fileName));
+    mkdirSync(channelDir, { recursive: true });
+    // A pre-planted symlinked channel directory must not lead outside the Instagram media dir.
+    if (!this.contained(realpathSync(channelDir), this.instagramDir)) throw new Error('Ungültiger Medienpfad.');
+    return this.resolveFile(path, [this.instagramDir]);
   }
 
   private contained(path: string, dir: string): boolean {
@@ -43,8 +55,17 @@ export class MediaStorage {
 
   resolveAssetPath(path: string): string { return this.resolveFile(path, [this.assetsDir]); }
 
+  resolveInstagramPath(path: string): string { return this.resolveFile(path, [this.instagramDir]); }
+
+  /** Remove a channel's whole Instagram media directory (no-op when absent). */
+  removeChannelInstagramDir(channelId: string): void {
+    const target = join(this.instagramDir, this.safeName(channelId));
+    // rmSync never follows a symlinked directory; it only removes the link itself.
+    rmSync(target, { recursive: true, force: true });
+  }
+
   deleteFile(path: string): void {
-    const target = this.resolveFile(path, [this.uploadsDir, this.assetsDir, this.previewsDir]);
+    const target = this.resolveFile(path, [this.uploadsDir, this.assetsDir, this.previewsDir, this.instagramDir]);
     if (existsSync(target)) {
       if (!lstatSync(target).isFile()) throw new Error('Ungültiger Medienpfad.');
       unlinkSync(target);
@@ -84,6 +105,6 @@ export class MediaStorage {
       if (entry.isDirectory()) return total + measure(path);
       return total + (entry.isFile() ? statSync(path).size : 0);
     }, 0);
-    return [this.uploadsDir, this.assetsDir, this.previewsDir].reduce((total, dir) => total + measure(dir), 0);
+    return [this.uploadsDir, this.assetsDir, this.previewsDir, this.instagramDir].reduce((total, dir) => total + measure(dir), 0);
   }
 }
