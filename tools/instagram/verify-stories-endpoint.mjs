@@ -5,7 +5,7 @@
 // Exit-Codes:
 //   0  GO      – /stories antwortet erfolgreich
 //   2  NO-GO   – Meta lehnt /stories ab (Stop-Gate: Umsetzung stoppt, gemeinsame Neuentscheidung)
-//   1  Fehlkonfiguration, ungültiges Token oder Netzwerkfehler (kein Gate-Urteil)
+//   1  Fehlkonfiguration, ungültiges Token, Netzwerkfehler oder unerwartete 200-Antwort (kein Gate-Urteil)
 //
 // Umgebung: IG_ACCESS_TOKEN (Pflicht), IG_API_BASE (https://graph.instagram.com), IG_API_VERSION (v22.0).
 // Das Token wird niemals ausgegeben.
@@ -69,16 +69,36 @@ if (!token) {
   fail(1, 'IG_ACCESS_TOKEN fehlt. Aufruf: IG_ACCESS_TOKEN=<Instagram-User-Token> node tools/instagram/verify-stories-endpoint.mjs');
 }
 
-const me = await call('me', 'id,username,account_type');
+const me = await call('me', 'id,user_id,username,account_type');
 if (!me.ok || !me.body?.id) {
   fail(1, `/me fehlgeschlagen – Token ungültig/abgelaufen oder falsche Konfiguration (${describeError(me)}). Kein Gate-Urteil.`);
 }
-const { id, username, account_type: accountType } = me.body;
+const { username, account_type: accountType } = me.body;
+const appScopedId = String(me.body.id);
+const professionalId = me.body.user_id != null ? String(me.body.user_id) : undefined;
 
-const stories = await call(`${id}/stories`, 'id,media_type,media_url,thumbnail_url,timestamp');
-if (!stories.ok) {
+// Instagram Login: /me liefert evtl. eine app-scoped `id` und separat die `user_id` des Professional-Kontos.
+// Bevorzugt wird `user_id`; vor einem NO-GO werden die alternative ID und /me/stories je einmal probiert.
+const candidates = [...new Set([professionalId ?? appScopedId, appScopedId, 'me'])];
+const STORY_FIELDS = 'id,media_type,media_url,thumbnail_url,timestamp';
+
+let stories;
+let usedId;
+const rejected = [];
+for (const candidate of candidates) {
+  const result = await call(`${candidate}/stories`, STORY_FIELDS);
+  if (result.ok) {
+    stories = result;
+    usedId = candidate;
+    break;
+  }
+  rejected.push(`GET /${candidate}/stories: ${describeError(result)}`);
+}
+
+if (!stories) {
   console.error(mask([
-    `NO-GO: GET /${id}/stories über graph.instagram.com abgelehnt (${describeError(stories)}).`,
+    `NO-GO: GET /{id}/stories über graph.instagram.com abgelehnt (${candidates.length} Versuch(e)).`,
+    ...rejected.map((r) => `  - ${r}`),
     `Konto: @${username} (${accountType ?? 'unbekannter Account-Typ'}).`,
     'STOP-GATE (Spec Abschnitt 3): Umsetzung hier anhalten und gemeinsam neu entscheiden.',
     'Kein eigenmächtiger Wechsel auf Facebook Login / Facebook-Seiten, kein Fallback auf Scraping.',
@@ -86,10 +106,15 @@ if (!stories.ok) {
   process.exit(2);
 }
 
-const items = Array.isArray(stories.body?.data) ? stories.body.data : [];
+// Eine 200-Antwort ohne `data`-Array (Captive Portal, Proxy, HTML-Fehlerseite) ist kein GO.
+if (!Array.isArray(stories.body?.data)) {
+  fail(1, `Unerwartete Antwort von GET /${usedId}/stories (HTTP ${stories.status}, kein JSON mit \`data\`-Array) – unerwartete Antwort, kein Gate-Urteil. Proxy/Captive Portal oder geänderte API prüfen.`);
+}
+
+const items = stories.body.data;
 const withoutMedia = items.filter((s) => !s.media_url);
 const lines = [
-  `GO: GET /${id}/stories über graph.instagram.com erfolgreich.`,
+  `GO: GET /${usedId}/stories über graph.instagram.com erfolgreich.`,
   `Konto: @${username} (account_type: ${accountType ?? 'unbekannt'})`,
   `Aktive Stories: ${items.length}`,
 ];
