@@ -152,6 +152,69 @@ final class PlaylistTests: XCTestCase {
         XCTAssertEqual(try fileName(playlist.next()), "b.mp4")
     }
 
+    func testReloadContinuesAfterDisappearedStoryInsteadOfResettingToZero() throws {
+        let original = ["b1.mp4", "s1.mp4", "b2.mp4", "s2.mp4", "b1.mp4", "s3.mp4", "b2.mp4", "s1.mp4"]
+        try createMediaFiles(["b1.mp4", "s1.mp4", "b2.mp4", "s2.mp4", "s3.mp4"])
+        try writePlaylist(items: original, revision: 1)
+        let playlist = Playlist(config: config())
+
+        for _ in 0..<5 {
+            _ = playlist.next()
+        }
+        XCTAssertEqual(try fileName(playlist.next()), "s3.mp4")
+
+        try writePlaylist(items: ["b1.mp4", "s1.mp4", "b2.mp4", "s2.mp4", "b1.mp4", "b2.mp4", "s1.mp4"], revision: 2)
+        playlist.reload()
+
+        XCTAssertEqual(try fileName(playlist.next()), "b2.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "s1.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "b1.mp4")
+    }
+
+    func testReloadSwapsStoryHashAndContinuesForward() throws {
+        try createMediaFiles(["b1.mp4", "s1_aaaa1111.mp4", "s1_bbbb2222.mp4", "b2.mp4"])
+        try writePlaylist(items: ["b1.mp4", "s1_aaaa1111.mp4", "b2.mp4"], revision: 1)
+        let playlist = Playlist(config: config())
+        XCTAssertEqual(try fileName(playlist.next()), "b1.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "s1_aaaa1111.mp4")
+
+        try writePlaylist(items: ["b1.mp4", "s1_bbbb2222.mp4", "b2.mp4"], revision: 2)
+        playlist.reload()
+
+        XCTAssertEqual(try fileName(playlist.next()), "b2.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "b1.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "s1_bbbb2222.mp4")
+    }
+
+    func testReloadWithDuplicateItemsKeepsNearestOccurrence() throws {
+        try createMediaFiles(["b1.mp4", "s1.mp4", "s2.mp4", "s3.mp4"])
+        try writePlaylist(items: ["b1.mp4", "s1.mp4", "b1.mp4", "s2.mp4"], revision: 1)
+        let playlist = Playlist(config: config())
+        XCTAssertEqual(try fileName(playlist.next()), "b1.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "s1.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "b1.mp4")
+
+        try writePlaylist(items: ["b1.mp4", "s1.mp4", "b1.mp4", "s2.mp4", "s3.mp4"], revision: 2)
+        playlist.reload()
+
+        XCTAssertEqual(try fileName(playlist.next()), "s2.mp4")
+    }
+
+    func testDoubleReloadBeforeNextDoesNotSkipSuccessor() throws {
+        try createMediaFiles(["b1.mp4", "s1.mp4", "b2.mp4", "b3.mp4"])
+        try writePlaylist(items: ["b1.mp4", "s1.mp4", "b2.mp4", "b3.mp4"], revision: 1)
+        let playlist = Playlist(config: config())
+        XCTAssertEqual(try fileName(playlist.next()), "b1.mp4")
+        XCTAssertEqual(try fileName(playlist.next()), "s1.mp4")
+
+        try writePlaylist(items: ["b1.mp4", "b2.mp4", "b3.mp4"], revision: 2)
+        playlist.reload()
+        try writePlaylist(items: ["b1.mp4", "b3.mp4"], revision: 3)
+        playlist.reload()
+
+        XCTAssertEqual(try fileName(playlist.next()), "b3.mp4")
+    }
+
     func testMissingPlaylistIsAnEmptyList() throws {
         try createMediaFile("fallback.mp4")
 

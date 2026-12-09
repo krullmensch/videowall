@@ -21,6 +21,7 @@ public final class Playlist {
     private let playlistURL: URL
     private var items: [String] = []
     private var nextIndex = 0
+    private var lastSelectedIndex: Int?
     private var pendingPlaylist: LoadedPlaylist?
     private var lastSeenRevision: Int?
     private var pendingPlayNow: String?
@@ -85,13 +86,23 @@ public final class Playlist {
     }
 
     private func apply(_ playlist: LoadedPlaylist) {
-        let currentPath = current?.standardizedFileURL.path
+        let oldItems = items
+        let currentName = current?.lastPathComponent
         items = playlist.items
-        if let currentPath,
-           let index = items.firstIndex(where: { mediaURL(for: $0).standardizedFileURL.path == currentPath }) {
-            nextIndex = (index + 1) % max(items.count, 1)
-        } else {
+
+        if items.isEmpty {
             nextIndex = 0
+            lastSelectedIndex = nil
+        } else if let currentName,
+                  let matchIndex = nearestIndex(of: currentName, in: items, near: lastSelectedIndex) {
+            lastSelectedIndex = matchIndex
+            nextIndex = (matchIndex + 1) % items.count
+        } else {
+            // Current item vanished (e.g. an expired story or a swapped hash): continue with the
+            // first old successor that still exists instead of jumping back to the start.
+            let scanStart = lastSelectedIndex.map { $0 + 1 } ?? nextIndex
+            nextIndex = successorIndex(oldItems: oldItems, scanStart: scanStart, newItems: items)
+            lastSelectedIndex = nil
         }
 
         if let revision = playlist.revision {
@@ -119,8 +130,40 @@ public final class Playlist {
     private func select(itemAt index: Int) -> URL {
         let url = mediaURL(for: items[index])
         current = url
+        lastSelectedIndex = index
         nextIndex = (index + 1) % items.count
         return url
+    }
+
+    /// Index of `name` in `list` closest to `target` (ties resolve to the smaller index).
+    private func nearestIndex(of name: String, in list: [String], near target: Int?) -> Int? {
+        let anchor = target ?? 0
+        var best: Int?
+        for (index, item) in list.enumerated() where item == name {
+            if let current = best {
+                if abs(index - anchor) < abs(current - anchor) {
+                    best = index
+                }
+            } else {
+                best = index
+            }
+        }
+        return best
+    }
+
+    /// Walks `oldItems` cyclically from `scanStart` and returns the position in `newItems`
+    /// of the first old entry that is still present, or 0 if none survived.
+    private func successorIndex(oldItems: [String], scanStart: Int, newItems: [String]) -> Int {
+        guard !oldItems.isEmpty, !newItems.isEmpty else { return 0 }
+        let start = scanStart % oldItems.count
+        for offset in 0..<oldItems.count {
+            let oldIndex = (start + offset) % oldItems.count
+            let candidate = oldItems[oldIndex]
+            if let match = nearestIndex(of: candidate, in: newItems, near: min(oldIndex, newItems.count - 1)) {
+                return match
+            }
+        }
+        return 0
     }
 
     private func mediaURL(for item: String) -> URL {
