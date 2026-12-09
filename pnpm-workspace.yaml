@@ -5,6 +5,7 @@ packages:
 allowBuilds:
   esbuild: true
   better-sqlite3: true
+  sharp: false
 
 overrides:
   cookie: '^1.0.2'
