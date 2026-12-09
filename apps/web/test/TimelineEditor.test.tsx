@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { Asset, Timeline } from '@videowand/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { TimelineEditor } from '../src/components/TimelineEditor';
+import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 
 function asset(id: string, typ: 'bild' | 'video' = 'bild', dauer?: number): Asset {
   return {
@@ -100,5 +101,90 @@ describe('TimelineEditor', () => {
     expect(screen.queryByRole('button', { name: 'Clip entfernen' })).toBeNull();
     expect(screen.queryByLabelText('Startzeit (Sekunden)')).toBeNull();
     expect(within(screen.getByLabelText('Zeitleiste')).queryAllByText('+')).toHaveLength(0);
+  });
+
+  it('rendert den vertikalen Playhead in jeder Spur', () => {
+    const { container } = render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    const playheads = container.querySelectorAll('.track-lane .playhead');
+    expect(playheads).toHaveLength(4);
+    expect(playheads[0]).toHaveStyle({ left: '0%' });
+  });
+
+  it('pausiert gecachte Videos im WallPreviewCanvas, wenn kein aktiver Clip das Asset nutzt', () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origCreateElement = document.createElement.bind(document);
+    const createdVideos: HTMLVideoElement[] = [];
+
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      beginPath: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
+      strokeRect: vi.fn(),
+      fillText: vi.fn(),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'top',
+    };
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tag, options);
+      if (tag === 'video') {
+        const video = el as HTMLVideoElement;
+        let isPaused = false;
+        Object.defineProperty(video, 'readyState', { configurable: true, get: () => 4 });
+        Object.defineProperty(video, 'paused', { configurable: true, get: () => isPaused });
+        vi.spyOn(video, 'play').mockImplementation(async () => { isPaused = false; });
+        vi.spyOn(video, 'pause').mockImplementation(() => { isPaused = true; });
+        createdVideos.push(video);
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    try {
+      const videoAsset = asset('v1', 'video', 15);
+      const timeline: Timeline = {
+        version: 1,
+        clips: [{ id: 'c1', assetId: 'v1', bereich: 1, start: 0, dauer: 5, einpassung: 'füllen' }],
+      };
+      const { rerender } = render(
+        <WallPreviewCanvas
+          bezelPx={99}
+          timeline={timeline}
+          assets={[videoAsset]}
+          currentTime={1}
+          playing
+          onTimeChange={vi.fn()}
+          onTogglePlay={vi.fn()}
+        />,
+      );
+      expect(createdVideos).toHaveLength(1);
+      expect(createdVideos[0]!.pause).not.toHaveBeenCalled();
+
+      rerender(
+        <WallPreviewCanvas
+          bezelPx={99}
+          timeline={timeline}
+          assets={[videoAsset]}
+          currentTime={6}
+          playing
+          onTimeChange={vi.fn()}
+          onTogglePlay={vi.fn()}
+        />,
+      );
+      expect(createdVideos[0]!.pause).toHaveBeenCalledTimes(1);
+    } finally {
+      createSpy.mockRestore();
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
   });
 });

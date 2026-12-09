@@ -1,4 +1,12 @@
 import { resolve, join } from 'node:path';
+import { parseEncryptionKey } from './instagram/tokenCrypto.js';
+
+export interface InstagramServerConfig {
+  appId: string;
+  appSecret: string;
+  encryptionKey: string;
+  publicBaseUrl: string;
+}
 
 export interface ServerConfig {
   host: string;
@@ -7,6 +15,32 @@ export interface ServerConfig {
   dbPath: string;
   adminPassword: string;
   deviceToken: string;
+  /** null when no Instagram variable is set (feature disabled). */
+  instagram: InstagramServerConfig | null;
+  archiveRoot: string | null;
+  filebrowserIndexUrl: string | null;
+  filebrowserIndexToken: string | null;
+}
+
+const INSTAGRAM_VARIABLES = ['IG_APP_ID', 'IG_APP_SECRET', 'IG_TOKEN_ENCRYPTION_KEY', 'PUBLIC_BASE_URL'] as const;
+
+function readInstagramConfig(env: NodeJS.ProcessEnv): InstagramServerConfig | null {
+  const values = INSTAGRAM_VARIABLES.map((name) => env[name]?.trim() ?? '');
+  const missing = INSTAGRAM_VARIABLES.filter((_, index) => !values[index]);
+  if (missing.length === INSTAGRAM_VARIABLES.length) return null;
+  if (missing.length > 0) {
+    throw new Error(`Instagram is only partially configured; missing: ${missing.join(', ')}`);
+  }
+  const [appId, appSecret, encryptionKey, publicBaseUrl] = values as [string, string, string, string];
+  parseEncryptionKey(encryptionKey);
+  let protocol: string;
+  try {
+    protocol = new URL(publicBaseUrl).protocol;
+  } catch {
+    throw new Error('PUBLIC_BASE_URL must be a valid https URL');
+  }
+  if (protocol !== 'https:') throw new Error('PUBLIC_BASE_URL must use https');
+  return { appId, appSecret, encryptionKey, publicBaseUrl };
 }
 
 /** Read and validate server configuration from environment variables. */
@@ -30,5 +64,9 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     dbPath: resolve(env.DB_PATH ?? join(dataDir, 'wall.sqlite')),
     adminPassword,
     deviceToken,
+    instagram: readInstagramConfig(env),
+    archiveRoot: env.ARCHIVE_ROOT?.trim() ? resolve(env.ARCHIVE_ROOT.trim()) : null,
+    filebrowserIndexUrl: env.FILEBROWSER_INDEX_URL?.trim() || null,
+    filebrowserIndexToken: env.FILEBROWSER_INDEX_TOKEN?.trim() || null,
   };
 }

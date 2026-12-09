@@ -1,7 +1,10 @@
 import AVFoundation
+import CoreImage
 import CoreVideo
 import Foundation
+import ImageIO
 import QuartzCore
+import UniformTypeIdentifiers
 
 /// Drives the engine at the output frame rate.
 public protocol TickSource: AnyObject {
@@ -56,12 +59,17 @@ public final class PlaybackEngine {
     private let sink: FrameSink
     private let clock: TickSource
     private let queue = DispatchQueue(label: "wall-player.engine", qos: .userInteractive)
+    private let clockLock = NSLock()
+    private let previewContext = CIContext(options: [.cacheIntermediates: false])
 
     private let player = AVQueuePlayer()
     private var notificationTokens: [NSObjectProtocol] = []
     private var running = false
     /// Incremented by `stop()` so asset validations that finish later are discarded.
     private var generation = 0
+    private var activeFps: Int
+    private var lastPlaylistPollAt: CFTimeInterval = 0
+    private var wasCalibrating = false
 
     /// Items handed to the player that have not ended yet (current + preloaded), with their outputs.
     private var queued: [(item: AVPlayerItem, output: AVPlayerItemVideoOutput, url: URL)] = []
@@ -73,6 +81,10 @@ public final class PlaybackEngine {
     private var retryAt: CFTimeInterval?
 
     private var lastFrames: [CVPixelBuffer]?
+    private var latestWallBuffer: CVPixelBuffer?
+    private var cachedCalibration: (bezelPx: Int, rotations: [Rotation], wall: CVPixelBuffer, frames: [CVPixelBuffer])?
+    private var fallbackWallBuffer: CVPixelBuffer?
+    private var fallbackImageFrames: [CVPixelBuffer]?
     private let blackFrames: [CVPixelBuffer]
     private var loggedSliceError = false
     private var currentStats = Stats()
@@ -89,10 +101,30 @@ public final class PlaybackEngine {
         self.slicer = slicer
         self.sink = sink
         self.clock = clock
+        self.activeFps = playlist.dynamicFps ?? config.fps
         self.blackFrames = (0..<3).map { _ in PlaybackEngine.makeBlackFrame() }
+        if let rotations = playlist.dynamicRotations, rotations != slicer.currentRotations {
+            slicer.setRotations(rotations)
+        }
         // The first slice compiles the CoreImage/Metal pipeline (~100 ms). Do it now so it neither
         // stalls a tick nor shows up in maxSliceMillis.
         _ = try? slicer.slice(PlaybackEngine.makeBlackFrame(width: 3240, height: 1920))
+
+        if let fallbackImage = config.fallbackImage, !fallbackImage.isEmpty {
+            let imageURL: URL
+            if (fallbackImage as NSString).isAbsolutePath {
+                imageURL = URL(fileURLWithPath: fallbackImage)
+            } else {
+                imageURL = URL(fileURLWithPath: config.mediaDir, isDirectory: true)
+                    .appendingPathComponent(fallbackImage)
+            }
+            if let wallBuffer = CalibrationPattern.loadFallbackImage(at: imageURL) {
+                self.fallbackWallBuffer = wallBuffer
+                self.fallbackImageFrames = try? slicer.slice(wallBuffer)
+            } else {
+                FileHandle.standardError.write(Data("wall-player: could not load fallbackImage at \(imageURL.path)\n".utf8))
+            }
+        }
 
         player.isMuted = true
         player.actionAtItemEnd = .advance
@@ -134,21 +166,38 @@ public final class PlaybackEngine {
     }
 
     public func start() {
-        let started: Bool = queue.sync {
-            guard !running else { return false }
+        clockLock.lock()
+        defer { clockLock.unlock() }
+        let startFps: Int? = queue.sync {
+            guard !running else { return nil }
             running = true
             currentStats = Stats()
+            currentStats.ndiActive = sink.isNDIActive
+            currentStats.calibrationActive = playlist.calibration.active
+            activeFps = playlist.dynamicFps ?? config.fps
+            lastPlaylistPollAt = 0
+            wasCalibrating = false
+            latestWallBuffer = nil
+            if let rotations = playlist.dynamicRotations, rotations != slicer.currentRotations {
+                slicer.setRotations(rotations)
+                cachedCalibration = nil
+                if let fallbackWallBuffer {
+                    fallbackImageFrames = try? slicer.slice(fallbackWallBuffer)
+                }
+            }
             fillQueue()
-            return true
+            return activeFps
         }
-        guard started else { return }
-        clock.start(fps: config.fps) { [weak self] tickIndex in
+        guard let startFps else { return }
+        clock.start(fps: startFps) { [weak self] tickIndex in
             guard let self else { return }
             self.queue.sync { self.tick(tickIndex) }
         }
     }
 
     public func stop() {
+        clockLock.lock()
+        defer { clockLock.unlock() }
         clock.stop()
         queue.sync {
             guard running else { return }
@@ -161,17 +210,101 @@ public final class PlaybackEngine {
             skipStreak.removeAll()
             retryAt = nil
             lastFrames = nil
+            cachedCalibration = nil
+            wasCalibrating = false
         }
+    }
+
+    /// Captures a scaled JPEG preview of the latest rendered wall frame without blocking playback.
+    public func capturePreviewJPEG(maxWidth: Int = 640) -> Data? {
+        guard maxWidth > 0 else { return nil }
+        guard let buffer = queue.sync(execute: { latestWallBuffer }) else { return nil }
+
+        let source = CIImage(cvPixelBuffer: buffer)
+        let width = source.extent.width
+        let height = source.extent.height
+        guard width > 0, height > 0 else { return nil }
+
+        let scale = min(1.0, CGFloat(maxWidth) / width)
+        let targetWidth = max(1, Int((width * scale).rounded()))
+        let targetHeight = max(1, Int((height * scale).rounded()))
+        let image: CIImage
+        if scale < 1.0 {
+            let scaleX = CGFloat(targetWidth) / width
+            let scaleY = CGFloat(targetHeight) / height
+            image = source
+                .clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+                .cropped(to: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        } else {
+            image = source
+        }
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let cgImage = previewContext.createCGImage(
+            image,
+            from: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight),
+            format: .RGBA8,
+            colorSpace: colorSpace
+        ) else {
+            return nil
+        }
+
+        guard let data = CFDataCreateMutable(kCFAllocatorDefault, 0),
+              let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.72]
+        CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 
     // MARK: - Tick (on queue)
 
     private func tick(_ tickIndex: Int64) {
         guard running else { return }
-        let fps = config.fps
+
+        let now = CACurrentMediaTime()
+        if lastPlaylistPollAt == 0 || now - lastPlaylistPollAt >= 1.0 {
+            lastPlaylistPollAt = now
+            _ = playlist.reloadIfChanged()
+        }
+
+        currentStats.ndiActive = sink.isNDIActive
+        currentStats.calibrationActive = playlist.calibration.active
+
+        let targetRotations = playlist.dynamicRotations ?? config.rotations
+        if targetRotations != slicer.currentRotations {
+            slicer.setRotations(targetRotations)
+            cachedCalibration = nil
+            if let fallbackWallBuffer {
+                fallbackImageFrames = try? slicer.slice(fallbackWallBuffer)
+            }
+        }
+
+        let targetFps = playlist.dynamicFps ?? config.fps
+        if targetFps != activeFps {
+            activeFps = targetFps
+            scheduleClockRestart(fps: targetFps, expectedGeneration: generation)
+        }
+
+        let fps = activeFps
         let timecode = tickIndex * 10_000_000 / Int64(fps)
 
-        if let retryAt, CACurrentMediaTime() >= retryAt {
+        if !playlist.calibration.active && playlist.hasImmediatePlayNow {
+            generation += 1
+            validating = false
+            player.pause()
+            player.removeAllItems()
+            queued.removeAll()
+            lastFrames = nil
+            retryAt = nil
+            skipStreak.removeAll()
+            fillQueue()
+        }
+
+        if let retryAt, now >= retryAt {
             self.retryAt = nil
             playlist.reload()
             fillQueue()
@@ -182,27 +315,93 @@ public final class PlaybackEngine {
         }
 
         let frames: [CVPixelBuffer]
-        let entry = currentEntry()
-        currentStats.currentFile = entry?.url.lastPathComponent
-        if let entry {
-            if let newFrames = copyAndSlice(from: entry.output) {
-                frames = newFrames
-                lastFrames = newFrames
-            } else if let lastFrames {
-                frames = lastFrames
-                currentStats.repeated += 1
-            } else {
-                frames = blackFrames
-                currentStats.blackFrames += 1
+        if playlist.calibration.active {
+            if !wasCalibrating {
+                wasCalibrating = true
+                if player.rate != 0 {
+                    player.pause()
+                }
+                lastFrames = nil
             }
+            let calibration = currentCalibration(bezelPx: playlist.calibration.bezelPx, rotations: targetRotations)
+            latestWallBuffer = calibration.wall
+            frames = calibration.frames
+            currentStats.currentFile = nil
+            currentStats.positionSeconds = 0
         } else {
-            lastFrames = nil
-            frames = blackFrames
-            currentStats.blackFrames += 1
+            if wasCalibrating {
+                wasCalibrating = false
+                if !queued.isEmpty && player.rate == 0 {
+                    player.play()
+                }
+            }
+
+            let entry = currentEntry()
+            currentStats.currentFile = entry?.url.lastPathComponent
+            let seconds = player.currentTime().seconds
+            currentStats.positionSeconds = (entry != nil && seconds.isFinite && seconds >= 0) ? seconds : 0
+
+            if let entry {
+                if let newFrames = copyAndSlice(from: entry.output) {
+                    frames = newFrames
+                    lastFrames = newFrames
+                } else if let lastFrames {
+                    frames = lastFrames
+                    currentStats.repeated += 1
+                } else {
+                    frames = blackFrames
+                    currentStats.blackFrames += 1
+                }
+            } else {
+                lastFrames = nil
+                if let fallbackImageFrames {
+                    latestWallBuffer = fallbackWallBuffer
+                    frames = fallbackImageFrames
+                } else {
+                    latestWallBuffer = nil
+                    frames = blackFrames
+                    currentStats.blackFrames += 1
+                }
+            }
         }
 
         currentStats.sent += 1
         sink.send(frames: frames, timecode: timecode, fps: fps)
+    }
+
+    private func scheduleClockRestart(fps: Int, expectedGeneration: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            self.clockLock.lock()
+            defer { self.clockLock.unlock() }
+            let shouldRestart: Bool = self.queue.sync {
+                self.running && self.generation == expectedGeneration && self.activeFps == fps
+            }
+            guard shouldRestart else { return }
+            self.clock.stop()
+            let stillValid: Bool = self.queue.sync {
+                self.running && self.generation == expectedGeneration && self.activeFps == fps
+            }
+            guard stillValid else { return }
+            self.clock.start(fps: fps) { [weak self] tickIndex in
+                guard let self else { return }
+                self.queue.sync { self.tick(tickIndex) }
+            }
+        }
+    }
+
+    private func currentCalibration(
+        bezelPx: Int,
+        rotations: [Rotation]
+    ) -> (bezelPx: Int, rotations: [Rotation], wall: CVPixelBuffer, frames: [CVPixelBuffer]) {
+        if let cached = cachedCalibration, cached.bezelPx == bezelPx, cached.rotations == rotations {
+            return cached
+        }
+        let wall = CalibrationPattern.makeBuffer(bezelPx: bezelPx, rotations: rotations)
+        let frames = (try? slicer.slice(wall)) ?? blackFrames
+        let built = (bezelPx: bezelPx, rotations: rotations, wall: wall, frames: frames)
+        cachedCalibration = built
+        return built
     }
 
     private func currentEntry() -> (item: AVPlayerItem, output: AVPlayerItemVideoOutput, url: URL)? {
@@ -219,6 +418,7 @@ public final class PlaybackEngine {
         let started = DispatchTime.now().uptimeNanoseconds
         do {
             let frames = try slicer.slice(pixelBuffer)
+            latestWallBuffer = pixelBuffer
             let millis = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
             currentStats.maxSliceMillis = max(currentStats.maxSliceMillis, millis)
             currentStats.intervalMaxSliceMillis = max(currentStats.intervalMaxSliceMillis, millis)
@@ -315,7 +515,7 @@ public final class PlaybackEngine {
         item.add(output)
         queued.append((item, output, url))
         player.insert(item, after: nil)
-        if player.rate == 0 {
+        if !playlist.calibration.active && player.rate == 0 {
             player.play()
         }
     }

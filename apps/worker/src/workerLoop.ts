@@ -1,0 +1,187 @@
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import type { DeviceInstagramStoryRenderJob } from '@videowand/shared';
+import type { BeitragRenderer } from './beitragRenderer.js';
+import type { WorkerConfig } from './config.js';
+import type { DeviceClient } from './deviceClient.js';
+import type { HeartbeatReporter } from './heartbeat.js';
+import type { PlaylistSyncManager } from './playlistSync.js';
+import type { StoryRenderer } from './storyRenderer.js';
+
+export interface WorkerLoopLogger {
+  info(message: string): void;
+  warn(message: string): void;
+  error(message: string): void;
+}
+
+export interface WorkerLoopOptions {
+  config: WorkerConfig;
+  client: Pick<DeviceClient, 'getNextRenderJob' | 'getPlaylist'> &
+    Partial<Pick<DeviceClient, 'getNextArchiveUpload' | 'uploadRenderedVideo' | 'reportRenderedVideoMissing'>>;
+  renderer: Pick<StoryRenderer, 'renderJob'>;
+  beitragRenderer?: Pick<BeitragRenderer, 'renderJob'>;
+  heartbeat?: Pick<HeartbeatReporter, 'report'>;
+  playlistSync: Pick<PlaylistSyncManager, 'syncFromServer' | 'enforceLocalExpiry'>;
+  now?: () => Date;
+  log?: WorkerLoopLogger;
+}
+
+/** Same semantics as the server's `isWithinRenderWindow` (wall-server is not importable from the worker). */
+export function isWithinRenderWindow(now: Date, startHHMM: string, endHHMM: string): boolean {
+  const parse = (value: string): number => {
+    const [h, m] = value.split(':').map(Number);
+    return (h ?? 0) * 60 + (m ?? 0);
+  };
+  const start = parse(startHHMM);
+  const end = parse(endHHMM);
+  const current = now.getHours() * 60 + now.getMinutes();
+  if (start === end) return true;
+  if (start < end) return current >= start && current < end;
+  return current >= start || current < end;
+}
+
+const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * Independent polling ticks: render jobs (strictly one at a time, never preempted), playlist sync,
+ * local story expiry, player heartbeat, and archive video uploads.
+ */
+export class WorkerLoop {
+  private readonly config: WorkerConfig;
+  private readonly client: WorkerLoopOptions['client'];
+  private readonly renderer: WorkerLoopOptions['renderer'];
+  private readonly beitragRenderer?: WorkerLoopOptions['beitragRenderer'];
+  private readonly heartbeat?: WorkerLoopOptions['heartbeat'];
+  private readonly playlistSync: WorkerLoopOptions['playlistSync'];
+  private readonly now: () => Date;
+  private readonly log: WorkerLoopLogger;
+  private jobBusy = false;
+  private playlistBusy = false;
+  private heartbeatBusy = false;
+  private archiveBusy = false;
+  private timers: NodeJS.Timeout[] = [];
+  private abort: AbortController | null = null;
+
+  constructor(options: WorkerLoopOptions) {
+    this.config = options.config;
+    this.client = options.client;
+    this.renderer = options.renderer;
+    this.beitragRenderer = options.beitragRenderer;
+    this.heartbeat = options.heartbeat;
+    this.playlistSync = options.playlistSync;
+    this.now = options.now ?? (() => new Date());
+    this.log = options.log ?? console;
+  }
+
+  async tickJob(): Promise<void> {
+    if (this.jobBusy) return;
+    this.jobBusy = true;
+    try {
+      const response = await this.client.getNextRenderJob();
+      if (!response) return;
+      const job = response.job;
+      if (job.jobType === 'instagram_story') {
+        if (
+          this.config.storyRenderMode === 'window_only' &&
+          !isWithinRenderWindow(this.now(), this.config.renderFensterStart, this.config.renderFensterEnde)
+        ) {
+          return;
+        }
+        await this.renderer.renderJob(job as DeviceInstagramStoryRenderJob, this.abort?.signal);
+        return;
+      }
+      if (!this.beitragRenderer) {
+        this.log.info('Überspringe Nicht-Story-Job.');
+        return;
+      }
+      await this.beitragRenderer.renderJob(job, this.abort?.signal);
+    } catch (error) {
+      this.log.error(`Render-Tick fehlgeschlagen: ${errorMessage(error)}`);
+    } finally {
+      this.jobBusy = false;
+    }
+  }
+
+  async tickPlaylist(): Promise<void> {
+    if (this.playlistBusy) return;
+    this.playlistBusy = true;
+    try {
+      this.playlistSync.syncFromServer(await this.client.getPlaylist(), this.now());
+    } catch (error) {
+      this.log.warn(`Playlist-Sync fehlgeschlagen: ${errorMessage(error)}`);
+    } finally {
+      this.playlistBusy = false;
+    }
+  }
+
+  async tickExpiry(): Promise<void> {
+    try {
+      const handled = this.playlistSync.enforceLocalExpiry(this.now());
+      if (handled > 0) this.log.info(`${handled} abgelaufene Story(s) entfernt.`);
+    } catch (error) {
+      this.log.warn(`Ablauf-Prüfung fehlgeschlagen: ${errorMessage(error)}`);
+    }
+  }
+
+  async tickHeartbeat(): Promise<void> {
+    if (!this.heartbeat || this.heartbeatBusy) return;
+    this.heartbeatBusy = true;
+    try {
+      await this.heartbeat.report();
+    } catch (error) {
+      this.log.warn(`Heartbeat fehlgeschlagen: ${errorMessage(error)}`);
+    } finally {
+      this.heartbeatBusy = false;
+    }
+  }
+
+  async tickArchive(): Promise<void> {
+    if (
+      this.archiveBusy ||
+      !this.client.getNextArchiveUpload ||
+      !this.client.uploadRenderedVideo ||
+      !this.client.reportRenderedVideoMissing
+    ) {
+      return;
+    }
+    this.archiveBusy = true;
+    try {
+      const job = await this.client.getNextArchiveUpload();
+      if (!job) return;
+      if (!job.beitragId || job.beitragId !== basename(job.beitragId)) {
+        throw new Error(`Ungültige Beitrags-ID für Archiv-Upload: ${job.beitragId}`);
+      }
+      const filePath = join(this.config.mediaDir, `${job.beitragId}.mp4`);
+      if (existsSync(filePath)) {
+        await this.client.uploadRenderedVideo(job.beitragId, filePath);
+      } else {
+        await this.client.reportRenderedVideoMissing(job.beitragId);
+      }
+    } catch (error) {
+      this.log.warn(`Archiv-Upload fehlgeschlagen: ${errorMessage(error)}`);
+    } finally {
+      this.archiveBusy = false;
+    }
+  }
+
+  start(): void {
+    if (this.timers.length > 0) return;
+    this.abort = new AbortController();
+    const schedule = (tick: () => Promise<void>, everyMs: number): void => {
+      void tick();
+      this.timers.push(setInterval(() => void tick(), everyMs));
+    };
+    schedule(() => this.tickPlaylist(), this.config.playlistPollMs);
+    schedule(() => this.tickExpiry(), this.config.expiryCheckMs);
+    schedule(() => this.tickJob(), this.config.jobPollMs);
+    schedule(() => this.tickHeartbeat(), this.config.heartbeatIntervalMs);
+    schedule(() => this.tickArchive(), this.config.archivePollMs);
+  }
+
+  stop(): void {
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers = [];
+    this.abort?.abort();
+    this.abort = null;
+  }
+}

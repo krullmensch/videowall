@@ -1,0 +1,179 @@
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DeviceHeartbeatRequest } from '@videowand/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HeartbeatReporter } from '../src/heartbeat.js';
+
+let mediaDir: string;
+
+beforeEach(() => {
+  mediaDir = mkdtempSync(join(tmpdir(), 'worker-hb-'));
+});
+
+afterEach(() => {
+  rmSync(mediaDir, { recursive: true, force: true });
+});
+
+describe('HeartbeatReporter', () => {
+  it('reads fresh player status, strips .mp4 for currentBeitragId, marks active playback, and sums disk usage', async () => {
+    const now = new Date('2026-12-09T12:00:25.000Z');
+    writeFileSync(
+      join(mediaDir, '.player-status.json'),
+      JSON.stringify({
+        currentFile: 'b42.mp4',
+        positionSeconds: 12.4,
+        ndiActive: true,
+        calibrationActive: false,
+        updatedAt: '2026-12-09T12:00:00.000Z', // 25s old <= 30s
+      }),
+    );
+    writeFileSync(join(mediaDir, 'b42.mp4'), '1234567890'); // 10 bytes
+    writeFileSync(join(mediaDir, 'b42.mp4.tmp'), 'ignored-temp-bytes');
+    mkdirSync(join(mediaDir, '.render-work'));
+    writeFileSync(join(mediaDir, '.render-work', 'nested.bin'), 'ignored-subdir');
+
+    const sent: DeviceHeartbeatRequest[] = [];
+    const client = { sendHeartbeat: vi.fn(async (body: DeviceHeartbeatRequest) => { sent.push(body); return {}; }) };
+    const playlistSync = { markActivePlayback: vi.fn() };
+    const reporter = new HeartbeatReporter({ mediaDir, client, playlistSync, now: () => now });
+
+    await reporter.report();
+
+    expect(playlistSync.markActivePlayback).toHaveBeenCalledWith('b42.mp4');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      currentBeitragId: 'b42',
+      positionSeconds: 12.4,
+      ndiActive: true,
+    });
+    expect(sent[0]!.diskUsedBytes).toBeGreaterThanOrEqual(10);
+    expect(sent[0]!.diskFreeBytes).toBeGreaterThan(0);
+    expect(sent[0]!.previewImageBase64).toBeUndefined();
+  });
+
+  it('sets currentBeitragId to null when calibrationActive is true or currentFile is not .mp4', async () => {
+    const now = new Date('2026-12-09T12:00:10.000Z');
+    const client = { sendHeartbeat: vi.fn(async () => ({})) };
+    const playlistSync = { markActivePlayback: vi.fn() };
+    const reporter = new HeartbeatReporter({ mediaDir, client, playlistSync, now: () => now });
+
+    writeFileSync(
+      join(mediaDir, '.player-status.json'),
+      JSON.stringify({
+        currentFile: 'calibration.mp4',
+        positionSeconds: 3,
+        ndiActive: false,
+        calibrationActive: true,
+        updatedAt: '2026-12-09T12:00:05.000Z',
+      }),
+    );
+    await reporter.report();
+    expect(playlistSync.markActivePlayback).toHaveBeenLastCalledWith('calibration.mp4');
+    expect(client.sendHeartbeat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ currentBeitragId: null, positionSeconds: 3, ndiActive: false }),
+    );
+
+    writeFileSync(
+      join(mediaDir, '.player-status.json'),
+      JSON.stringify({
+        currentFile: 'fallback.mov',
+        positionSeconds: 2,
+        ndiActive: false,
+        calibrationActive: false,
+        updatedAt: '2026-12-09T12:00:05.000Z',
+      }),
+    );
+    await reporter.report();
+    expect(playlistSync.markActivePlayback).toHaveBeenLastCalledWith('fallback.mov');
+    expect(client.sendHeartbeat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ currentBeitragId: null }),
+    );
+  });
+
+  it('treats missing, corrupt, or stale (> 30 s) player status as inactive and survives missing mediaDir', async () => {
+    let now = new Date('2026-12-09T12:00:31.000Z');
+    const client = { sendHeartbeat: vi.fn(async () => ({})) };
+    const playlistSync = { markActivePlayback: vi.fn() };
+    const reporter = new HeartbeatReporter({ mediaDir, client, playlistSync, now: () => now });
+
+    // Stale (31 s old)
+    writeFileSync(
+      join(mediaDir, '.player-status.json'),
+      JSON.stringify({
+        currentFile: 'b1.mp4',
+        positionSeconds: 9,
+        ndiActive: true,
+        updatedAt: '2026-12-09T12:00:00.000Z',
+      }),
+    );
+    await reporter.report();
+    expect(playlistSync.markActivePlayback).toHaveBeenLastCalledWith(null);
+    expect(client.sendHeartbeat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ currentBeitragId: null, positionSeconds: 0, ndiActive: false }),
+    );
+
+    // Corrupt JSON
+    writeFileSync(join(mediaDir, '.player-status.json'), '{bad');
+    await reporter.report();
+    expect(playlistSync.markActivePlayback).toHaveBeenLastCalledWith(null);
+    expect(client.sendHeartbeat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ currentBeitragId: null, positionSeconds: 0, ndiActive: false }),
+    );
+
+    // Missing mediaDir returns 0/0 disk bytes cleanly
+    const missingReporter = new HeartbeatReporter({
+      mediaDir: join(mediaDir, 'does-not-exist'),
+      client,
+      playlistSync,
+      now: () => now,
+    });
+    await missingReporter.report();
+    expect(client.sendHeartbeat).toHaveBeenLastCalledWith({
+      currentBeitragId: null,
+      positionSeconds: 0,
+      ndiActive: false,
+      diskUsedBytes: 0,
+      diskFreeBytes: 0,
+    });
+  });
+
+  it('sends previewImageBase64 only when mtime changes, and retries if sendHeartbeat fails', async () => {
+    const previewPath = join(mediaDir, '.player-preview.jpg');
+    writeFileSync(previewPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    utimesSync(previewPath, new Date('2026-12-09T12:00:00.000Z'), new Date('2026-12-09T12:00:00.000Z'));
+
+    let shouldFail = true;
+    const sent: DeviceHeartbeatRequest[] = [];
+    const client = {
+      sendHeartbeat: vi.fn(async (body: DeviceHeartbeatRequest) => {
+        if (shouldFail) throw new Error('offline');
+        sent.push(body);
+        return {};
+      }),
+    };
+    const reporter = new HeartbeatReporter({
+      mediaDir,
+      client,
+      playlistSync: { markActivePlayback: vi.fn() },
+    });
+
+    // 1. Failed attempt must not record lastSentPreviewMtime
+    await expect(reporter.report()).rejects.toThrow('offline');
+
+    // 2. Retry succeeds and includes previewImageBase64
+    shouldFail = false;
+    await reporter.report();
+    expect(sent[0]!.previewImageBase64).toBe(Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'));
+
+    // 3. Same mtime -> preview omitted
+    await reporter.report();
+    expect(sent[1]!.previewImageBase64).toBeUndefined();
+
+    // 4. Updated preview with new mtime -> preview sent again
+    writeFileSync(previewPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+    utimesSync(previewPath, new Date('2026-12-09T12:00:10.000Z'), new Date('2026-12-09T12:00:10.000Z'));
+    await reporter.report();
+    expect(sent[2]!.previewImageBase64).toBe(Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64'));
+  });
+});

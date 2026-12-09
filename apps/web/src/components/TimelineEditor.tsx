@@ -82,6 +82,7 @@ export function TimelineEditor({
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
   const total = computeTimelineDuration(timeline);
   const viewDuration = Math.max(30, total + 10);
+  const playheadPercent = Math.min(100, Math.max(0, (currentTime / viewDuration) * 100));
 
   const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
 
@@ -382,6 +383,11 @@ export function TimelineEditor({
               onDragLeave={() => setDropTarget(null)}
               onDrop={(e) => onLaneDrop(e, bereich)}
             >
+              <div
+                className="playhead"
+                style={{ left: `${playheadPercent}%` }}
+                aria-hidden="true"
+              />
               {timeline.clips
                 .map((c) =>
                   drag && drag.clipId === c.id

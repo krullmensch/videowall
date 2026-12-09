@@ -163,4 +163,28 @@ describe('UploadPage & StatusPage', () => {
     expect(screen.queryByRole('button', { name: /Änderungen speichern/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Beitrag zurückziehen/i })).not.toBeInTheDocument();
   });
+
+  it('shows private status link in notice after saving a draft', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    vi.mocked(api.updateBeitrag).mockResolvedValue({
+      beitrag: { ...DRAFT_BEITRAG, titel: 'Entwurfstest', einreicherName: 'Max' },
+      assets: [],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await user.type(screen.getByLabelText(/Titel/i), 'Entwurfstest');
+    await user.type(screen.getByLabelText(/Dein Name/i), 'Max');
+    await user.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('Entwurf gespeichert.');
+    expect(status).toHaveTextContent('/beitrag/b-1');
+    expect(screen.getByRole('link', { name: /\/beitrag\/b-1$/ })).toHaveAttribute('href', '/beitrag/b-1');
+  });
 });

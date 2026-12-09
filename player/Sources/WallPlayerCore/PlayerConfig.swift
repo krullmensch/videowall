@@ -7,6 +7,7 @@ public enum PlayerConfigError: Error, Equatable {
 public struct PlayerConfig: Codable, Equatable {
     public var mediaDir: String
     public var fallbackFile: String?
+    public var fallbackImage: String?
     public var senderNames: [String]
     public var rotations: [Rotation]
     public var fps: Int
@@ -15,6 +16,7 @@ public struct PlayerConfig: Codable, Equatable {
     public init(
         mediaDir: String,
         fallbackFile: String? = nil,
+        fallbackImage: String? = nil,
         senderNames: [String] = ["WALL-1", "WALL-2", "WALL-3"],
         rotations: [Rotation] = [.cw, .cw, .cw],
         fps: Int = 30,
@@ -22,6 +24,7 @@ public struct PlayerConfig: Codable, Equatable {
     ) {
         self.mediaDir = mediaDir
         self.fallbackFile = fallbackFile
+        self.fallbackImage = fallbackImage
         self.senderNames = senderNames
         self.rotations = rotations
         self.fps = fps
@@ -31,6 +34,7 @@ public struct PlayerConfig: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case mediaDir
         case fallbackFile
+        case fallbackImage
         case senderNames
         case rotations
         case fps
@@ -41,6 +45,7 @@ public struct PlayerConfig: Codable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         mediaDir = try container.decode(String.self, forKey: .mediaDir)
         fallbackFile = try container.decodeIfPresent(String.self, forKey: .fallbackFile)
+        fallbackImage = try container.decodeIfPresent(String.self, forKey: .fallbackImage)
         senderNames = try container.decodeIfPresent([String].self, forKey: .senderNames)
             ?? ["WALL-1", "WALL-2", "WALL-3"]
         rotations = try container.decodeIfPresent([Rotation].self, forKey: .rotations)

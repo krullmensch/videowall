@@ -57,10 +57,34 @@ export class QueueRepo {
   setPlayNow(beitragId: string | null): PlaylistState {
     const current = this.readMeta().play_now_beitrag_id;
     if (beitragId !== null || current !== null) {
-      this.db.prepare('UPDATE playlist_meta SET play_now_beitrag_id = ? WHERE singleton = 1').run(beitragId);
+      // `play_now_revision` identifies this command; later unrelated revision bumps must not replay it.
+      this.db.prepare('UPDATE playlist_meta SET play_now_beitrag_id = ?, play_now_revision = revision + 1 WHERE singleton = 1').run(beitragId);
       this.incrementRevision();
     }
     return this.getPlaylistState();
+  }
+
+  getCalibrationActive(): boolean {
+    return this.readMeta().calibration_active === 1;
+  }
+
+  setCalibrationActive(active: boolean): PlaylistState {
+    const next = active ? 1 : 0;
+    this.db.transaction(() => {
+      if (this.readMeta().calibration_active !== next) {
+        this.db.prepare('UPDATE playlist_meta SET calibration_active = ?, revision = revision + 1 WHERE singleton = 1').run(next);
+      }
+    })();
+    return this.getPlaylistState();
+  }
+
+  getPlayNowRevision(): number {
+    return (this.db.prepare('SELECT play_now_revision FROM playlist_meta WHERE singleton = 1').get() as { play_now_revision: number })
+      .play_now_revision;
+  }
+
+  bumpRevision(): void {
+    this.incrementRevision();
   }
 
   getPlaylistState(): PlaylistState {
@@ -68,9 +92,9 @@ export class QueueRepo {
     return { items: this.list(), playNow: meta.play_now_beitrag_id, revision: meta.revision };
   }
 
-  private readMeta(): { revision: number; play_now_beitrag_id: string | null } {
-    return this.db.prepare('SELECT revision, play_now_beitrag_id FROM playlist_meta WHERE singleton = 1').get() as {
-      revision: number; play_now_beitrag_id: string | null;
+  private readMeta(): { revision: number; play_now_beitrag_id: string | null; calibration_active: number } {
+    return this.db.prepare('SELECT revision, play_now_beitrag_id, calibration_active FROM playlist_meta WHERE singleton = 1').get() as {
+      revision: number; play_now_beitrag_id: string | null; calibration_active: number;
     };
   }
 

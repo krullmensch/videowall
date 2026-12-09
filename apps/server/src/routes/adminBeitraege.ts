@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
-import type { AdminDashboardResponse, Beitrag } from '@videowand/shared';
+import { isStoryRenderId, type AdminDashboardResponse, type Beitrag } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
 import { requireAdmin } from '../auth/guards.js';
+import { exportBeitragToArchive } from '../media/archiveExport.js';
 
 const strip = ({ assets: _assets, ...beitrag }: BeitragMitAssets): Beitrag => beitrag;
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
@@ -22,14 +23,23 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
   app.get('/api/admin/dashboard', { preHandler }, async (): Promise<AdminDashboardResponse> => {
     const playerStatus = ctx.playerStatus.get();
     const online = Boolean(playerStatus && (ctx.now().getTime() - new Date(playerStatus.updatedAt).getTime()) <= 90_000);
-    const current = playerStatus?.currentBeitragId ? ctx.beitraege.findById(playerStatus.currentBeitragId) : null;
+    const currentId = playerStatus?.currentBeitragId ?? null;
+    const current = currentId ? ctx.beitraege.findById(currentId) : null;
+    const currentStory = currentId && isStoryRenderId(currentId) ? ctx.instagram.findByActiveRenderId(currentId) : null;
     const queue: AdminDashboardResponse['queue'] = [];
     for (const id of ctx.queue.list()) {
       const b = ctx.beitraege.findById(id);
       if (b) queue.push({ position: queue.length, beitrag: strip(b) });
     }
     return {
-      jetztLaeuft: { playerStatus, aktuellerBeitrag: current ? strip(current) : null, online },
+      jetztLaeuft: {
+        playerStatus,
+        aktuellerBeitrag: current ? strip(current) : null,
+        aktuelleStory: currentStory && currentId
+          ? { storyId: currentStory.id, renderId: currentId, channelHandle: currentStory.channelHandle, dauer: currentStory.renderedDauer ?? 0 }
+          : null,
+        online,
+      },
       eingang: ctx.beitraege.listByStatus('eingereicht').map((b) => ({ beitrag: strip(b), assets: b.assets })),
       queue,
       renderListe: ctx.beitraege.listByStatus('freigegeben').map(strip),
@@ -41,6 +51,8 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
         macUsedBytes: playerStatus?.diskUsedBytes ?? null,
         macFreeBytes: playerStatus?.diskFreeBytes ?? null,
       },
+      kalibrierungAktiv: ctx.queue.getCalibrationActive(),
+      archiveConfigured: Boolean(ctx.archiveRoot),
     };
   });
 
@@ -67,6 +79,11 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     return { beitrag: strip(ctx.beitraege.setStatus(id, 'abgelehnt')!) };
   });
 
+  app.post('/api/admin/beitraege/neu-rendern', { preHandler }, async () => {
+    const count = ctx.beitraege.replanAllApproved();
+    return { count };
+  });
+
   app.post('/api/admin/beitraege/:id/sofort-rendern', { preHandler }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const existing = ctx.beitraege.findById(id);
@@ -79,9 +96,46 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
 
   app.post('/api/admin/beitraege/:id/archivieren', { preHandler }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    if (!ctx.beitraege.findById(id)) return reply.code(404).send(NOT_FOUND);
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    const body = (request.body ?? {}) as { ohneVideo?: unknown };
+    if (body.ohneVideo !== undefined && typeof body.ohneVideo !== 'boolean') {
+      return reply.code(400).send({ error: 'ohneVideo muss ein Boolean sein.' });
+    }
+    if (existing.archivStatus === 'exportiert') return reply.code(409).send({ error: 'Beitrag ist bereits exportiert.' });
+    const ohneVideo = body.ohneVideo === true;
+    // A queued Beitrag has a finished render on the Mac, even while it is re-planned or re-rendering.
+    const hatRender = existing.renderStatus === 'fertig' || ctx.queue.list().includes(id);
     detach(id);
-    return { beitrag: strip(ctx.beitraege.setStatus(id, 'archiviert')!) };
+    ctx.beitraege.setStatus(id, 'archiviert');
+    if (ctx.archiveRoot) {
+      if (hatRender && !ohneVideo && !ctx.beitraege.getRenderedPath(id)) {
+        ctx.beitraege.setArchiveState(id, { archivStatus: 'warte_auf_video', archivFehler: null });
+      } else {
+        await exportBeitragToArchive(ctx, id, { allowWithoutVideo: true });
+      }
+    }
+    return { beitrag: strip(ctx.beitraege.findById(id)!) };
+  });
+
+  app.post('/api/admin/beitraege/:id/archiv-export', { preHandler }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    if (existing.status !== 'archiviert') return reply.code(409).send({ error: 'Beitrag ist nicht archiviert.' });
+    if (!ctx.archiveRoot) return reply.code(400).send({ error: 'Archiv-Verzeichnis ist nicht konfiguriert.' });
+    const body = (request.body ?? {}) as { ohneVideo?: unknown };
+    if (body.ohneVideo !== undefined && typeof body.ohneVideo !== 'boolean') {
+      return reply.code(400).send({ error: 'ohneVideo muss ein Boolean sein.' });
+    }
+    const ohneVideo = body.ohneVideo === true;
+    const erwartetVideo = existing.renderStatus === 'fertig' || existing.archivStatus === 'warte_auf_video';
+    if (ohneVideo || !erwartetVideo || ctx.beitraege.getRenderedPath(id)) {
+      await exportBeitragToArchive(ctx, id, { allowWithoutVideo: true });
+    } else {
+      ctx.beitraege.setArchiveState(id, { archivStatus: 'warte_auf_video', archivFehler: null });
+    }
+    return { beitrag: strip(ctx.beitraege.findById(id)!) };
   });
 
   app.delete('/api/admin/beitraege/:id', { preHandler }, async (request, reply) => {
@@ -92,6 +146,8 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     for (const a of existing.assets) removeFile(ctx, a.pfad);
     const preview = ctx.storage.findPreview(id);
     if (preview) removeFile(ctx, preview.path);
+    const renderedPath = ctx.beitraege.getRenderedPath(id);
+    if (renderedPath) removeFile(ctx, renderedPath);
     ctx.beitraege.deleteById(id);
     return { ok: true };
   });

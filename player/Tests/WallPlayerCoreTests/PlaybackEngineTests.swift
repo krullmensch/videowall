@@ -1,7 +1,32 @@
+import CoreGraphics
 import CoreVideo
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import WallPlayerCore
+
+private final class RecordingTickSource: TickSource {
+    private let inner = DispatchTickSource()
+    private let lock = NSLock()
+    private var history: [Int] = []
+
+    var startedFpsHistory: [Int] {
+        lock.lock(); defer { lock.unlock() }
+        return history
+    }
+
+    func start(fps: Int, handler: @escaping (_ tickIndex: Int64) -> Void) {
+        lock.lock()
+        history.append(fps)
+        lock.unlock()
+        inner.start(fps: fps, handler: handler)
+    }
+
+    func stop() {
+        inner.stop()
+    }
+}
 
 private final class FakeSink: FrameSink {
     struct Sent {
@@ -171,6 +196,170 @@ final class PlaybackEngineTests: XCTestCase {
         XCTAssertEqual(sink.sent.count, countAfterStop)
     }
 
+    func testCalibrationModeSendsPatternAndCapturePreviewJPEG() throws {
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: [
+                "items": [],
+                "playNow": NSNull(),
+                "revision": 1,
+                "calibration": ["active": true, "bezelPx": 99]
+            ]
+        )
+
+        let config = PlayerConfig(mediaDir: mediaDirectory.path)
+        let engine = PlaybackEngine(
+            config: config,
+            playlist: Playlist(config: config),
+            slicer: FrameSlicer(rotations: config.rotations),
+            sink: sink
+        )
+        self.engine = engine
+
+        engine.start()
+        spin(seconds: 0.4)
+        let jpegData = try XCTUnwrap(engine.capturePreviewJPEG(maxWidth: 640))
+        let stats = engine.stats
+        engine.stop()
+
+        XCTAssertTrue(stats.calibrationActive)
+        XCTAssertFalse(stats.ndiActive)
+        XCTAssertNil(stats.currentFile)
+        XCTAssertEqual(stats.positionSeconds, 0)
+        XCTAssertEqual(stats.blackFrames, 0)
+        XCTAssertGreaterThan(stats.sent, 5)
+        XCTAssertTrue(sink.sent.allSatisfy { $0.frameCount == 3 && $0.width == 1920 && $0.height == 1080 })
+
+        // Verify valid JPEG of expected scaled dimensions (640 x 379)
+        XCTAssertEqual(Array(jpegData.prefix(2)), [0xFF, 0xD8])
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(jpegData as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(image.width, 640)
+        XCTAssertEqual(image.height, 379)
+    }
+
+    func testFallbackImageUsedWhenNothingPlayable() throws {
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        try writeSolidGreenPNG(to: mediaDirectory.appendingPathComponent("standby.png"), width: 1600, height: 900)
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: ["items": [], "playNow": NSNull(), "revision": 1]
+        )
+
+        let config = PlayerConfig(mediaDir: mediaDirectory.path, fallbackImage: "standby.png")
+        let engine = PlaybackEngine(
+            config: config,
+            playlist: Playlist(config: config),
+            slicer: FrameSlicer(rotations: config.rotations),
+            sink: sink
+        )
+        self.engine = engine
+
+        engine.start()
+        spin(seconds: 0.4)
+        let preview = engine.capturePreviewJPEG()
+        let stats = engine.stats
+        engine.stop()
+
+        XCTAssertGreaterThan(stats.sent, 5)
+        XCTAssertEqual(stats.blackFrames, 0)
+        XCTAssertNil(stats.currentFile)
+        XCTAssertNotNil(preview)
+    }
+
+    func testDynamicRotationsAndFpsReloadLive() throws {
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: Self.fixturesDirectory.appendingPathComponent("ok_3s.mp4"),
+            to: mediaDirectory.appendingPathComponent("ok_3s.mp4")
+        )
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: ["items": ["ok_3s.mp4"], "playNow": NSNull(), "revision": 1]
+        )
+
+        let config = PlayerConfig(mediaDir: mediaDirectory.path, rotations: [.cw, .cw, .cw], fps: 30)
+        let slicer = FrameSlicer(rotations: config.rotations)
+        let tickSource = RecordingTickSource()
+        let engine = PlaybackEngine(
+            config: config,
+            playlist: Playlist(config: config),
+            slicer: slicer,
+            sink: sink,
+            clock: tickSource
+        )
+        self.engine = engine
+
+        engine.start()
+        spin(seconds: 0.3)
+        XCTAssertEqual(tickSource.startedFpsHistory, [30])
+        XCTAssertEqual(slicer.currentRotations, [.cw, .cw, .cw])
+
+        // Update playlist with new rotations and fps; poll runs every <= 1.0s.
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: [
+                "items": ["ok_3s.mp4"],
+                "playNow": NSNull(),
+                "revision": 2,
+                "rotations": ["ccw", "cw", "ccw"],
+                "fps": 25
+            ]
+        )
+        spin(seconds: 1.5)
+        engine.stop()
+
+        XCTAssertEqual(slicer.currentRotations, [.ccw, .cw, .ccw])
+        XCTAssertEqual(tickSource.startedFpsHistory, [30, 25])
+    }
+
+    func testImmediatePlayNowInterruptsCurrentVideo() throws {
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: Self.fixturesDirectory.appendingPathComponent("ok_3s.mp4"),
+            to: mediaDirectory.appendingPathComponent("first.mp4")
+        )
+        try FileManager.default.copyItem(
+            at: Self.fixturesDirectory.appendingPathComponent("ok25_3s.mp4"),
+            to: mediaDirectory.appendingPathComponent("second.mp4")
+        )
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: ["items": ["first.mp4", "second.mp4"], "playNow": NSNull(), "revision": 1]
+        )
+
+        let config = PlayerConfig(mediaDir: mediaDirectory.path)
+        let engine = PlaybackEngine(
+            config: config,
+            playlist: Playlist(config: config),
+            slicer: FrameSlicer(rotations: config.rotations),
+            sink: sink
+        )
+        self.engine = engine
+
+        engine.start()
+        spin(seconds: 0.5)
+        let before = engine.stats
+        XCTAssertEqual(before.currentFile, "first.mp4")
+        XCTAssertGreaterThan(before.positionSeconds, 0)
+        XCTAssertNotNil(engine.capturePreviewJPEG())
+
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: ["items": ["first.mp4", "second.mp4"], "playNow": "second.mp4", "revision": 2]
+        )
+        spin(seconds: 1.4)
+        let after = engine.stats
+        engine.stop()
+
+        XCTAssertEqual(after.currentFile, "second.mp4")
+    }
+
     // MARK: - Helpers
 
     private func makeEngine(playlist items: [String]) throws -> PlaybackEngine {
@@ -199,5 +388,36 @@ final class PlaybackEngineTests: XCTestCase {
 
     private func spin(seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func writePlaylistJSON(to mediaDirectory: URL, document: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: document)
+        try data.write(to: mediaDirectory.appendingPathComponent("playlist.json"), options: .atomic)
+    }
+
+    private func writeSolidGreenPNG(to url: URL, width: Int, height: Int) throws {
+        let bytesPerRow = width * 4
+        var data = [UInt8](repeating: 0, count: height * bytesPerRow)
+        for index in stride(from: 0, to: data.count, by: 4) {
+            data[index + 1] = 255
+            data[index + 3] = 255
+        }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(data) as CFData))
+        let cgImage = try XCTUnwrap(CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 }

@@ -120,6 +120,23 @@ export function WallPreviewCanvas({
     ctx.fillRect(0, 0, wall.width, wall.height);
 
     const assetMap = new Map(assets.map((a) => [a.id, a]));
+    const activeAssetIds = new Set<string>();
+    for (const clip of timeline.clips) {
+      if (currentTime < clip.start || currentTime >= clip.start + clip.dauer) continue;
+      if (assetMap.has(clip.assetId)) activeAssetIds.add(clip.assetId);
+    }
+
+    // Videos pausieren, deren Asset zum aktuellen Zeitpunkt in keinem aktiven Clip liegt.
+    mediaRef.current.forEach((el, assetId) => {
+      if (el instanceof HTMLVideoElement && !activeAssetIds.has(assetId) && !el.paused) {
+        try {
+          el.pause();
+        } catch {
+          /* jsdom */
+        }
+      }
+    });
+
     for (const clip of timeline.clips) {
       if (currentTime < clip.start || currentTime >= clip.start + clip.dauer) continue;
       const asset = assetMap.get(clip.assetId);

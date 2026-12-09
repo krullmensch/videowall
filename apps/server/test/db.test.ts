@@ -35,6 +35,15 @@ describe('password hashing', () => {
   });
 });
 
+const igEnv = {
+  ADMIN_PASSWORD: 'admin-secret',
+  DEVICE_TOKEN: 'device-secret',
+  IG_APP_ID: 'app-id',
+  IG_APP_SECRET: 'app-secret',
+  IG_TOKEN_ENCRYPTION_KEY: 'a'.repeat(64),
+  PUBLIC_BASE_URL: 'https://wall.example.test',
+};
+
 describe('server configuration', () => {
   it('uses documented defaults and explicit credentials', () => {
     const config = readConfig({ ADMIN_PASSWORD: 'admin-secret', DEVICE_TOKEN: 'device-secret' });
@@ -45,6 +54,33 @@ describe('server configuration', () => {
       deviceToken: 'device-secret',
     });
     expect(config.dbPath).toBe(`${config.dataDir}/wall.sqlite`);
+  });
+
+  it('returns instagram: null when no Instagram variable is set', () => {
+    expect(readConfig({ ADMIN_PASSWORD: 'a', DEVICE_TOKEN: 'b' }).instagram).toBeNull();
+    expect(readConfig({ ADMIN_PASSWORD: 'a', DEVICE_TOKEN: 'b', IG_APP_ID: '  ', PUBLIC_BASE_URL: '' }).instagram).toBeNull();
+  });
+
+  it('reads a complete Instagram configuration', () => {
+    const config = readConfig({ ...igEnv });
+    expect(config.instagram).toEqual({
+      appId: 'app-id',
+      appSecret: 'app-secret',
+      encryptionKey: 'a'.repeat(64),
+      publicBaseUrl: 'https://wall.example.test',
+    });
+  });
+
+  it('rejects a partially configured Instagram setup naming the missing variables', () => {
+    const { IG_APP_SECRET: _omit, ...partial } = igEnv;
+    expect(() => readConfig(partial)).toThrow(/IG_APP_SECRET/);
+    expect(() => readConfig({ ...igEnv, PUBLIC_BASE_URL: '' })).toThrow(/PUBLIC_BASE_URL/);
+  });
+
+  it('rejects an invalid encryption key and non-https or malformed PUBLIC_BASE_URL', () => {
+    expect(() => readConfig({ ...igEnv, IG_TOKEN_ENCRYPTION_KEY: 'short' })).toThrow(/IG_TOKEN_ENCRYPTION_KEY/);
+    expect(() => readConfig({ ...igEnv, PUBLIC_BASE_URL: 'http://wall.example.test' })).toThrow(/PUBLIC_BASE_URL.*https/);
+    expect(() => readConfig({ ...igEnv, PUBLIC_BASE_URL: 'not a url' })).toThrow(/PUBLIC_BASE_URL/);
   });
 
   it('rejects invalid ports and missing credentials', () => {
@@ -87,7 +123,7 @@ describe('SQLite repositories', () => {
       expect(settings.getPasswordHash()).toBe(originalHash);
       expect(verifyPassword('original-secret', settings.getPasswordHash())).toBe(true);
       expect(verifyPassword('replacement-secret', settings.getPasswordHash())).toBe(false);
-      expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(7);
+      expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(10);
       reopened.close();
     } finally {
       rmSync(directory, { recursive: true, force: true });

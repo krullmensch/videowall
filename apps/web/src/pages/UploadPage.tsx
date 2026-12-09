@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   DEFAULT_BEZEL_PX,
   type Asset,
@@ -35,6 +35,7 @@ export function UploadPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [draftStatusPath, setDraftStatusPath] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -92,6 +93,7 @@ export function UploadPage() {
   const handleSaveDraft = async () => {
     setError(null);
     setNotice(null);
+    setDraftStatusPath(null);
     setBusy(true);
     try {
       const id = await ensureBeitrag();
@@ -104,6 +106,7 @@ export function UploadPage() {
       setAssets(updated.assets);
       setTimeline(updated.beitrag.timeline);
       setNotice('Entwurf gespeichert.');
+      setDraftStatusPath(`/beitrag/${id}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Entwurf konnte nicht gespeichert werden.');
     } finally {
@@ -114,6 +117,7 @@ export function UploadPage() {
   const handleSubmit = async () => {
     setError(null);
     setNotice(null);
+    setDraftStatusPath(null);
 
     if (!titel.trim()) {
       setError('Bitte gib einen Titel an.');
@@ -220,7 +224,14 @@ export function UploadPage() {
       )}
       {notice && (
         <div className="banner ok" role="status">
-          {notice}
+          <span>{notice}</span>
+          {draftStatusPath && (
+            <>
+              {' '}
+              Privater Status-Link:{' '}
+              <Link to={draftStatusPath}>{`${window.location.origin}${draftStatusPath}`}</Link>
+            </>
+          )}
         </div>
       )}
 

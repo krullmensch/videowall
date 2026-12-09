@@ -14,6 +14,12 @@ public struct Stats: Equatable {
     public var intervalMaxSliceMillis: Double = 0
     /// File name of the item on screen, nil while black frames are sent.
     public var currentFile: String?
+    /// Playback position of the current item in seconds, 0 when not playing a video.
+    public var positionSeconds: Double = 0
+    /// Whether NDI senders are active.
+    public var ndiActive: Bool = false
+    /// Whether the calibration test pattern is currently displayed.
+    public var calibrationActive: Bool = false
 
     public init() {}
 }

@@ -61,6 +61,40 @@ func statsLine(_ stats: Stats) -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
+func writeAtomic(_ data: Data, to destination: URL) {
+    let tempURL = destination.appendingPathExtension("tmp")
+    do {
+        try data.write(to: tempURL)
+        if rename(tempURL.path, destination.path) != 0 {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+    } catch {
+        try? FileManager.default.removeItem(at: tempURL)
+    }
+}
+
+func writePlayerStatus(mediaDir: String, stats: Stats, previewJPEG: Data?) {
+    let mediaURL = URL(fileURLWithPath: mediaDir, isDirectory: true)
+    let position = stats.positionSeconds.isFinite ? stats.positionSeconds : 0
+    let status: [String: Any] = [
+        "updatedAt": timestampFormatter.string(from: Date()),
+        "currentFile": stats.currentFile.map { $0 as Any } ?? NSNull(),
+        "positionSeconds": position,
+        "ndiActive": stats.ndiActive,
+        "calibrationActive": stats.calibrationActive,
+        "sent": stats.sent,
+        "repeated": stats.repeated,
+        "skippedFiles": stats.skippedFiles,
+        "blackFrames": stats.blackFrames,
+    ]
+    if let jsonData = try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]) {
+        writeAtomic(jsonData, to: mediaURL.appendingPathComponent(".player-status.json"))
+    }
+    if let previewJPEG {
+        writeAtomic(previewJPEG, to: mediaURL.appendingPathComponent(".player-preview.jpg"))
+    }
+}
+
 // Line-buffer stdout so stats appear promptly in the launchd log file.
 setvbuf(stdout, nil, _IOLBF, 0)
 
@@ -83,7 +117,9 @@ let statsTimer = DispatchSource.makeTimerSource(queue: .main)
 let interval = DispatchTimeInterval.seconds(max(1, config.statsIntervalSeconds))
 statsTimer.schedule(deadline: .now() + interval, repeating: interval)
 statsTimer.setEventHandler {
-    print(statsLine(engine.reportStats()))
+    let stats = engine.reportStats()
+    print(statsLine(stats))
+    writePlayerStatus(mediaDir: config.mediaDir, stats: stats, previewJPEG: engine.capturePreviewJPEG())
 }
 
 var signalSources: [DispatchSourceSignal] = []
@@ -93,7 +129,10 @@ for signalNumber in [SIGTERM, SIGINT] {
     source.setEventHandler {
         statsTimer.cancel()
         engine.stop()
-        print(statsLine(engine.reportStats()))
+        var finalStats = engine.reportStats()
+        finalStats.ndiActive = false
+        print(statsLine(finalStats))
+        writePlayerStatus(mediaDir: config.mediaDir, stats: finalStats, previewJPEG: nil)
         FileHandle.standardError.write(Data("wall-player: stopped\n".utf8))
         exit(0)
     }

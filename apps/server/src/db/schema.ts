@@ -1,6 +1,21 @@
 import Database from 'better-sqlite3';
-import { DEFAULT_BEZEL_PX, DEFAULT_FPS } from '@videowand/shared';
+import { randomUUID } from 'node:crypto';
+import {
+  DEFAULT_BEZEL_PX,
+  DEFAULT_CENTER_BLUR_QR_CONFIG,
+  DEFAULT_FPS,
+  DEFAULT_HSBI_CHANNELS,
+  DEFAULT_INSTAGRAM_SETTINGS,
+} from '@videowand/shared';
 import { hashPassword } from '../auth/password.js';
+
+/** Idempotently add a column to an existing SQLite table when upgrading older schemas. */
+function ensureColumn(db: Database.Database, table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 /** Open the SQLite database, apply idempotent schema creation, and seed defaults. */
 export function openDatabase(dbPath: string, initialAdminPassword: string): Database.Database {
@@ -24,7 +39,13 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
       render_fehler TEXT,
       sofort_rendern INTEGER NOT NULL DEFAULT 0 CHECK (sofort_rendern IN (0, 1)),
       dauer REAL NOT NULL DEFAULT 0,
-      vorschau_bild TEXT
+      vorschau_bild TEXT,
+      archiv_status TEXT CHECK (archiv_status IS NULL OR archiv_status IN ('warte_auf_video', 'exportiert', 'fehler')),
+      archiv_pfad TEXT,
+      archiv_fehler TEXT,
+      archiviert_am TEXT,
+      abgelehnt_am TEXT,
+      rendered_pfad TEXT
     );
 
     CREATE TABLE IF NOT EXISTS assets (
@@ -62,7 +83,9 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
     CREATE TABLE IF NOT EXISTS playlist_meta (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       revision INTEGER NOT NULL DEFAULT 0,
-      play_now_beitrag_id TEXT REFERENCES beitraege(id) ON DELETE SET NULL
+      play_now_beitrag_id TEXT REFERENCES beitraege(id) ON DELETE SET NULL,
+      calibration_active INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1)),
+      play_now_revision INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS player_status (
@@ -81,7 +104,76 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
       expires_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS admin_sessions_expiry_idx ON admin_sessions(expires_at);
+
+    CREATE TABLE IF NOT EXISTS instagram_channels (
+      id TEXT PRIMARY KEY,
+      handle TEXT NOT NULL UNIQUE,
+      profile_url TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      preset_id TEXT NOT NULL,
+      preset_config_json TEXT NOT NULL,
+      ig_user_id TEXT,
+      access_token_enc TEXT,
+      token_expires_at TEXT,
+      token_refreshed_at TEXT,
+      connection_status TEXT NOT NULL DEFAULT 'disconnected'
+        CHECK (connection_status IN ('disconnected', 'connected', 'expiring', 'error')),
+      last_sync_at TEXT,
+      last_sync_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS instagram_stories (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL REFERENCES instagram_channels(id) ON DELETE CASCADE,
+      ig_media_id TEXT NOT NULL UNIQUE,
+      media_type TEXT NOT NULL CHECK (media_type IN ('VIDEO', 'IMAGE')),
+      source_kind TEXT NOT NULL CHECK (source_kind IN ('video', 'image', 'music_thumbnail_fallback')),
+      posted_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      local_media_path TEXT,
+      mime_type TEXT,
+      breite INTEGER,
+      hoehe INTEGER,
+      source_dauer REAL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'blocked', 'expired')),
+      render_status TEXT NOT NULL DEFAULT 'geplant'
+        CHECK (render_status IN ('ausstehend', 'geplant', 'laeuft', 'fertig', 'fehler')),
+      render_fortschritt REAL,
+      render_fehler TEXT,
+      target_config_hash TEXT NOT NULL,
+      rendered_config_hash TEXT,
+      active_render_id TEXT,
+      rendered_dauer REAL,
+      vorschau_bild TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS instagram_stories_channel_idx ON instagram_stories(channel_id);
+    CREATE INDEX IF NOT EXISTS instagram_stories_active_render_idx ON instagram_stories(active_render_id);
+
+    CREATE TABLE IF NOT EXISTS instagram_settings (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      poll_interval_minutes INTEGER NOT NULL DEFAULT 3,
+      min_video_duration_sec INTEGER NOT NULL DEFAULT 20,
+      image_duration_sec INTEGER NOT NULL DEFAULT 12,
+      insert_every_n_beitraege INTEGER NOT NULL DEFAULT 1,
+      stories_per_slot INTEGER NOT NULL DEFAULT 1,
+      music_fallback_as_image INTEGER NOT NULL DEFAULT 1 CHECK (music_fallback_as_image IN (0, 1))
+    );
   `);
+
+  ensureColumn(db, 'beitraege', 'archiv_status', "TEXT CHECK (archiv_status IS NULL OR archiv_status IN ('warte_auf_video', 'exportiert', 'fehler'))");
+  ensureColumn(db, 'beitraege', 'archiv_pfad', 'TEXT');
+  ensureColumn(db, 'beitraege', 'archiv_fehler', 'TEXT');
+  ensureColumn(db, 'beitraege', 'archiviert_am', 'TEXT');
+  ensureColumn(db, 'beitraege', 'abgelehnt_am', 'TEXT');
+  ensureColumn(db, 'beitraege', 'rendered_pfad', 'TEXT');
+  ensureColumn(db, 'playlist_meta', 'calibration_active', 'INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1))');
+  ensureColumn(db, 'playlist_meta', 'play_now_revision', 'INTEGER NOT NULL DEFAULT 0');
 
   const seed = db.prepare(`
     INSERT OR IGNORE INTO einstellungen
@@ -92,5 +184,41 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
   seed.run(DEFAULT_BEZEL_PX, DEFAULT_FPS, JSON.stringify(['cw', 'cw', 'cw']), hashPassword(initialAdminPassword));
   db.prepare('INSERT OR IGNORE INTO playlist_meta (singleton, revision, play_now_beitrag_id) VALUES (1, 0, NULL)').run();
 
+  seedInstagram(db);
+
   return db;
+}
+
+/**
+ * Seed the Instagram settings singleton and, on the very first start only, the default HSBI
+ * channels. Gating on the settings row keeps channels an admin deleted from reappearing.
+ */
+function seedInstagram(db: Database.Database): void {
+  const d = DEFAULT_INSTAGRAM_SETTINGS;
+  const firstStart = db.prepare(`
+    INSERT OR IGNORE INTO instagram_settings
+      (singleton, poll_interval_minutes, min_video_duration_sec, image_duration_sec,
+       insert_every_n_beitraege, stories_per_slot, music_fallback_as_image)
+    VALUES (1, ?, ?, ?, ?, ?, ?)
+  `).run(
+    d.pollIntervalMinutes,
+    d.minVideoDurationSec,
+    d.imageDurationSec,
+    d.insertEveryNBeitraege,
+    d.storiesPerSlot,
+    d.musicFallbackAsImage ? 1 : 0,
+  ).changes === 1;
+  if (!firstStart) return;
+
+  const now = new Date().toISOString();
+  const insertChannel = db.prepare(`
+    INSERT OR IGNORE INTO instagram_channels
+      (id, handle, profile_url, sort_order, enabled, preset_id, preset_config_json,
+       connection_status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 0, 'center_blur_qr', ?, 'disconnected', ?, ?)
+  `);
+  const presetConfig = JSON.stringify(DEFAULT_CENTER_BLUR_QR_CONFIG);
+  DEFAULT_HSBI_CHANNELS.forEach((handle, index) => {
+    insertChannel.run(randomUUID(), handle, `https://www.instagram.com/${handle}/`, index, presetConfig, now, now);
+  });
 }

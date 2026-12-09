@@ -9,6 +9,7 @@ Das Image enthält `ffmpeg`/`ffprobe` (für die Prüfung hochgeladener Medien).
 cd deploy/server
 cp .env.example .env
 # .env bearbeiten: ADMIN_PASSWORD und DEVICE_TOKEN setzen
+mkdir -p archive && chown 1000:1000 archive   # falls Archiv-Mount genutzt wird (Container-User: node)
 ```
 
 ## Umgebungsvariablen
@@ -19,9 +20,20 @@ cp .env.example .env
 | `DEVICE_TOKEN` | ja | – | Bearer-Token für Player/Render-Worker (`/api/device/*`) |
 | `HOST_PORT` | nein | `3000` | Nur Compose: Host-Port, der auf Container-Port 3000 zeigt |
 | `PORT` | nein | `3000` | Port im Container |
+| `TZ` | nein | `Europe/Berlin` | Zeitzone für Server-Prozesse und Zeitstempel |
 | `DATA_DIR` | nein | `/data/media` | Uploads, Vorschaubilder (Volume `wall-media`) |
 | `DB_PATH` | nein | `/data/db/wall.sqlite` | SQLite-Datei (Volume `wall-db`) |
 | `STATIC_DIR` | nein | `/app/web` | Verzeichnis der gebauten Web-App |
+| `ARCHIVE_ROOT` | nein | `/archive` (Compose) | Zielwurzel im Container für den Archiv-Export |
+| `ARCHIVE_HOST_DIR` | nein | `./archive` | Nur Compose: Host-Pfad, der nach `/archive` gemountet wird |
+| `FILEBROWSER_INDEX_URL` | nein | – | Optionaler Webhook-Endpunkt zum Reindexieren nach Archiv-Export |
+| `FILEBROWSER_INDEX_TOKEN` | nein | – | Optionales Bearer-Token für `FILEBROWSER_INDEX_URL` |
+| `PUBLIC_BASE_URL` | nur IG | – | Öffentliche HTTPS-Basis-URL für Instagram-OAuth (`.../oauth/callback`) |
+| `IG_APP_ID` | nur IG | – | Meta-App-ID (Instagram API with Instagram Login) |
+| `IG_APP_SECRET` | nur IG | – | Meta-App-Secret |
+| `IG_TOKEN_ENCRYPTION_KEY` | nur IG | – | 32-Byte-Schlüssel (64 Hex-Zeichen) für Token-Verschlüsselung (AES-256-GCM) |
+
+Die vier Instagram-Variablen (`PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY`) müssen entweder gemeinsam oder gar nicht gesetzt sein. Ohne sie läuft der Server regulär ohne Instagram-Anbindung.
 
 ## Starten
 
@@ -68,5 +80,5 @@ docker run --rm -v server_wall-db:/data -v "$PWD/backup:/backup" alpine \
 
 ## Hinweise
 
-- Der Prozess läuft als Nutzer `node` (nicht root).
+- Der Prozess läuft als Nutzer `node` (UID/GID 1000, nicht root). Das gemountete `ARCHIVE_HOST_DIR` muss für UID 1000 beschreibbar sein, wenn der Archiv-Export aktiv ist.
 - Der Container hat einen Healthcheck auf `/api/health`.
