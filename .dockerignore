@@ -1,0 +1,12 @@
+.git
+.superpowers
+**/node_modules
+**/dist
+player
+tools
+docs
+deploy/mac
+**/.build
+**/*.sqlite*
+.env
+**/.env

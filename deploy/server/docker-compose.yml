@@ -1,0 +1,22 @@
+services:
+  wall-server:
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile
+    image: wall-server:latest
+    container_name: wall-server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "3000"
+      DATA_DIR: /data/media
+      DB_PATH: /data/db/wall.sqlite
+    ports:
+      - "${HOST_PORT:-3000}:3000"
+    volumes:
+      - wall-db:/data/db
+      - wall-media:/data/media
+
+volumes:
+  wall-db:
+  wall-media:

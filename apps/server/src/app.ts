@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
+import fastifyStatic from '@fastify/static';
 import type Database from 'better-sqlite3';
 import { openDatabase } from './db/schema.js';
 import { BeitraegeRepo } from './db/beitraegeRepo.js';
@@ -72,9 +73,23 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     registerAdminEinstellungen(app, ctx);
     registerDeviceRoutes(app, ctx, options.deviceToken);
     registerTusUploads(app, ctx, ctx.mediaProber);
+    if (options.staticDir) registerSpa(app, options.staticDir);
     return app;
   } catch (error) {
     db.close();
     throw error;
   }
+}
+
+/** Serve the built web app and fall back to index.html for client-side routes. */
+function registerSpa(app: FastifyInstance, staticDir: string): void {
+  app.register(fastifyStatic, { root: resolve(staticDir) });
+  app.setNotFoundHandler((request, reply) => {
+    const path = request.url.split('?')[0];
+    const isApi = path === '/api' || path.startsWith('/api/');
+    if (!isApi && (request.method === 'GET' || request.method === 'HEAD')) {
+      return reply.code(200).type('text/html; charset=utf-8').sendFile('index.html');
+    }
+    return reply.code(404).send({ error: 'Nicht gefunden.' });
+  });
 }

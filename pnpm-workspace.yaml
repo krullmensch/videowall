@@ -8,3 +8,4 @@ allowBuilds:
 
 overrides:
   cookie: '^1.0.2'
+  content-disposition: '^1.1.0'

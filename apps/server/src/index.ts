@@ -1,9 +1,19 @@
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.js';
 import { readConfig } from './config.js';
 
+/** STATIC_DIR, else the built web app next to the server (works in the repo and in the Docker image). */
+function resolveStaticDir(): string | undefined {
+  const dir = process.env.STATIC_DIR
+    ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+  return existsSync(resolve(dir, 'index.html')) ? dir : undefined;
+}
+
 async function main(): Promise<void> {
   const { host, port, ...options } = readConfig();
-  const app = await buildApp({ ...options, logger: true });
+  const app = await buildApp({ ...options, staticDir: resolveStaticDir(), logger: true });
   let closing = false;
   const shutdown = async () => {
     if (closing) return;
