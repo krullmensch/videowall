@@ -49,6 +49,12 @@ export function registerAdminEinstellungen(app: FastifyInstance, ctx: AppContext
       if (typeof body.archivZiel !== 'string') return bad('archivZiel muss ein Text sein.');
       patch.archivZiel = body.archivZiel;
     }
-    return ctx.einstellungen.update(patch);
+    const before = ctx.einstellungen.get();
+    const updated = ctx.einstellungen.update(patch);
+    // Stories are rendered for a specific bezel/fps: re-plan them (the old render keeps playing until replaced).
+    if (updated.bezelPx !== before.bezelPx || updated.fps !== before.fps) {
+      ctx.instagram.refreshTargetHashesForAllActive(updated.bezelPx, updated.fps);
+    }
+    return updated;
   });
 }

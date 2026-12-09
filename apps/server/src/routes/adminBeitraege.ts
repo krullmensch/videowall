@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { AdminDashboardResponse, Beitrag } from '@videowand/shared';
+import { isStoryRenderId, type AdminDashboardResponse, type Beitrag } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
 import { requireAdmin } from '../auth/guards.js';
@@ -22,14 +22,23 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
   app.get('/api/admin/dashboard', { preHandler }, async (): Promise<AdminDashboardResponse> => {
     const playerStatus = ctx.playerStatus.get();
     const online = Boolean(playerStatus && (ctx.now().getTime() - new Date(playerStatus.updatedAt).getTime()) <= 90_000);
-    const current = playerStatus?.currentBeitragId ? ctx.beitraege.findById(playerStatus.currentBeitragId) : null;
+    const currentId = playerStatus?.currentBeitragId ?? null;
+    const current = currentId ? ctx.beitraege.findById(currentId) : null;
+    const currentStory = currentId && isStoryRenderId(currentId) ? ctx.instagram.findByActiveRenderId(currentId) : null;
     const queue: AdminDashboardResponse['queue'] = [];
     for (const id of ctx.queue.list()) {
       const b = ctx.beitraege.findById(id);
       if (b) queue.push({ position: queue.length, beitrag: strip(b) });
     }
     return {
-      jetztLaeuft: { playerStatus, aktuellerBeitrag: current ? strip(current) : null, online },
+      jetztLaeuft: {
+        playerStatus,
+        aktuellerBeitrag: current ? strip(current) : null,
+        aktuelleStory: currentStory && currentId
+          ? { storyId: currentStory.id, renderId: currentId, channelHandle: currentStory.channelHandle, dauer: currentStory.renderedDauer ?? 0 }
+          : null,
+        online,
+      },
       eingang: ctx.beitraege.listByStatus('eingereicht').map((b) => ({ beitrag: strip(b), assets: b.assets })),
       queue,
       renderListe: ctx.beitraege.listByStatus('freigegeben').map(strip),

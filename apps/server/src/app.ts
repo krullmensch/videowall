@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -10,7 +11,13 @@ import { QueueRepo } from './db/queueRepo.js';
 import { EinstellungenRepo } from './db/einstellungenRepo.js';
 import { PlayerStatusRepo } from './db/playerStatusRepo.js';
 import { SessionRepo } from './db/sessionRepo.js';
+import { InstagramRepo } from './db/instagramRepo.js';
 import { MediaStorage } from './media/storage.js';
+import type { InstagramServerConfig } from './config.js';
+import { MetaInstagramProvider, type InstagramStoryProvider } from './instagram/provider.js';
+import { InstagramSyncService } from './instagram/syncService.js';
+import { TokenCrypto } from './instagram/tokenCrypto.js';
+import { TokenRefreshService } from './instagram/tokenRefreshService.js';
 import { registerAdminAuth } from './routes/adminAuth.js';
 import { registerPublicBeitraege } from './routes/publicBeitraege.js';
 import { createFfprobeProber, type MediaProber } from './media/probe.js';
@@ -29,7 +36,18 @@ export interface BuildAppOptions {
   now?: () => Date;
   logger?: boolean;
   mediaProber?: MediaProber;
+  /** Instagram OAuth/crypto configuration; `null`/absent disables connecting channels. */
+  instagram?: InstagramServerConfig | null;
+  instagramProvider?: InstagramStoryProvider;
+  /** Start the background story sync and token refresh timers (default `false`, keeps tests deterministic). */
+  enableInstagramSchedulers?: boolean;
 }
+
+/** Pending OAuth `state` values: state → channel, hashed admin session and expiry (epoch ms). */
+export type InstagramOAuthStates = Map<string, { channelId: string; sessionHash: string; expiresAt: number }>;
+
+const SCHEDULER_TICK_MS = 60_000;
+const TOKEN_REFRESH_INTERVAL_MS = 6 * 3_600_000;
 
 export interface AppContext {
   db: Database.Database;
@@ -41,6 +59,13 @@ export interface AppContext {
   storage: MediaStorage;
   now: () => Date;
   mediaProber: MediaProber;
+  instagram: InstagramRepo;
+  instagramSync: InstagramSyncService;
+  instagramTokenRefresh: TokenRefreshService;
+  instagramConfig: InstagramServerConfig | null;
+  instagramProvider: InstagramStoryProvider;
+  instagramTokenCrypto: TokenCrypto | null;
+  instagramOAuthStates: InstagramOAuthStates;
 }
 
 export type ServerApp = FastifyInstance & { ctx: AppContext };
@@ -50,21 +75,43 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
   const db = openDatabase(options.dbPath, options.adminPassword);
   try {
     const now = options.now ?? (() => new Date());
+    const instagramConfig = options.instagram ?? null;
+    const instagramTokenCrypto = instagramConfig ? new TokenCrypto(instagramConfig.encryptionKey) : null;
+    const instagramProvider = options.instagramProvider ?? new MetaInstagramProvider();
+    const instagram = new InstagramRepo(db, now);
+    const storage = new MediaStorage(options.dataDir);
+    const einstellungen = new EinstellungenRepo(db);
+    const mediaProber = options.mediaProber ?? createFfprobeProber();
+    // Without configuration no channel can be connected, so the services never decrypt anything;
+    // a throw-away key keeps their dependency non-null.
+    const serviceCrypto = instagramTokenCrypto ?? new TokenCrypto(randomBytes(32));
+    const log = (message: string): void => { app.log.warn(message); };
     const ctx: AppContext = {
       db,
       beitraege: new BeitraegeRepo(db),
       queue: new QueueRepo(db),
-      einstellungen: new EinstellungenRepo(db),
+      einstellungen,
       playerStatus: new PlayerStatusRepo(db, now),
       sessions: new SessionRepo(db, () => now().getTime()),
-      storage: new MediaStorage(options.dataDir),
+      storage,
       now,
-      mediaProber: options.mediaProber ?? createFfprobeProber(),
+      mediaProber,
+      instagram,
+      instagramSync: new InstagramSyncService({ instagram, einstellungen, provider: instagramProvider, crypto: serviceCrypto, storage, prober: mediaProber, now, log }),
+      instagramTokenRefresh: new TokenRefreshService({ instagram, provider: instagramProvider, crypto: serviceCrypto, now, log }),
+      instagramConfig,
+      instagramProvider,
+      instagramTokenCrypto,
+      instagramOAuthStates: new Map(),
     };
     const app = Fastify({ logger: options.logger ?? false }) as unknown as ServerApp;
     app.decorate('ctx', ctx);
     app.register(cookie);
-    app.addHook('onClose', async () => { db.close(); });
+    let stopSchedulers = (): void => {};
+    app.addHook('onClose', async () => {
+      stopSchedulers();
+      db.close();
+    });
     app.get('/api/health', async () => ({ ok: true }));
     registerAdminAuth(app, ctx);
     registerPublicBeitraege(app, ctx);
@@ -74,11 +121,62 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     registerDeviceRoutes(app, ctx, options.deviceToken);
     registerTusUploads(app, ctx, ctx.mediaProber);
     if (options.staticDir) registerSpa(app, options.staticDir);
+    // Started last so a failing setup step above never leaves a timer behind.
+    if (options.enableInstagramSchedulers === true) stopSchedulers = startInstagramSchedulers(app, ctx);
     return app;
   } catch (error) {
     db.close();
     throw error;
   }
+}
+
+/**
+ * One 60 s tick drives both jobs: story sync whenever `pollIntervalMinutes` (read live, so admin changes
+ * apply without restart) have elapsed, and token refresh every 6 h. Failures are logged and never escape.
+ */
+function startInstagramSchedulers(app: FastifyInstance, ctx: AppContext): () => void {
+  let lastSyncMs: number | null = null;
+  let lastRefreshMs: number | null = null;
+  let running = false;
+  let stopped = false;
+
+  const guarded = async (label: string, job: () => Promise<unknown>): Promise<void> => {
+    try {
+      await job();
+    } catch (error) {
+      // Details are sanitized by the services; here only the failure class is logged to avoid leaking secrets.
+      app.log.warn(`Instagram ${label} fehlgeschlagen (${error instanceof Error ? error.name : 'Fehler'}).`);
+    }
+  };
+
+  const tick = async (): Promise<void> => {
+    if (running || stopped) return;
+    running = true;
+    try {
+      const nowMs = ctx.now().getTime();
+      const pollMs = ctx.instagram.getSettings().pollIntervalMinutes * 60_000;
+      if (lastSyncMs === null || nowMs - lastSyncMs >= pollMs) {
+        lastSyncMs = nowMs;
+        await guarded('Sync', () => ctx.instagramSync.syncAll());
+      }
+      if (!stopped && (lastRefreshMs === null || nowMs - lastRefreshMs >= TOKEN_REFRESH_INTERVAL_MS)) {
+        lastRefreshMs = nowMs;
+        await guarded('Token-Erneuerung', () => ctx.instagramTokenRefresh.refreshDueTokens());
+      }
+    } catch (error) {
+      // e.g. database already closed during shutdown
+      app.log.warn(`Instagram-Scheduler übersprungen (${error instanceof Error ? error.name : 'Fehler'}).`);
+    } finally {
+      running = false;
+    }
+  };
+
+  const timer = setInterval(() => { void tick(); }, SCHEDULER_TICK_MS);
+  timer.unref?.();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 /** Serve the built web app and fall back to index.html for client-side routes. */
