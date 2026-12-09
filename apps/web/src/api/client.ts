@@ -1,0 +1,176 @@
+import { Upload } from 'tus-js-client';
+import type {
+  AdminDashboardResponse,
+  BeitragDetailResponse,
+  CreateBeitragRequest,
+  Einstellungen,
+  PublicEinstellungenResponse,
+  UpdateBeitragRequest,
+  UpdateEinstellungenRequest,
+} from '@videowand/shared';
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+function germanMessage(status: number, serverMessage?: string): string {
+  if (serverMessage) return serverMessage;
+  switch (status) {
+    case 400:
+    case 422:
+      return 'Die Eingabe ist ungültig.';
+    case 401:
+      return 'Bitte melde dich an.';
+    case 403:
+      return 'Dafür fehlt die Berechtigung.';
+    case 404:
+      return 'Nicht gefunden.';
+    case 413:
+      return 'Die Datei ist zu groß.';
+    case 0:
+      return 'Der Server ist nicht erreichbar.';
+    default:
+      return status >= 500 ? 'Serverfehler. Bitte später erneut versuchen.' : 'Unbekannter Fehler.';
+  }
+}
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, germanMessage(0));
+  }
+  let data: unknown = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const obj = data as { message?: string; error?: string } | null;
+    throw new ApiError(res.status, germanMessage(res.status, obj?.message ?? obj?.error));
+  }
+  return data as T;
+}
+
+const enc = encodeURIComponent;
+
+// Öffentlich
+export const getPublicEinstellungen = () =>
+  request<PublicEinstellungenResponse>('GET', '/api/einstellungen/public');
+export const createBeitrag = (body: CreateBeitragRequest = {}) =>
+  request<BeitragDetailResponse>('POST', '/api/beitraege', body);
+export const getBeitrag = (id: string) =>
+  request<BeitragDetailResponse>('GET', `/api/beitraege/${enc(id)}`);
+export const updateBeitrag = (id: string, body: UpdateBeitragRequest) =>
+  request<BeitragDetailResponse>('PATCH', `/api/beitraege/${enc(id)}`, body);
+export const einreichen = (id: string) =>
+  request<BeitragDetailResponse>('POST', `/api/beitraege/${enc(id)}/einreichen`);
+export const zurueckziehen = (id: string) =>
+  request<{ ok: true }>('POST', `/api/beitraege/${enc(id)}/zurueckziehen`);
+export const deleteAsset = (beitragId: string, assetId: string) =>
+  request<{ ok: true }>('DELETE', `/api/beitraege/${enc(beitragId)}/assets/${enc(assetId)}`);
+
+export function assetFileUrl(assetId: string): string {
+  return `/api/assets/${enc(assetId)}/file`;
+}
+export function beitragPreviewUrl(id: string): string {
+  return `/api/beitraege/${enc(id)}/preview`;
+}
+export const adminPlayerPreviewUrl = '/api/admin/player/preview';
+
+// Admin
+export const adminLogin = (password: string) =>
+  request<{ ok?: boolean }>('POST', '/api/admin/login', { password });
+export const adminLogout = () => request<{ ok?: boolean }>('POST', '/api/admin/logout');
+export const adminMe = () => request<{ authenticated: boolean }>('GET', '/api/admin/me');
+export const getDashboard = () => request<AdminDashboardResponse>('GET', '/api/admin/dashboard');
+export const freigeben = (id: string) =>
+  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/freigeben`);
+export const ablehnen = (id: string) =>
+  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/ablehnen`);
+export const sofortRendern = (id: string) =>
+  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/sofort-rendern`);
+export const archivieren = (id: string) =>
+  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/archivieren`);
+export const adminDeleteBeitrag = (id: string) =>
+  request<unknown>('DELETE', `/api/admin/beitraege/${enc(id)}`);
+export const putQueue = (beitragIds: string[]) =>
+  request<unknown>('PUT', '/api/admin/queue', { beitragIds });
+export const playNow = (beitragId: string) =>
+  request<unknown>('POST', '/api/admin/queue/play-now', { beitragId });
+export const removeFromQueue = (beitragId: string) =>
+  request<unknown>('DELETE', `/api/admin/queue/${enc(beitragId)}`);
+export const getAdminEinstellungen = () =>
+  request<Einstellungen>('GET', '/api/admin/einstellungen');
+export const updateAdminEinstellungen = (body: UpdateEinstellungenRequest) =>
+  request<Einstellungen>('PATCH', '/api/admin/einstellungen', body);
+
+export interface TusUploadArgs {
+  beitragId: string;
+  file: File;
+  onProgress?: (percent: number) => void;
+}
+
+export function uploadAssetWithTus({ beitragId, file, onProgress }: TusUploadArgs): {
+  promise: Promise<string | null>;
+  abort: () => void;
+} {
+  let upload: Upload | null = null;
+  let assetId: string | null = null;
+  const promise = new Promise<string | null>((resolve, reject) => {
+    upload = new Upload(file, {
+      endpoint: '/api/uploads',
+      chunkSize: 5 * 1024 * 1024,
+      retryDelays: [0, 1000, 3000, 5000],
+      metadata: {
+        beitragId,
+        filename: file.name,
+        filetype: file.type || 'application/octet-stream',
+      },
+      onProgress: (sent, total) => onProgress?.(total > 0 ? (sent / total) * 100 : 0),
+      onError: (error) => {
+        const res = (
+          error as { originalResponse?: { getStatus(): number; getBody(): string } | null }
+        ).originalResponse;
+        const status = res?.getStatus() ?? 0;
+        let msg: string | undefined;
+        try {
+          const parsed = JSON.parse(res?.getBody() || '');
+          msg = parsed.message ?? parsed.error;
+        } catch {
+          msg = res?.getBody() || undefined;
+        }
+        reject(
+          new ApiError(
+            status,
+            status === 0
+              ? 'Upload fehlgeschlagen. Bitte Verbindung prüfen.'
+              : germanMessage(status, msg || undefined),
+          ),
+        );
+      },
+      onAfterResponse: (_req, res) => {
+        const id = res.getHeader('X-Asset-Id');
+        if (id) assetId = id;
+      },
+      onSuccess: () => resolve(assetId),
+    });
+    upload.start();
+  });
+  return { promise, abort: () => void upload?.abort(true) };
+}
