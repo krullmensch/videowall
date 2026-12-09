@@ -7,6 +7,16 @@ import type {
   RenderStatus,
   Timeline,
 } from './types.js';
+import type {
+  InstagramChannel,
+  InstagramMediaType,
+  InstagramSettings,
+  InstagramSourceKind,
+  InstagramStory,
+  StoryPresetConfig,
+  StoryPresetDefinition,
+  StoryPresetId,
+} from './instagram.js';
 
 export interface PublicEinstellungenResponse {
   bezelPx: number;
@@ -36,10 +46,18 @@ export interface QueueBeitragItem {
   beitrag: Beitrag;
 }
 
+export interface AdminDashboardNowPlayingStory {
+  storyId: string;
+  renderId: string;
+  channelHandle: string;
+  dauer: number;
+}
+
 export interface AdminDashboardResponse {
   jetztLaeuft: {
     playerStatus: PlayerStatus | null;
     aktuellerBeitrag: Beitrag | null;
+    aktuelleStory?: AdminDashboardNowPlayingStory | null;
     online: boolean;
   };
   eingang: BeitragDetailResponse[];
@@ -83,22 +101,79 @@ export interface DeviceHeartbeatRequest {
   previewImageBase64?: string;
 }
 
+export interface DeviceBeitragRenderJob {
+  jobType?: 'beitrag';
+  beitragId: string;
+  titel: string;
+  einreicherName: string;
+  timeline: Timeline;
+  assets: Asset[];
+  bezelPx: number;
+  fps: number;
+}
+
+export interface DeviceInstagramStoryRenderJob {
+  jobType: 'instagram_story';
+  storyId: string;
+  /** Render id the worker must write (`story_<id>_<hash8>`), i.e. `<outputId>.mp4`. */
+  outputId: string;
+  channelHandle: string;
+  profileUrl: string;
+  mediaType: InstagramMediaType;
+  sourceKind: InstagramSourceKind;
+  presetId: StoryPresetId;
+  presetConfig: StoryPresetConfig;
+  targetConfigHash: string;
+  minVideoDurationSec: number;
+  imageDurationSec: number;
+  bezelPx: number;
+  fps: number;
+  /** ISO-8601; the worker skips/aborts renders after this point. */
+  expiresAt: string;
+}
+
 export interface DeviceRenderJobResponse {
-  job: {
-    beitragId: string;
-    titel: string;
-    einreicherName: string;
-    timeline: Timeline;
-    assets: Asset[];
-    bezelPx: number;
-    fps: number;
-  };
+  job: DeviceBeitragRenderJob | DeviceInstagramStoryRenderJob;
 }
 
 export interface DeviceRenderStatusRequest {
   status: Extract<RenderStatus, 'laeuft' | 'fertig' | 'fehler'>;
   fortschritt?: number;
   fehler?: string;
+  dauer?: number;
+  vorschauBildBase64?: string;
+}
+
+export interface AdminInstagramOverviewResponse {
+  configured: boolean;
+  presets: StoryPresetDefinition[];
+  channels: InstagramChannel[];
+  settings: InstagramSettings;
+  stories: InstagramStory[];
+}
+
+export interface CreateInstagramChannelRequest {
+  handle: string;
+  presetId?: StoryPresetId;
+  presetConfig?: StoryPresetConfig;
+  enabled?: boolean;
+}
+
+export interface UpdateInstagramChannelRequest {
+  enabled?: boolean;
+  presetId?: StoryPresetId;
+  presetConfig?: StoryPresetConfig;
+  sortOrder?: number;
+}
+
+export type UpdateInstagramSettingsRequest = Partial<InstagramSettings>;
+
+export interface DeviceInstagramRenderStatusRequest {
+  status: Extract<RenderStatus, 'laeuft' | 'fertig' | 'fehler'>;
+  fortschritt?: number;
+  fehler?: string;
+  outputId?: string;
+  configHash?: string;
   dauer?: number;
   vorschauBildBase64?: string;
 }
