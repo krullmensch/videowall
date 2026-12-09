@@ -12,6 +12,8 @@ const DAY_MS = 86_400_000;
 const BACKOFF_BASE_MS = 60_000;
 const BACKOFF_MAX_MS = 30 * 60_000;
 const MAX_ERROR_LENGTH = 500;
+/** A story medium that failed download/probe this often is not fetched again until it reappears fresh or a sync is forced. */
+const MAX_ITEM_ATTEMPTS = 3;
 
 export type ChannelSyncStatus = 'synced' | 'failed' | 'skipped';
 export type ChannelSkipReason = 'backoff' | 'disabled' | 'disconnected' | 'not_found';
@@ -24,8 +26,15 @@ export interface ChannelSyncResult {
   newStories: number;
   /** Stories expired because Instagram no longer returns them (successful, complete polls only). */
   expiredStories: number;
-  /** Sanitized failure description (never contains tokens). */
+  /** Sanitized failure description of the whole run (API, network or token errors; never contains tokens). */
   error?: string;
+  /**
+   * Sanitized per-story failures (download/probe) of a complete poll. They never put the channel into
+   * backoff or `error` status; the poll itself succeeded.
+   */
+  itemErrors: string[];
+  /** Stories left out because they already failed `MAX_ITEM_ATTEMPTS` times (cleared by `force` or by leaving the feed). */
+  skippedStories: number;
   /** ISO time before which an unforced sync of this channel is skipped. */
   retryAt?: string;
 }
@@ -58,6 +67,11 @@ interface BackoffState {
   nextAttemptAt: number;
 }
 
+interface ItemFailure {
+  channelId: string;
+  attempts: number;
+}
+
 interface DownloadPlan {
   url: string;
   sourceKind: InstagramSourceKind;
@@ -69,6 +83,8 @@ export class InstagramSyncService {
   private readonly log: (message: string) => void;
   private readonly inFlight = new Map<string, Promise<ChannelSyncResult>>();
   private readonly backoff = new Map<string, BackoffState>();
+  /** igMediaId → failed download/probe attempts (in memory; a restart gives every story a fresh start). */
+  private readonly itemFailures = new Map<string, ItemFailure>();
 
   constructor(private readonly deps: InstagramSyncDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -127,13 +143,18 @@ export class InstagramSyncService {
       if (!connection.igUserId) throw new Error('Instagram-Konto-ID fehlt – Kanal neu verbinden.');
       // A failed or partial poll must not be mistaken for "story gone": only a complete list counts.
       const remote = await this.deps.provider.fetchActiveStories(connection.igUserId, token);
-      return await this.applyPoll(channelId, remote, token);
+      return await this.applyPoll(channelId, remote, token, options.force === true);
     } catch (error) {
       return this.failed(channelId, this.describe(error, token), 0, 0);
     }
   }
 
-  private async applyPoll(channelId: string, remote: RemoteInstagramStory[], token: string): Promise<ChannelSyncResult> {
+  private async applyPoll(
+    channelId: string,
+    remote: RemoteInstagramStory[],
+    token: string,
+    force: boolean,
+  ): Promise<ChannelSyncResult> {
     const { instagram } = this.deps;
     const nowIso = this.now().toISOString();
     const settings = instagram.getSettings();
@@ -148,27 +169,43 @@ export class InstagramSyncService {
       fps: global.fps,
     });
 
+    // Failure counters of stories Instagram no longer returns are obsolete.
+    const remoteIds = new Set(remote.map((story) => story.id));
+    for (const [igMediaId, failure] of this.itemFailures) {
+      if (failure.channelId === channelId && !remoteIds.has(igMediaId)) this.itemFailures.delete(igMediaId);
+    }
+
     let newStories = 0;
+    let skippedStories = 0;
     const itemErrors: string[] = [];
     for (const story of remote) {
+      const failure = this.itemFailures.get(story.id);
+      if (force) this.itemFailures.delete(story.id);
+      else if (failure && failure.attempts >= MAX_ITEM_ATTEMPTS) {
+        skippedStories += 1;
+        continue;
+      }
       try {
         if (await this.processStory(channelId, story, targetConfigHash, settings.musicFallbackAsImage)) newStories += 1;
+        this.itemFailures.delete(story.id);
       } catch (error) {
-        itemErrors.push(this.describe(error, token));
-        this.log(`Instagram-Story ${story.id} (${channel.handle}) übersprungen: ${itemErrors[itemErrors.length - 1]}`);
+        const attempts = (this.itemFailures.get(story.id)?.attempts ?? 0) + 1;
+        this.itemFailures.set(story.id, { channelId, attempts });
+        const message = this.describe(error, token);
+        itemErrors.push(message);
+        this.log(
+          `Instagram-Story ${story.id} (${channel.handle}) übersprungen (Versuch ${attempts}/${MAX_ITEM_ATTEMPTS}): ${message}`,
+        );
       }
     }
 
     const expired = instagram.markMissingStoriesExpired(channelId, remote.map((story) => story.id), nowIso);
     this.cleanupExpired(expired);
 
-    if (itemErrors.length > 0) {
-      const summary = `${itemErrors.length} von ${remote.length} Story-Medien konnten nicht verarbeitet werden: ${itemErrors[0]}`;
-      return this.failed(channelId, summary, newStories, expired.length);
-    }
+    // The poll itself was complete: broken single media must never throttle the whole channel.
     this.backoff.delete(channelId);
     instagram.recordSyncSuccess(channelId, nowIso);
-    return { channelId, status: 'synced', newStories, expiredStories: expired.length };
+    return { channelId, status: 'synced', newStories, expiredStories: expired.length, itemErrors, skippedStories };
   }
 
   /** Returns true when a new story was downloaded and registered. */
@@ -300,10 +337,10 @@ export class InstagramSyncService {
   // ------------------------------------------------------------------ results
 
   private skipped(channelId: string, reason: ChannelSkipReason): ChannelSyncResult {
-    return { channelId, status: 'skipped', skippedReason: reason, newStories: 0, expiredStories: 0 };
+    return { channelId, status: 'skipped', skippedReason: reason, newStories: 0, expiredStories: 0, itemErrors: [], skippedStories: 0 };
   }
 
-  /** Record a failed run: exponential backoff 1m, 2m, 4m … max 30m. Active stories stay untouched. */
+  /** Record a failed run (API, network or token error): exponential backoff 1m, 2m, 4m … max 30m. Active stories stay untouched. */
   private failed(channelId: string, message: string, newStories: number, expiredStories: number): ChannelSyncResult {
     const failures = (this.backoff.get(channelId)?.failures ?? 0) + 1;
     const delay = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 16));
@@ -317,6 +354,8 @@ export class InstagramSyncService {
       status: 'failed',
       newStories,
       expiredStories,
+      itemErrors: [],
+      skippedStories: 0,
       error,
       retryAt: new Date(nextAttemptAt).toISOString(),
     };

@@ -323,7 +323,7 @@ describe('InstagramSyncService', () => {
     expect(existsSync(story.localMediaPath!)).toBe(true);
   });
 
-  it('removes a downloaded file and records a failure (without crashing) when probing fails or a download fails', async () => {
+  it('removes the downloaded file of a failing story but keeps the channel connected (no backoff) when download/probe fails', async () => {
     const channel = connectedChannel();
     const provider = new FakeProvider();
     provider.stories = [
@@ -336,19 +336,83 @@ describe('InstagramSyncService', () => {
     const sync = makeSync(provider, prober);
 
     const result = await sync.syncChannel(channel.id);
-    expect(result).toMatchObject({ status: 'failed', newStories: 1 });
+    expect(result).toMatchObject({ status: 'synced', newStories: 1, skippedStories: 0 });
+    expect(result.itemErrors).toHaveLength(2);
+    expect(result.error).toBeUndefined();
+    expect(result.retryAt).toBeUndefined();
     expect(repo.findStoryByIgMediaId('bad1')).toBeNull();
     expect(repo.findStoryByIgMediaId('dl1')).toBeNull();
     expect(repo.findStoryByIgMediaId('ok1')).not.toBeNull();
     const files = readdirSync(join(dataDir, 'instagram', channel.id));
     expect(files).toEqual(['ok1.mp4']);
-    expect(repo.findChannelById(channel.id)!.lastSyncError).toBeTruthy();
+    expect(repo.findChannelById(channel.id)).toMatchObject({ connectionStatus: 'connected', lastSyncError: null, lastSyncAt: current.toISOString() });
 
-    // Failed items are retried on the next poll.
+    // Failed items are retried on the next poll (no backoff in between).
     provider.failDownloadFor.clear();
-    const retry = await sync.syncChannel(channel.id, { force: true });
+    const retry = await sync.syncChannel(channel.id);
+    expect(retry.status).toBe('synced');
     expect(retry.newStories).toBe(1); // dl1; bad1 is unreadable again
+    expect(retry.itemErrors).toHaveLength(1);
     expect(repo.findStoryByIgMediaId('dl1')).not.toBeNull();
+  });
+
+  it('keeps picking up newly posted stories on unforced polls while another story medium is permanently broken', async () => {
+    const channel = connectedChannel();
+    const provider = new FakeProvider();
+    provider.stories = [remote('bad1', { mediaUrl: 'https://cdn.example/bad1.bin' })];
+    const sync = makeSync(provider);
+
+    // Several polls with the broken medium: channel never enters backoff / error.
+    for (let i = 0; i < 3; i += 1) {
+      const result = await sync.syncAll();
+      expect(result.channels[0]).toMatchObject({ status: 'synced', newStories: 0 });
+      expect(result.channels[0]!.retryAt).toBeUndefined();
+      expect(repo.findChannelById(channel.id)).toMatchObject({ connectionStatus: 'connected', lastSyncError: null });
+      advance(3 * 60_000);
+    }
+
+    // A new story appears: the very next unforced poll (3 min later) stores it.
+    provider.stories = [...provider.stories, remote('fresh1', { mediaUrl: 'https://cdn.example/fresh1.mp4' }, 0.1)];
+    const picked = await sync.syncAll();
+    expect(picked.channels[0]).toMatchObject({ status: 'synced', newStories: 1 });
+    expect(repo.findStoryByIgMediaId('fresh1')).not.toBeNull();
+    expect(repo.findChannelById(channel.id)).toMatchObject({ connectionStatus: 'connected', lastSyncError: null });
+  });
+
+  it('stops re-downloading a permanently failing igMediaId after 3 attempts until force, or until it leaves the feed', async () => {
+    const channel = connectedChannel();
+    const provider = new FakeProvider();
+    provider.stories = [remote('bad1', { mediaUrl: 'https://cdn.example/bad1.bin' })];
+    const sync = makeSync(provider);
+    const badDownloads = () => provider.downloads.filter((d) => d.url.endsWith('bad1.bin')).length;
+
+    for (let i = 0; i < 3; i += 1) {
+      const result = await sync.syncChannel(channel.id);
+      expect(result.itemErrors).toHaveLength(1);
+      expect(result.skippedStories).toBe(0);
+    }
+    expect(badDownloads()).toBe(3);
+
+    for (let i = 0; i < 3; i += 1) {
+      const result = await sync.syncChannel(channel.id);
+      expect(result).toMatchObject({ status: 'synced', itemErrors: [], skippedStories: 1 });
+    }
+    expect(badDownloads()).toBe(3);
+    expect(repo.findChannelById(channel.id)).toMatchObject({ connectionStatus: 'connected', lastSyncError: null });
+
+    // force bypasses the cap and tries once more.
+    const forced = await sync.syncChannel(channel.id, { force: true });
+    expect(forced.itemErrors).toHaveLength(1);
+    expect(badDownloads()).toBe(4);
+
+    // Once the story leaves the feed the counter is pruned; if it returns, it gets fresh attempts.
+    provider.stories = [];
+    await sync.syncChannel(channel.id);
+    provider.stories = [remote('bad1', { mediaUrl: 'https://cdn.example/bad1.bin' })];
+    const again = await sync.syncChannel(channel.id);
+    expect(again).toMatchObject({ skippedStories: 0 });
+    expect(again.itemErrors).toHaveLength(1);
+    expect(badDownloads()).toBe(5);
   });
 
   it('does not run two syncs of the same channel in parallel', async () => {
