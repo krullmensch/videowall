@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type DragEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import type {
   AdminDashboardResponse,
   MonitorRotation,
@@ -20,10 +21,22 @@ import {
   sofortRendern,
   updateAdminEinstellungen,
 } from '../api/client';
+import { InstagramStoriesTab } from '../components/InstagramStoriesTab';
 import { TimelineEditor } from '../components/TimelineEditor';
 import { AdminLoginPage } from './AdminLoginPage';
 
-type TabKey = 'jetzt' | 'eingang' | 'warteschlange' | 'render' | 'einstellungen';
+type TabKey = 'jetzt' | 'eingang' | 'warteschlange' | 'render' | 'instagram' | 'einstellungen';
+
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  invalid_state: 'Die Anmeldung ist abgelaufen oder ungültig. Bitte erneut versuchen.',
+  access_denied: 'Der Zugriff wurde bei Instagram abgelehnt.',
+  missing_code: 'Instagram hat keinen Autorisierungscode geliefert. Bitte erneut versuchen.',
+  not_configured: 'Instagram ist auf dem Server noch nicht konfiguriert.',
+  channel_not_found: 'Der Kanal wurde nicht gefunden.',
+  handle_mismatch: 'Das angemeldete Instagram-Konto passt nicht zum gewählten Kanal.',
+  oauth_failed: 'Die Verbindung mit Instagram ist fehlgeschlagen. Bitte erneut versuchen.',
+};
+const OAUTH_ERROR_FALLBACK = 'Die Verbindung mit Instagram ist fehlgeschlagen.';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -44,13 +57,15 @@ function formatTime(sec: number): string {
 export function AdminDashboardPage() {
   const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>('checking');
   const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
-  const [tab, setTab] = useState<TabKey>('jetzt');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [tab, setTab] = useState<TabKey>(() => (searchParams.get('tab') === 'instagram' ? 'instagram' : 'jetzt'));
   const [expandedEingangId, setExpandedEingangId] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const oauthHandled = useRef(false);
 
   const [bezelPx, setBezelPx] = useState(99);
   const [fps, setFps] = useState(30);
@@ -110,6 +125,24 @@ export function AdminDashboardPage() {
       active = false;
     };
   }, [loadDashboard]);
+
+  // Rückkehr vom Instagram-OAuth-Flow: Ergebnis anzeigen und Query-Parameter entfernen.
+  useEffect(() => {
+    if (authState !== 'authenticated' || oauthHandled.current) return;
+    const oauth = searchParams.get('oauth');
+    if (!oauth) return;
+    oauthHandled.current = true;
+    setTab('instagram');
+    if (oauth === 'ok') {
+      setError(null);
+      setNotice('Instagram-Kanal erfolgreich verbunden.');
+    } else if (oauth === 'error') {
+      const reason = searchParams.get('reason') ?? '';
+      setNotice(null);
+      setError(OAUTH_ERROR_MESSAGES[reason] ?? OAUTH_ERROR_FALLBACK);
+    }
+    setSearchParams({}, { replace: true });
+  }, [authState, searchParams, setSearchParams]);
 
   const runAction = async (fn: () => Promise<unknown>, okMessage?: string) => {
     setBusy(true);
@@ -184,7 +217,7 @@ export function AdminDashboardPage() {
   }
 
   const finishedBeitraege = dashboard.renderListe.filter((b) => b.renderStatus === 'fertig');
-  const { playerStatus, aktuellerBeitrag, online } = dashboard.jetztLaeuft;
+  const { playerStatus, aktuellerBeitrag, aktuelleStory, online } = dashboard.jetztLaeuft;
 
   return (
     <main className="page">
@@ -229,6 +262,13 @@ export function AdminDashboardPage() {
         </button>
         <button
           type="button"
+          className={tab === 'instagram' ? 'primary' : ''}
+          onClick={() => setTab('instagram')}
+        >
+          Instagram Stories
+        </button>
+        <button
+          type="button"
           className={tab === 'einstellungen' ? 'primary' : ''}
           onClick={() => setTab('einstellungen')}
         >
@@ -265,7 +305,14 @@ export function AdminDashboardPage() {
 
         <div className="now-playing-grid">
           <div>
-            {aktuellerBeitrag ? (
+            {aktuelleStory ? (
+              <>
+                <h3>Instagram Story · @{aktuelleStory.channelHandle}</h3>
+                <p className="muted">
+                  Position: {formatTime(playerStatus?.positionSeconds ?? 0)} / {formatTime(aktuelleStory.dauer)}
+                </p>
+              </>
+            ) : aktuellerBeitrag ? (
               <>
                 <h3>{aktuellerBeitrag.titel}</h3>
                 <p>
@@ -516,6 +563,10 @@ export function AdminDashboardPage() {
           </div>
         )}
       </section>}
+
+      {tab === 'instagram' && (
+        <InstagramStoriesTab busy={busy} onBusy={setBusy} onError={setError} onNotice={setNotice} />
+      )}
 
       {tab === 'einstellungen' && <section className="card">
         <h2>Einstellungen</h2>

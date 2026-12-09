@@ -2,7 +2,13 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import type { AdminDashboardResponse, Beitrag } from '@videowand/shared';
+import {
+  DEFAULT_INSTAGRAM_SETTINGS,
+  STORY_PRESETS,
+  type AdminDashboardResponse,
+  type AdminInstagramOverviewResponse,
+  type Beitrag,
+} from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
 
@@ -23,6 +29,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
     archivieren: vi.fn(),
     adminDeleteBeitrag: vi.fn(),
     updateAdminEinstellungen: vi.fn(),
+    getInstagramOverview: vi.fn(),
   };
 });
 
@@ -113,10 +120,27 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
   },
 };
 
+const SAMPLE_INSTAGRAM: AdminInstagramOverviewResponse = {
+  configured: true,
+  presets: [...STORY_PRESETS],
+  channels: [],
+  settings: { ...DEFAULT_INSTAGRAM_SETTINGS },
+  stories: [],
+};
+
+function renderAdmin(entry = '/admin') {
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <App />
+    </MemoryRouter>,
+  );
+}
+
 describe('AdminDashboardPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.getDashboard).mockResolvedValue(SAMPLE_DASHBOARD);
+    vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
     vi.mocked(api.freigeben).mockResolvedValue({});
     vi.mocked(api.playNow).mockResolvedValue({});
     vi.mocked(api.updateAdminEinstellungen).mockResolvedValue({
@@ -181,5 +205,75 @@ describe('AdminDashboardPage', () => {
         expect.objectContaining({ bezelPx: 112 }),
       ),
     );
+  });
+  it('zeigt die laufende Instagram Story im Tab "Jetzt läuft"', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: {
+        ...SAMPLE_DASHBOARD.jetztLaeuft,
+        playerStatus: { ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!, currentBeitragId: 'story_st-1_abcd1234', positionSeconds: 7 },
+        aktuellerBeitrag: null,
+        aktuelleStory: {
+          storyId: 'st-1',
+          renderId: 'story_st-1_abcd1234',
+          channelHandle: 'design_hsbi',
+          dauer: 24,
+        },
+      },
+    });
+
+    renderAdmin();
+
+    expect(await screen.findByText('Instagram Story · @design_hsbi')).toBeInTheDocument();
+    expect(screen.getByText(/Position: 00:07 \/ 00:24/)).toBeInTheDocument();
+    expect(screen.queryByText('Aktuell kein Beitrag gemeldet.')).not.toBeInTheDocument();
+  });
+
+  it('wechselt zum Tab "Instagram Stories" und rendert InstagramStoriesTab', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Instagram Stories' }));
+    expect(await screen.findByRole('heading', { name: 'Instagram Stories' })).toBeInTheDocument();
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalled());
+    expect(screen.queryByText('Aktuell kein Beitrag gemeldet.')).not.toBeInTheDocument();
+  });
+
+  it('öffnet bei ?tab=instagram&oauth=ok direkt den Instagram-Tab und zeigt eine Erfolgsmeldung', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+    renderAdmin('/admin?tab=instagram&oauth=ok');
+
+    expect(await screen.findByRole('heading', { name: 'Instagram Stories' })).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('Instagram-Kanal erfolgreich verbunden.');
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalled());
+  });
+
+  it.each([
+    ['invalid_state', 'Die Anmeldung ist abgelaufen oder ungültig. Bitte erneut versuchen.'],
+    ['access_denied', 'Der Zugriff wurde bei Instagram abgelehnt.'],
+    ['missing_code', 'Instagram hat keinen Autorisierungscode geliefert. Bitte erneut versuchen.'],
+    ['not_configured', 'Instagram ist auf dem Server noch nicht konfiguriert.'],
+    ['channel_not_found', 'Der Kanal wurde nicht gefunden.'],
+    ['handle_mismatch', 'Das angemeldete Instagram-Konto passt nicht zum gewählten Kanal.'],
+    ['oauth_failed', 'Die Verbindung mit Instagram ist fehlgeschlagen. Bitte erneut versuchen.'],
+  ])('übersetzt ?oauth=error&reason=%s in eine deutsche Fehlermeldung', async (reason, message) => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+    renderAdmin(`/admin?tab=instagram&oauth=error&reason=${reason}`);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByRole('heading', { name: 'Instagram Stories' })).toBeInTheDocument();
+  });
+
+  it('zeigt bei unbekanntem OAuth-Fehlergrund eine allgemeine Fehlermeldung', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+    renderAdmin('/admin?tab=instagram&oauth=error&reason=boom');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Die Verbindung mit Instagram ist fehlgeschlagen.');
   });
 });

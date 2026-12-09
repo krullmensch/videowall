@@ -1,12 +1,19 @@
 import { Upload } from 'tus-js-client';
 import type {
   AdminDashboardResponse,
+  AdminInstagramOverviewResponse,
   BeitragDetailResponse,
   CreateBeitragRequest,
+  CreateInstagramChannelRequest,
   Einstellungen,
+  InstagramChannel,
+  InstagramSettings,
+  InstagramStory,
   PublicEinstellungenResponse,
   UpdateBeitragRequest,
   UpdateEinstellungenRequest,
+  UpdateInstagramChannelRequest,
+  UpdateInstagramSettingsRequest,
 } from '@videowand/shared';
 
 export class ApiError extends Error {
@@ -119,6 +126,44 @@ export const getAdminEinstellungen = () =>
   request<Einstellungen>('GET', '/api/admin/einstellungen');
 export const updateAdminEinstellungen = (body: UpdateEinstellungenRequest) =>
   request<Einstellungen>('PATCH', '/api/admin/einstellungen', body);
+
+// Admin – Instagram Stories
+export interface InstagramSyncResult {
+  channelsChecked: number;
+  synced: number;
+  failed: number;
+  skipped: number;
+  newStories: number;
+  expiredStories: number;
+}
+
+export const getInstagramOverview = () =>
+  request<AdminInstagramOverviewResponse>('GET', '/api/admin/instagram');
+export const createInstagramChannel = (body: CreateInstagramChannelRequest) =>
+  request<{ channel: InstagramChannel }>('POST', '/api/admin/instagram/channels', body);
+export const updateInstagramChannel = (id: string, body: UpdateInstagramChannelRequest) =>
+  request<{ channel: InstagramChannel }>('PATCH', `/api/admin/instagram/channels/${enc(id)}`, body);
+export const deleteInstagramChannel = (id: string) =>
+  request<{ ok: true }>('DELETE', `/api/admin/instagram/channels/${enc(id)}`);
+export const disconnectInstagramChannel = (id: string) =>
+  request<{ channel: InstagramChannel }>(
+    'POST',
+    `/api/admin/instagram/channels/${enc(id)}/disconnect`,
+  );
+export const syncInstagramNow = () =>
+  request<InstagramSyncResult>('POST', '/api/admin/instagram/sync');
+export const updateInstagramSettings = (body: UpdateInstagramSettingsRequest) =>
+  request<{ settings: InstagramSettings }>('PATCH', '/api/admin/instagram/settings', body);
+export const blockInstagramStory = (id: string) =>
+  request<{ story: InstagramStory }>('POST', `/api/admin/instagram/stories/${enc(id)}/block`);
+export const unblockInstagramStory = (id: string) =>
+  request<{ story: InstagramStory }>('POST', `/api/admin/instagram/stories/${enc(id)}/unblock`);
+export function instagramOAuthStartUrl(id: string): string {
+  return `/api/admin/instagram/channels/${enc(id)}/oauth/start`;
+}
+export function instagramStoryPreviewUrl(id: string): string {
+  return `/api/admin/instagram/stories/${enc(id)}/preview`;
+}
 
 export interface TusUploadArgs {
   beitragId: string;
