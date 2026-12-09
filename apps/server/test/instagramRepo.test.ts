@@ -272,6 +272,85 @@ describe('InstagramRepo stories', () => {
     expect(repo.getStoryById(running.id)).toMatchObject({ renderStatus: 'fehler', renderFehler: 'ffmpeg failed' });
   });
 
+  describe('setStoryRenderState stale-job guard', () => {
+    const OLD = 'a'.repeat(64);
+
+    function replanned() {
+      const repo = setup();
+      const channel = repo.updateChannel(repo.findChannelByHandle('design_hsbi')!.id, { enabled: true })!;
+      const created = repo.upsertDiscoveredStory(story(channel.id, 'm1')).story;
+      // Job starts with OLD hash.
+      expect(repo.setStoryRenderState(created.id, { renderStatus: 'laeuft', renderFortschritt: 10, expectedConfigHash: OLD }).updated).toBe(true);
+      // Settings change while the job runs: story re-planned with a new target hash.
+      repo.refreshTargetHashesForChannel(channel.id, { ...repo.getSettings(), imageDurationSec: 15 }, 99, 30);
+      const newHash = repo.getStoryRecord(created.id)!.targetConfigHash;
+      expect(newHash).not.toBe(OLD);
+      expect(repo.getStoryById(created.id)).toMatchObject({ renderStatus: 'geplant' });
+      expect(repo.getStoryRecord(created.id)!.renderFortschritt ?? null).toBeNull();
+      return { repo, created, newHash };
+    }
+
+    it('ignores stale laeuft progress and keeps the story pending for the new hash', () => {
+      const { repo, created, newHash } = replanned();
+      const result = repo.setStoryRenderState(created.id, { renderStatus: 'laeuft', renderFortschritt: 80, expectedConfigHash: OLD });
+      expect(result.updated).toBe(false);
+      expect(result.story).toMatchObject({ id: created.id, renderStatus: 'geplant' });
+      expect(repo.getStoryRecord(created.id)!.renderFortschritt ?? null).toBeNull();
+      const jobs = repo.listPendingStoryRenderJobs();
+      expect(jobs.map((j) => j.id)).toContain(created.id);
+      expect(jobs.find((j) => j.id === created.id)!.targetConfigHash).toBe(newHash);
+    });
+
+    it('ignores stale fehler and does not overwrite renderFehler', () => {
+      const { repo, created } = replanned();
+      const result = repo.setStoryRenderState(created.id, { renderStatus: 'fehler', renderFehler: 'ffmpeg failed', renderFortschritt: null, expectedConfigHash: OLD });
+      expect(result.updated).toBe(false);
+      expect(result.story).toMatchObject({ renderStatus: 'geplant' });
+      expect(result.story!.renderFehler ?? null).toBeNull();
+      expect(repo.getStoryRecord(created.id)!.renderFehler ?? null).toBeNull();
+      expect(repo.getStoryById(created.id)).toMatchObject({ renderStatus: 'geplant' });
+      expect(repo.listPendingStoryRenderJobs().map((j) => j.id)).toContain(created.id);
+    });
+
+    it('applies updates whose expectedConfigHash matches the current target', () => {
+      const { repo, created, newHash } = replanned();
+      const ok = repo.setStoryRenderState(created.id, { renderStatus: 'laeuft', renderFortschritt: 5, expectedConfigHash: newHash });
+      expect(ok.updated).toBe(true);
+      expect(ok.story).toMatchObject({ renderStatus: 'laeuft', renderFortschritt: 5 });
+      const failed = repo.setStoryRenderState(created.id, { renderStatus: 'fehler', renderFehler: 'boom', expectedConfigHash: newHash });
+      expect(failed.updated).toBe(true);
+      expect(failed.story).toMatchObject({ renderStatus: 'fehler', renderFehler: 'boom' });
+    });
+
+    it.each(['blocked', 'expired'] as const)('ignores guarded laeuft/fehler updates for %s stories', (status) => {
+      const repo = setup();
+      const channel = repo.findChannelByHandle('design_hsbi')!;
+      const created = repo.upsertDiscoveredStory(story(channel.id, 'm1')).story;
+      db!.prepare('UPDATE instagram_stories SET status = ? WHERE id = ?').run(status, created.id);
+      const before = repo.getStoryById(created.id)!;
+
+      const progress = repo.setStoryRenderState(created.id, { renderStatus: 'laeuft', renderFortschritt: 50, expectedConfigHash: OLD });
+      expect(progress.updated).toBe(false);
+      expect(progress.story).toEqual(before);
+      const failure = repo.setStoryRenderState(created.id, { renderStatus: 'fehler', renderFehler: 'x', expectedConfigHash: OLD });
+      expect(failure.updated).toBe(false);
+      expect(repo.getStoryById(created.id)).toEqual(before);
+      expect(before.renderStatus).toBe('geplant');
+    });
+
+    it('distinguishes a missing story from a guarded no-op and keeps unguarded writes working', () => {
+      const repo = setup();
+      expect(repo.setStoryRenderState('missing', { renderStatus: 'laeuft', expectedConfigHash: OLD })).toEqual({ updated: false, story: null });
+      expect(repo.setStoryRenderState('missing', { renderStatus: 'laeuft' })).toEqual({ updated: false, story: null });
+      const channel = repo.findChannelByHandle('design_hsbi')!;
+      const created = repo.upsertDiscoveredStory(story(channel.id, 'm1')).story;
+      const unguarded = repo.setStoryRenderState(created.id, { renderStatus: 'laeuft', renderFortschritt: 1 });
+      expect(unguarded.updated).toBe(true);
+      expect(unguarded.story).toMatchObject({ renderStatus: 'laeuft', renderFortschritt: 1 });
+      expect(repo.setStoryRenderState(created.id, {}).updated).toBe(false);
+    });
+  });
+
   it('listPlayableStoryRenderIds filters and orders by channel then post time', () => {
     const repo = setup();
     const [digital, design, fashion, photo] = ['digital_hsbi', 'design_hsbi', 'fashion_hsbi', 'photography_hsbi']

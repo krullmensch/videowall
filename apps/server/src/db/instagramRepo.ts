@@ -126,6 +126,19 @@ export interface StoryRenderStatePatch {
   renderStatus?: RenderStatus;
   renderFortschritt?: number | null;
   renderFehler?: string | null;
+  /**
+   * Config hash the reporting render job was started with. When given, the patch is only applied
+   * if the story is still `active` and its `target_config_hash` equals this value, so progress or
+   * errors of a stale job cannot overwrite a newer `geplant` plan.
+   */
+  expectedConfigHash?: string;
+}
+
+export interface SetStoryRenderStateResult {
+  /** `true` when the patch was written; `false` when the story is missing or the guard rejected it. */
+  updated: boolean;
+  /** Current story (unchanged when `updated` is false); `null` only when the story does not exist. */
+  story: InstagramStory | null;
 }
 
 export interface PromoteRenderedStoryInput {
@@ -565,18 +578,29 @@ export class InstagramRepo {
     })();
   }
 
-  setStoryRenderState(id: string, patch: StoryRenderStatePatch): InstagramStory | null {
+  /**
+   * Update render progress/status/error. Without `patch.expectedConfigHash` the patch is applied
+   * unconditionally. With it, the write is a single guarded UPDATE that only matches while the
+   * story is `active` and still targets that hash; otherwise nothing is written and `updated` is
+   * `false` (a re-planned `geplant` target or a blocked/expired story stays untouched).
+   * `story === null` means the story does not exist; `story !== null && !updated` means ignored.
+   */
+  setStoryRenderState(id: string, patch: StoryRenderStatePatch): SetStoryRenderStateResult {
     const assignments: string[] = [];
     const values: unknown[] = [];
     if (patch.renderStatus !== undefined) { assignments.push('render_status = ?'); values.push(patch.renderStatus); }
     if (patch.renderFortschritt !== undefined) { assignments.push('render_fortschritt = ?'); values.push(patch.renderFortschritt); }
     if (patch.renderFehler !== undefined) { assignments.push('render_fehler = ?'); values.push(patch.renderFehler); }
+    let updated = false;
     if (assignments.length) {
-      this.db
-        .prepare(`UPDATE instagram_stories SET ${assignments.join(', ')}, updated_at = ? WHERE id = ?`)
-        .run(...values, this.now().toISOString(), id);
+      const guard = patch.expectedConfigHash !== undefined ? " AND status = 'active' AND target_config_hash = ?" : '';
+      const params = patch.expectedConfigHash !== undefined ? [patch.expectedConfigHash] : [];
+      updated = this.db
+        .prepare(`UPDATE instagram_stories SET ${assignments.join(', ')}, updated_at = ? WHERE id = ?${guard}`)
+        .run(...values, this.now().toISOString(), id, ...params).changes > 0;
     }
-    return this.publicById(id);
+    const story = this.publicById(id);
+    return { updated, story };
   }
 
   /**
