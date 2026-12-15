@@ -53,6 +53,10 @@ export interface Clip {
   inPunkt?: number;
   einpassung: ClipEinpassung;
   versatz?: Versatz;
+  /** Freie Verschiebung des Mediums in Wand-Pixeln (Leinwand inkl. Stege), relativ zur eingepassten Position. */
+  verschiebung?: Versatz;
+  /** Drehung in Grad im Uhrzeigersinn um die Mitte des Mediums, normalisiert auf -180..180. */
+  drehung?: number;
 }
 
 export interface Timeline {

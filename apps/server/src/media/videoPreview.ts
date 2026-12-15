@@ -22,6 +22,34 @@ export type PreviewState =
   | { status: 'processing' }
   | { status: 'failed'; fallbackPath: string; fallbackMimeType: string };
 
+/** Lightweight preview status for UI polling (`GET /api/assets/:assetId/preview/status`). */
+export interface PreviewStatusInfo {
+  status: PreviewState['status'];
+  /** 0-100 while `processing` and the encode has started with a known duration; absent otherwise (e.g. queued). */
+  progress?: number;
+}
+
+/**
+ * Parse one chunk of `ffmpeg -progress` key=value output and return the latest encoded position in seconds,
+ * or null when the chunk contains no usable time. Both `out_time_us` and `out_time_ms` are microseconds in ffmpeg.
+ */
+export function parseProgressSeconds(chunk: string): number | null {
+  let latest: number | null = null;
+  for (const line of chunk.split(/\r?\n/)) {
+    const m = /^out_time_(?:us|ms)=(-?\d+)\s*$/.exec(line.trim());
+    if (!m) continue;
+    const us = Number(m[1]);
+    if (Number.isFinite(us) && us >= 0) latest = us / 1_000_000;
+  }
+  return latest;
+}
+
+/** Convert an encoded position into a clamped integer percentage (0-99 while running; 100 is reserved for done). */
+export function progressPercent(seconds: number, durationSec: number | undefined): number | undefined {
+  if (!durationSec || !Number.isFinite(durationSec) || durationSec <= 0) return undefined;
+  return Math.max(0, Math.min(99, Math.floor((seconds / durationSec) * 100)));
+}
+
 export interface VideoPreviewServiceOptions {
   storage: MediaStorage;
   ffmpegBin?: string;
@@ -85,6 +113,7 @@ export class VideoPreviewService {
   private readonly activeChildren = new Set<ChildProcess>();
   private readonly assetChildren = new Map<string, Set<ChildProcess>>();
   private readonly posterInFlight = new Map<string, Promise<string | null>>();
+  private readonly progress = new Map<string, number>();
 
   private queue: Array<{ asset: Asset; meta: VideoStreamMeta }> = [];
   private running = false;
@@ -164,6 +193,19 @@ export class VideoPreviewService {
     return { status: 'processing' };
   }
 
+  /** Return the current proxy status plus encode progress, triggering lazy generation like `resolvePreview`. */
+  async resolveStatus(asset: Asset): Promise<PreviewStatusInfo> {
+    const state = await this.resolvePreview(asset);
+    if (state.status !== 'processing') return { status: state.status };
+    const progress = this.progress.get(asset.id);
+    return progress === undefined ? { status: 'processing' } : { status: 'processing', progress };
+  }
+
+  /** Current encode progress (0-99) for an asset whose proxy is being generated, if known. */
+  getProgress(assetId: string): number | undefined {
+    return this.progress.get(assetId);
+  }
+
   /** Return the path to a JPEG first-frame poster for a video asset, extracting it on demand. */
   async resolvePoster(asset: Asset): Promise<string | null> {
     if (asset.typ !== 'video' || this.closed || this.deleted.has(asset.id)) return null;
@@ -228,6 +270,7 @@ export class VideoPreviewService {
     this.deleted.add(assetId);
     this.queue = this.queue.filter((item) => item.asset.id !== assetId);
     this.inFlight.delete(assetId);
+    this.progress.delete(assetId);
     this.directPass.delete(assetId);
     this.failed.delete(assetId);
 
@@ -259,6 +302,7 @@ export class VideoPreviewService {
     }
     this.activeChildren.clear();
     this.assetChildren.clear();
+    this.progress.clear();
     try {
       for (const entry of readdirSync(this.storage.videoPreviewsDir)) {
         if (entry.includes('.tmp-')) {
@@ -288,6 +332,7 @@ export class VideoPreviewService {
           await this.generateProxy(next.asset, next.meta);
         } finally {
           this.inFlight.delete(next.asset.id);
+          this.progress.delete(next.asset.id);
         }
       }
     } finally {
@@ -310,7 +355,14 @@ export class VideoPreviewService {
     if (existsSync(proxyPath)) return;
 
     const tmpPath = join(this.storage.videoPreviewsDir, `${asset.id}.tmp-${process.pid}-${++this.seq}.mp4`);
+    const durationSec = asset.dauer;
+    const onProgress = (seconds: number) => {
+      const pct = progressPercent(seconds, durationSec);
+      if (pct === undefined || this.closed || this.deleted.has(asset.id) || !this.inFlight.has(asset.id)) return;
+      if (pct > (this.progress.get(asset.id) ?? -1)) this.progress.set(asset.id, pct);
+    };
     try {
+      if (progressPercent(0, durationSec) !== undefined) this.progress.set(asset.id, 0);
       let remuxed = false;
       if (isFastRemuxable(meta)) {
         try {
@@ -330,7 +382,7 @@ export class VideoPreviewService {
             '-f',
             'mp4',
             tmpPath,
-          ]);
+          ], onProgress);
           remuxed = true;
         } catch {
           rmSync(tmpPath, { force: true });
@@ -339,6 +391,7 @@ export class VideoPreviewService {
       }
 
       if (!remuxed) {
+        if (this.progress.has(asset.id)) this.progress.set(asset.id, 0);
         await this.spawnFfmpeg(asset.id, [
           '-y',
           '-v',
@@ -371,7 +424,7 @@ export class VideoPreviewService {
           '-f',
           'mp4',
           tmpPath,
-        ]);
+        ], onProgress);
       }
 
       if (!this.closed && !this.deleted.has(asset.id) && existsSync(sourcePath) && existsSync(tmpPath)) {
@@ -408,12 +461,25 @@ export class VideoPreviewService {
     };
   }
 
-  private spawnFfmpeg(assetId: string, args: string[]): Promise<void> {
+  private spawnFfmpeg(assetId: string, args: string[], onProgress?: (seconds: number) => void): Promise<void> {
     if (this.closed || this.deleted.has(assetId)) {
       return Promise.reject(new Error('Abgebrochen.'));
     }
     return new Promise((resolvePromise, rejectPromise) => {
-      const child = spawn(this.ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const fullArgs = onProgress ? ['-progress', 'pipe:1', '-nostats', ...args] : args;
+      const child = spawn(this.ffmpegBin, fullArgs, { stdio: ['ignore', onProgress ? 'pipe' : 'ignore', 'pipe'] });
+      if (onProgress) {
+        let pending = '';
+        child.stdout?.on('data', (chunk: Buffer) => {
+          pending += chunk.toString('utf8');
+          const cut = pending.lastIndexOf('\n');
+          if (cut < 0) return;
+          const complete = pending.slice(0, cut);
+          pending = pending.slice(cut + 1);
+          const seconds = parseProgressSeconds(complete);
+          if (seconds !== null) onProgress(seconds);
+        });
+      }
       let stderr = '';
       child.stderr?.on('data', (chunk: Buffer) => {
         if (stderr.length < 4096) stderr += chunk.toString('utf8');

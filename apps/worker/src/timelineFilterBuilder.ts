@@ -61,13 +61,27 @@ export function buildBeitragFilterPlan(
     const layout = resolveClipLayout(clip, sourceSize, job.bezelPx);
     const scaledW = Math.max(2, Math.round(layout.destRect.width));
     const scaledH = Math.max(2, Math.round(layout.destRect.height));
-    const destLeft = Math.round(layout.destRect.x);
-    const destTop = Math.round(layout.destRect.y);
+    // Rotation (clockwise degrees, same as canvas ctx.rotate) turns the scaled frame around its center
+    // into an integer bounding box; crop/overlay math then works on that box instead of the scaled frame.
+    const rotated = layout.drehung !== 0;
+    const rad = (layout.drehung * Math.PI) / 180;
+    const boxW = rotated
+      ? Math.max(2, Math.round(Math.abs(scaledW * Math.cos(rad)) + Math.abs(scaledH * Math.sin(rad))))
+      : scaledW;
+    const boxH = rotated
+      ? Math.max(2, Math.round(Math.abs(scaledW * Math.sin(rad)) + Math.abs(scaledH * Math.cos(rad))))
+      : scaledH;
+    const destLeft = rotated
+      ? Math.round(layout.destRect.x + layout.destRect.width / 2 - boxW / 2)
+      : Math.round(layout.destRect.x);
+    const destTop = rotated
+      ? Math.round(layout.destRect.y + layout.destRect.height / 2 - boxH / 2)
+      : Math.round(layout.destRect.y);
 
     const ox = Math.max(layout.clipRect.x, destLeft);
     const oy = Math.max(layout.clipRect.y, destTop);
-    const visRight = Math.min(layout.clipRect.x + layout.clipRect.width, destLeft + scaledW);
-    const visBottom = Math.min(layout.clipRect.y + layout.clipRect.height, destTop + scaledH);
+    const visRight = Math.min(layout.clipRect.x + layout.clipRect.width, destLeft + boxW);
+    const visBottom = Math.min(layout.clipRect.y + layout.clipRect.height, destTop + boxH);
     const visW = visRight - ox;
     const visH = visBottom - oy;
     if (visW <= 0 || visH <= 0) {
@@ -81,7 +95,11 @@ export function buildBeitragFilterPlan(
     const cropY = oy - destTop;
     // Convert clip to rgba right after scale so odd dimensions / crop offsets never trigger yuv420p alignment errors.
     const filters = [`[${inputIdx}:v]scale=${scaledW}:${scaledH}`, 'format=rgba'];
-    if (cropX > 0 || cropY > 0 || visW < scaledW || visH < scaledH) {
+    if (rotated) {
+      // Transparent fill so the uncovered corners show the layers below (black wall background by default).
+      filters.push(`rotate=a=${rad.toFixed(6)}:ow=${boxW}:oh=${boxH}:c=black@0`);
+    }
+    if (cropX > 0 || cropY > 0 || visW < boxW || visH < boxH) {
       filters.push(`crop=${visW}:${visH}:${cropX}:${cropY}`);
     }
 

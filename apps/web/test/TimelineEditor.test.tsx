@@ -53,7 +53,7 @@ describe('TimelineEditor', () => {
     const onChange = vi.fn();
     render(<TimelineEditor timeline={empty} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />);
 
-    await user.click(screen.getByRole('button', { name: 'Vorlagen' }));
+    await user.click(screen.getByRole('button', { name: 'Layout-Vorlagen' }));
     await user.click(await screen.findByRole('menuitem', { name: /Querformat über alle drei verteilen/i }));
 
     expect(onChange).toHaveBeenCalledTimes(1);
@@ -77,7 +77,7 @@ describe('TimelineEditor', () => {
     const assets = [asset('a1', 'video', 12), asset('a2'), asset('a3', 'video', 20)];
     render(<TimelineEditor timeline={empty} assets={assets} bezelPx={99} onChange={onChange} />);
 
-    await user.click(screen.getByRole('button', { name: 'Vorlagen' }));
+    await user.click(screen.getByRole('button', { name: 'Layout-Vorlagen' }));
     await user.click(await screen.findByRole('menuitem', { name: /Drei Hochformate nebeneinander/i }));
 
     const next: Timeline = onChange.mock.calls[0][0];
@@ -153,7 +153,7 @@ describe('TimelineEditor', () => {
       clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen' }],
     };
     render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} readOnly />);
-    expect(screen.queryByRole('button', { name: 'Vorlagen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Layout-Vorlagen' })).toBeNull();
     await user.click(screen.getByText('a1.png'));
     expect(screen.queryByRole('button', { name: 'Clip entfernen' })).toBeNull();
     expect(screen.queryByLabelText('Startzeit (Sekunden)')).toBeNull();

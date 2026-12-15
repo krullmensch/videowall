@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Asset } from '@videowand/shared';
-import { MediaImage, Movie, Trash, Upload } from 'iconoir-react';
+import { Check, MediaImage, Movie, Trash, Upload, WarningTriangle } from 'iconoir-react';
 import { ApiError, uploadAssetWithTus } from '../api/client';
+import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
+import { canPlayOriginalDirectly, fasterBrowserHint, fileTypeLabel } from '../lib/browserPlayback';
 import { cn, ui } from '../lib/ui';
+import { PreviewProgressBar } from './PreviewProgressBar';
+import { showToast } from './ui/Toaster';
+
+let browserHintShown = false;
 
 const ASSET_MIME = 'application/x-videowand-asset';
 
@@ -34,6 +40,70 @@ function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds - m * 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** Proxy/preview generation state for a video asset row: progress while processing, warning on failure. */
+function AssetPreviewState({ asset }: { asset: Asset }) {
+  const { status, progress } = useVideoPreviewStatus(asset.typ === 'video' ? asset.id : null);
+  const playsDirectly = canPlayOriginalDirectly(asset);
+  const hint = fasterBrowserHint(asset);
+
+  // Einmal pro Seitenaufruf darauf hinweisen, dass ein anderer Browser nicht auf die Konvertierung warten müsste.
+  useEffect(() => {
+    if (status !== 'processing' || !hint || browserHintShown) return;
+    browserHintShown = true;
+    showToast({
+      id: 'faster-browser-hint',
+      title: 'Upload fertig – Vorschau wird konvertiert',
+      body: `Dein Browser kann ${fileTypeLabel(asset)}-Dateien nicht direkt abspielen, deshalb erstellt der Server eine Vorschau-Kopie. ${hint}`,
+      durationMs: 12000,
+    });
+  }, [status, hint, asset]);
+
+  if (status === 'processing') {
+    const queued = typeof progress !== 'number';
+    const phase = playsDirectly
+      ? 'Spielt direkt ab · Kopie für andere Browser'
+      : queued
+        ? 'Wartet auf Konvertierung…'
+        : 'Vorschau wird konvertiert';
+    return (
+      <div className="mt-1.5 flex flex-col gap-1" data-testid="asset-preview-processing">
+        <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-sky-300">
+          <span className="flex min-w-0 items-center gap-1">
+            <Check className="size-3 shrink-0 text-emerald-400" aria-hidden="true" />
+            <span className="shrink-0 text-emerald-300">Hochgeladen</span>
+            <span className="text-zinc-600" aria-hidden="true">·</span>
+            <span className="truncate">{phase}</span>
+          </span>
+          {!queued && <span className="font-mono tabular-nums">{Math.round(progress ?? 0)} %</span>}
+        </div>
+        <PreviewProgressBar
+          progress={progress}
+          label={`Vorschau für ${asset.originalName} wird konvertiert`}
+          className={playsDirectly ? 'opacity-50' : undefined}
+        />
+        <p className="text-[10px] leading-snug text-zinc-500">
+          {playsDirectly
+            ? 'Dein Browser spielt das Original ab. Der Server erstellt nebenbei eine H.264-Kopie.'
+            : `${fileTypeLabel(asset)} läuft nicht in jedem Browser, deshalb erstellt der Server eine H.264-Vorschau. Der Upload selbst ist schon fertig.`}
+        </p>
+      </div>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <p
+        className="mt-1.5 flex items-center gap-1 text-[11px] text-amber-300"
+        data-testid="asset-preview-failed"
+        title="Die Browser-Vorschau konnte nicht erstellt werden. Der Export auf die Videowand funktioniert trotzdem."
+      >
+        <WarningTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="truncate">Vorschau fehlgeschlagen (Export funktioniert)</span>
+      </p>
+    );
+  }
+  return null;
 }
 
 export function MediaLibrary({
@@ -209,7 +279,11 @@ export function MediaLibrary({
       {uploads.map((u) => (
         <div key={u.name} className="flex flex-col gap-1 rounded-md border border-white/10 bg-[#111114] p-2">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="truncate text-zinc-200">{u.name}</span>
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="shrink-0 font-medium text-zinc-400">Wird hochgeladen</span>
+              <span className="text-zinc-600" aria-hidden="true">·</span>
+              <span className="truncate text-zinc-200">{u.name}</span>
+            </span>
             <span className="ml-2 font-mono text-zinc-400 tabular-nums">{Math.round(u.percent)} %</span>
           </div>
           <div
@@ -269,6 +343,7 @@ export function MediaLibrary({
                       ? ` · ${formatDuration(asset.dauer)}`
                       : ''}
                   </p>
+                  <AssetPreviewState asset={asset} />
                 </div>
                 {!readOnly && onDeleteAsset && (
                   <button

@@ -62,7 +62,10 @@ describe('tus uploads', () => {
     expect(a.dauer).toBeLessThan(1.2);
     const ranged = await fetch(`${base}/api/assets/${assetId}/file`, { headers: { Range: 'bytes=0-15' } });
     expect(ranged.status).toBe(206);
-    expect(Buffer.from(await ranged.arrayBuffer()).equals(buf.subarray(0, 16))).toBe(true);
+    expect(Buffer.from(await ranged.arrayBuffer()).equals(buf.subarray(0, 16))).toBe(true);    const status = await fetch(`${base}/api/assets/${assetId}/preview/status`);
+    expect(status.status).toBe(200);
+    expect(await status.json()).toEqual({ status: 'direct' });
+    expect((await fetch(`${base}/api/assets/missing/preview/status`)).status).toBe(404);
   });
 
   it('uploads a PNG as bild', async () => {
@@ -139,6 +142,21 @@ describe('tus uploads', () => {
     expect(posterBuf[0]).toBe(0xff);
     expect(posterBuf[1]).toBe(0xd8);
     expect(posterBuf[2]).toBe(0xff);
+
+    let statusBody: { status: string; progress?: number } = { status: 'processing' };
+    for (let i = 0; i < 40 && statusBody.status === 'processing'; i++) {
+      const sres = await fetch(`${base}/api/assets/${assetId}/preview/status`);
+      expect(sres.status).toBe(200);
+      statusBody = (await sres.json()) as typeof statusBody;
+      if (statusBody.status === 'processing') {
+        if (statusBody.progress !== undefined) {
+          expect(statusBody.progress).toBeGreaterThanOrEqual(0);
+          expect(statusBody.progress).toBeLessThanOrEqual(99);
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    expect(statusBody).toEqual({ status: 'ready' });
 
     let previewRes: Response | null = null;
     for (let i = 0; i < 40; i++) {

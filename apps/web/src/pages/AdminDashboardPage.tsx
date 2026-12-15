@@ -14,7 +14,6 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  Cpu,
   Download,
   Drag,
   Erase,
@@ -25,8 +24,6 @@ import {
   LogOut,
   MailIn,
   MoreHoriz,
-  NavArrowDown,
-  NavArrowUp,
   Play,
   PlaylistPlay,
   PlaylistPlus,
@@ -64,7 +61,7 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { cn, ui } from '../lib/ui';
 import { AdminLoginPage } from './AdminLoginPage';
 
-type TabKey = 'jetzt' | 'eingang' | 'warteschlange' | 'render' | 'instagram' | 'einstellungen';
+type TabKey = 'uebersicht' | 'archiv' | 'instagram' | 'einstellungen';
 
 const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   invalid_state: 'Die Anmeldung ist abgelaufen oder ungültig. Bitte erneut versuchen.',
@@ -93,19 +90,61 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function renderStatusInfo(b: Beitrag): { label: string; dot: string } {
+/** Zusammengefasster Status eines Beitrags in der Warteschlange (Render-Pipeline + Bereitschaft). */
+function pipelineStatus(b: Beitrag): { label: string; dot: string } {
+  switch (b.renderStatus) {
+    case 'laeuft':
+      return { label: 'Wird gerendert', dot: 'bg-sky-400' };
+    case 'fertig':
+      return { label: 'Bereit', dot: 'bg-emerald-400' };
+    case 'fehler':
+      return { label: 'Render-Fehler', dot: 'bg-red-400' };
+    default:
+      return { label: 'Muss gerendert werden', dot: 'bg-amber-400' };
+  }
+}
+
+/** Wann der Render-Job läuft (nur für noch nicht fertig gerenderte Beiträge). */
+function renderPlanText(b: Beitrag, start: string, ende: string): string | null {
   switch (b.renderStatus) {
     case 'geplant':
-      return { label: b.sofortRendern ? 'Sofort geplant' : 'Geplant (Nachtfenster)', dot: 'bg-amber-400' };
-    case 'laeuft':
-      return { label: 'Läuft', dot: 'bg-sky-400' };
-    case 'fertig':
-      return { label: 'Fertig', dot: 'bg-emerald-400' };
-    case 'fehler':
-      return { label: 'Fehler', dot: 'bg-red-400' };
+      return b.sofortRendern ? 'Sofort geplant' : `Geplant im Nachtfenster ${start}–${ende} Uhr`;
+    case 'ausstehend':
+      return 'Wartet auf Einplanung';
     default:
-      return { label: 'Ausstehend', dot: 'bg-zinc-500' };
+      return null;
   }
+}
+
+function formatClock(ms: number): string {
+  return new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+}
+
+/**
+ * Schätzt den frühesten nächsten Abspielzeitpunkt jedes Warteschlangen-Eintrags.
+ * Reguläre Beiträge laufen in Warteschlangen-Reihenfolge in Schleife; Instagram-Stories
+ * werden dazwischen eingefügt und verschieben die Zeiten nur nach hinten — daher „frühestens“.
+ * Ohne laufenden Warteschlangen-Beitrag als Anker (z. B. während einer Story) gibt es keine Schätzung.
+ */
+function estimateQueueStarts(
+  queue: { beitrag: Beitrag }[],
+  currentId: string | null,
+  positionSeconds: number,
+  heartbeatMs: number,
+  nowMs: number,
+): Map<string, number> {
+  const starts = new Map<string, number>();
+  const n = queue.length;
+  const currentIdx = currentId ? queue.findIndex((q) => q.beitrag.id === currentId) : -1;
+  if (currentIdx < 0 || Number.isNaN(heartbeatMs)) return starts;
+  // Die Position stammt vom letzten Lebenszeichen, daher von dort aus hochrechnen.
+  let t = Math.max(nowMs, heartbeatMs + Math.max(0, queue[currentIdx].beitrag.dauer - positionSeconds) * 1000);
+  for (let k = 1; k < n; k++) {
+    const b = queue[(currentIdx + k) % n].beitrag;
+    starts.set(b.id, t);
+    t += Math.max(0, b.dauer) * 1000;
+  }
+  return starts;
 }
 
 const ARCHIV_STATUS_LABELS: Record<ArchivStatus, { label: string; dot: string }> = {
@@ -122,11 +161,9 @@ export function AdminDashboardPage() {
   const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>('checking');
   const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
-  const [tab, setTab] = useState<TabKey>(() => (searchParams.get('tab') === 'instagram' ? 'instagram' : 'jetzt'));
+  const [tab, setTab] = useState<TabKey>(() => (searchParams.get('tab') === 'instagram' ? 'instagram' : 'uebersicht'));
   const [selectedEingangId, setSelectedEingangId] = useState<string | null>(null);
   const [eingangPreviewOpen, setEingangPreviewOpen] = useState(false);
-  const [readyOpen, setReadyOpen] = useState(true);
-  const [archiveOpen, setArchiveOpen] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<Beitrag | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -159,7 +196,7 @@ export function AdminDashboardPage() {
     setRotations([...e.drehungProMonitor] as [MonitorRotation, MonitorRotation, MonitorRotation]);
   }, []);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (opts?: { silent?: boolean }) => {
     try {
       const data = await getDashboard();
       setDashboard(data);
@@ -167,7 +204,8 @@ export function AdminDashboardPage() {
         syncSettings(data);
       }
       setRefreshKey((k) => k + 1);
-      setError(null);
+      // Hintergrund-Polling darf Fehlermeldungen von Aktionen nicht wegwischen.
+      if (!opts?.silent) setError(null);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthState('unauthenticated');
@@ -216,12 +254,13 @@ export function AdminDashboardPage() {
 
   useEffect(() => {
     if (authState !== 'authenticated') return;
-    if (tab !== 'jetzt' && tab !== 'render') return;
+    // Kein Polling, solange die Eingang-Vorschau offen ist: sonst bekäme der Editor alle 5 s neue Props.
+    if (tab !== 'uebersicht' || eingangPreviewOpen) return;
     const timer = setInterval(() => {
-      void loadDashboard();
+      void loadDashboard({ silent: true });
     }, 5_000);
     return () => clearInterval(timer);
-  }, [authState, tab, loadDashboard]);
+  }, [authState, tab, eingangPreviewOpen, loadDashboard]);
 
   // Ersten Eingang automatisch selektieren, falls aktuell keiner gültig ausgewählt ist
   useEffect(() => {
@@ -318,6 +357,10 @@ export function AdminDashboardPage() {
   const currentQueueIds = dashboard.queue.map((q) => q.beitrag.id);
   const queueIdSet = new Set(currentQueueIds);
   const unqueuedFinished = finishedBeitraege.filter((b) => !queueIdSet.has(b.id));
+  const PENDING_ORDER: Record<string, number> = { laeuft: 0, geplant: 1, ausstehend: 2, fehler: 3 };
+  const unqueuedPending = dashboard.renderListe
+    .filter((b) => b.renderStatus !== 'fertig' && !queueIdSet.has(b.id))
+    .sort((a, b) => (PENDING_ORDER[a.renderStatus] ?? 9) - (PENDING_ORDER[b.renderStatus] ?? 9));
   const { playerStatus, aktuellerBeitrag, aktuelleStory, online } = dashboard.jetztLaeuft;
   const playbackDuration = aktuelleStory?.dauer ?? aktuellerBeitrag?.dauer ?? 0;
   const playbackPos = playerStatus?.positionSeconds ?? 0;
@@ -325,26 +368,130 @@ export function AdminDashboardPage() {
     playbackDuration > 0 ? Math.min(100, Math.max(0, (playbackPos / playbackDuration) * 100)) : 0;
   const selectedEingang =
     dashboard.eingang.find((e) => e.beitrag.id === selectedEingangId) ?? dashboard.eingang[0] ?? null;
+  const { renderFensterStart: fensterStart, renderFensterEnde: fensterEnde } = dashboard.einstellungen;
+  const currentPlayingId = playerStatus?.currentBeitragId ?? null;
+  const queueStarts = online
+    ? estimateQueueStarts(
+        dashboard.queue,
+        currentPlayingId,
+        playbackPos,
+        playerStatus ? Date.parse(playerStatus.updatedAt) : Number.NaN,
+        Date.now(),
+      )
+    : new Map<string, number>();
+  const nextUp = dashboard.queue
+    .map((q) => q.beitrag)
+    .filter((b) => queueStarts.has(b.id))
+    .sort((a, b) => queueStarts.get(a.id)! - queueStarts.get(b.id)!)[0];
+
+  const allBeitraege = [...dashboard.queue.map((q) => q.beitrag), ...dashboard.renderListe];
+  const countBy = (pred: (b: Beitrag) => boolean) => new Set(allBeitraege.filter(pred).map((b) => b.id)).size;
+  const mussRendernCount = countBy((b) => b.renderStatus === 'ausstehend' || b.renderStatus === 'geplant');
+  const wirdGerendertCount = countBy((b) => b.renderStatus === 'laeuft');
+  const bereitCount = countBy((b) => b.renderStatus === 'fertig');
+  const fehlerCount = countBy((b) => b.renderStatus === 'fehler');
+  const archivCount = dashboard.archivierte.length + dashboard.abgelehnte.length;
 
   const navItems: { key: TabKey; label: string; count?: number; icon: typeof AntennaSignal }[] = [
-    { key: 'jetzt', label: 'Jetzt läuft', icon: AntennaSignal },
-    { key: 'eingang', label: `Eingang (${dashboard.eingang.length})`, count: dashboard.eingang.length, icon: MailIn },
-    {
-      key: 'warteschlange',
-      label: `Warteschlange (${dashboard.queue.length})`,
-      count: dashboard.queue.length,
-      icon: PlaylistPlay,
-    },
-    {
-      key: 'render',
-      label: `Render-Status (${dashboard.renderListe.length})`,
-      count: dashboard.renderListe.length,
-      icon: Cpu,
-    },
+    { key: 'uebersicht', label: 'Übersicht', icon: PlaylistPlay },
+    { key: 'archiv', label: `Archiv & Abgelehnt (${archivCount})`, count: archivCount, icon: Archive },
     { key: 'instagram', label: 'Instagram Stories', icon: Instagram },
     { key: 'einstellungen', label: 'Einstellungen', icon: Settings },
   ];
   const vorschauLabel = eingangPreviewOpen ? 'Vorschau schließen' : 'Vorschau ansehen';
+
+  /** Status-Badge, Zeitplan, Fortschritt und Fehler eines Beitrags in der Warteschlange. */
+  const renderPipeline = (b: Beitrag, inQueue: boolean) => {
+    const info = pipelineStatus(b);
+    const plan = renderPlanText(b, fensterStart, fensterEnde);
+    const start = queueStarts.get(b.id);
+    const isLive = currentPlayingId === b.id;
+    return (
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={ui.badge}>
+            <span className={cn('size-1.5 rounded-full', info.dot)} aria-hidden="true" />
+            <span>{info.label}</span>
+          </span>
+          {isLive && (
+            <span className={ui.badge}>
+              <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              Läuft gerade
+            </span>
+          )}
+          {dashboard.einstellungen.notfallBeitragId === b.id && (
+            <span className={ui.badge}>
+              <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+              Notfall
+            </span>
+          )}
+        </div>
+        <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-zinc-400">
+          {plan && <span>Render: {plan}</span>}
+          {inQueue && !isLive && start !== undefined && (
+            <span title="Geschätzt aus der Warteschlangen-Reihenfolge; eingeschobene Instagram-Stories verschieben die Zeit nach hinten.">
+              Abspielen: <span className="font-mono tabular-nums">frühestens ca. {formatClock(start)} Uhr</span>
+            </span>
+          )}
+          {inQueue && !isLive && start === undefined && (
+            <span>
+              {online
+                ? 'Abspielzeit wird berechnet, sobald ein Warteschlangen-Beitrag läuft'
+                : 'Abspielzeit unbekannt (Player offline)'}
+            </span>
+          )}
+          {!inQueue && b.renderStatus === 'fertig' && <span>Noch nicht für die Wiedergabe eingeplant</span>}
+        </p>
+        {b.renderStatus === 'laeuft' && (
+          <div className="flex items-center gap-2">
+            <div
+              className="h-1 w-28 overflow-hidden rounded-full bg-white/10"
+              aria-label={`Fortschritt ${Math.round(b.renderFortschritt ?? 0)} Prozent`}
+            >
+              <div
+                className="h-full bg-white"
+                style={{ width: `${Math.min(100, Math.max(0, b.renderFortschritt ?? 0))}%` }}
+              />
+            </div>
+            <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+              {Math.round(b.renderFortschritt ?? 0)} %
+            </span>
+          </div>
+        )}
+        {b.renderStatus === 'fehler' && b.renderFehler && (
+          <p className="text-[11px] text-red-400">{b.renderFehler}</p>
+        )}
+      </div>
+    );
+  };
+
+  const renderActionButton = (b: Beitrag) => {
+    if (b.renderStatus !== 'geplant' && b.renderStatus !== 'fehler') return null;
+    const label = b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern';
+    return (
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        className={ui.secondary}
+        disabled={busy || (b.renderStatus === 'geplant' && b.sofortRendern)}
+        onClick={() => void runAction(() => sofortRendern(b.id), `„${b.titel}“ für sofortiges Rendern vorgemerkt.`)}
+      >
+        <Refresh className="size-3.5" aria-hidden="true" />
+        <span className={ui.srLabel}>{label}</span>
+      </button>
+    );
+  };
+
+  const sectionHeading = (id: string, Icon: typeof AntennaSignal, title: string, count?: number) => (
+    <h2 id={id} className="flex items-center gap-2 text-[15px] font-semibold text-zinc-100">
+      <Icon className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+      <span>{title}</span>
+      {count !== undefined && (
+        <span className="font-mono text-[12px] font-normal text-zinc-500 tabular-nums">{count}</span>
+      )}
+    </h2>
+  );
 
   return (
     <main className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -396,6 +543,7 @@ export function AdminDashboardPage() {
                 onClick={() => setTab(key)}
                 aria-label={label}
                 title={label}
+                aria-current={active ? 'page' : undefined}
                 className={cn(
                   'inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap md:h-9 md:flex-none md:justify-start md:gap-2 md:px-2.5 md:text-[13px]',
                   active
@@ -430,603 +578,508 @@ export function AdminDashboardPage() {
             </div>
           )}
 
-          {/* TAB: Jetzt läuft */}
-          {tab === 'jetzt' && (
-            <section className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-[15px] font-semibold text-zinc-100">Jetzt läuft</h2>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={ui.badge}>
-                    <span className={cn('size-1.5 rounded-full', online ? 'bg-emerald-400' : 'bg-red-400')} aria-hidden="true" />
-                    <span>{online ? 'Online' : 'Offline'}</span>
-                  </span>
-                  <span className={ui.badge}>
-                    <span
-                      className={cn('size-1.5 rounded-full', playerStatus?.ndiActive ? 'bg-emerald-400' : 'bg-zinc-500')}
-                      aria-hidden="true"
-                    />
-                    <span>{playerStatus?.ndiActive ? 'NDI aktiv' : 'NDI inaktiv'}</span>
-                  </span>
-                  {playerStatus && (
-                    <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                      Letztes Lebenszeichen: {new Date(playerStatus.updatedAt).toLocaleString('de-DE')}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {dashboard.kalibrierungAktiv && (
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-2.5 text-[12px] text-amber-200"
-                  role="status"
-                >
-                  <span>Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv.</span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className={ui.secondary}
-                    onClick={() => void runAction(() => setKalibrierung(false), 'Testbild beendet.')}
-                  >
-                    Testbild beenden
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {/* Live-Vorschau */}
-                <div className="rounded-lg border border-white/10 bg-[#050507] p-3">
-                  {playerStatus?.hasPreviewImage ? (
-                    <img
-                      src={`${adminPlayerPreviewUrl}?t=${refreshKey}`}
-                      alt="Live-Vorschau der Videowand"
-                      className="block w-full rounded border border-white/10 bg-black"
-                    />
-                  ) : (
-                    <div className="flex aspect-video items-center justify-center rounded border border-dashed border-white/10 text-[12px] text-zinc-500">
-                      Noch kein Live-Vorschaubild vom Player.
-                    </div>
-                  )}
-                </div>
-
-                {/* Telemetrie & Speicher */}
-                <div className="flex flex-col justify-between gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
-                  <div className="flex flex-col gap-2">
-                    <span className={ui.label}>Aktuelle Ausspielung</span>
-                    {aktuelleStory ? (
-                      <>
-                        <h3 className="text-[15px] font-semibold text-zinc-100">
-                          Instagram Story · @{aktuelleStory.channelHandle}
-                        </h3>
-                        <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
-                          Position: {formatTime(playbackPos)} / {formatTime(aktuelleStory.dauer)}
-                        </p>
-                        <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
-                          <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
-                        </div>
-                      </>
-                    ) : aktuellerBeitrag ? (
-                      <>
-                        <h3 className="text-[15px] font-semibold text-zinc-100">{aktuellerBeitrag.titel}</h3>
-                        <p className="text-[12px] text-zinc-400">
-                          Einreichende Person: <strong className="text-zinc-200">{aktuellerBeitrag.einreicherName}</strong>
-                        </p>
-                        <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
-                          Position: {formatTime(playbackPos)} / {formatTime(aktuellerBeitrag.dauer)}
-                        </p>
-                        <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
-                          <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
-                        </div>
-                      </>
-                    ) : (
-                      <p className="text-[13px] text-zinc-500">Aktuell kein Beitrag gemeldet.</p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-col gap-1 border-t border-white/10 pt-3">
-                    <span className={ui.label}>Speicher</span>
-                    <p className="font-mono text-[12px] text-zinc-300 tabular-nums">
-                      Server-Medien: {formatBytes(dashboard.speicher.serverBytes)}
-                    </p>
-                    <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
-                      Mac-Player:{' '}
-                      {dashboard.speicher.macUsedBytes !== null && dashboard.speicher.macFreeBytes !== null
-                        ? `${formatBytes(dashboard.speicher.macUsedBytes)} belegt · ${formatBytes(dashboard.speicher.macFreeBytes)} frei`
-                        : 'Keine Daten vom Mac'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* TAB: Eingang (Master-Detail) */}
-          {tab === 'eingang' && (
-            <section className="flex flex-col gap-3">
-              <h2 className="text-[15px] font-semibold text-zinc-100">Eingang</h2>
-              {dashboard.eingang.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-white/10 p-6 text-[13px] text-zinc-500">
-                  Keine offenen Einreichungen vorhanden.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_1fr]">
-                  {/* Liste links */}
-                  <ul className="flex flex-col gap-1.5">
-                    {dashboard.eingang.map(({ beitrag }) => {
-                      const isSel = selectedEingang?.beitrag.id === beitrag.id;
-                      return (
-                        <li key={beitrag.id}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedEingangId(beitrag.id);
-                              setEingangPreviewOpen(false);
-                            }}
-                            className={cn(
-                              'flex w-full flex-col gap-0.5 rounded-lg border p-3 text-left transition-colors cursor-pointer',
-                              isSel
-                                ? 'border-white/40 bg-[#111114]'
-                                : 'border-white/10 bg-[#09090b] hover:border-white/20',
-                            )}
-                          >
-                            <span className="truncate text-[13px] font-medium text-zinc-100">{beitrag.titel}</span>
-                            <span className="truncate text-[11px] text-zinc-400">
-                              {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-
-                  {/* Detailansicht rechts */}
-                  {selectedEingang && (
-                    <article className="flex flex-col gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <h3 className="text-[15px] font-semibold text-zinc-100">{selectedEingang.beitrag.titel}</h3>
-                          <p className="mt-0.5 text-[12px] text-zinc-400">
-                            Von <strong className="text-zinc-200">{selectedEingang.beitrag.einreicherName}</strong>
-                            {selectedEingang.beitrag.kontakt ? ` (${selectedEingang.beitrag.kontakt})` : ''} · Dauer:{' '}
-                            <span className="font-mono tabular-nums">{selectedEingang.beitrag.dauer.toFixed(1)} s</span> ·{' '}
-                            {new Date(selectedEingang.beitrag.erstelltAm).toLocaleString('de-DE')}
-                          </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            aria-label={vorschauLabel}
-                            title={vorschauLabel}
-                            className={ui.secondary}
-                            onClick={() => setEingangPreviewOpen((v) => !v)}
-                          >
-                            {eingangPreviewOpen ? (
-                              <EyeClosed className="size-3.5" aria-hidden="true" />
-                            ) : (
-                              <Eye className="size-3.5" aria-hidden="true" />
-                            )}
-                            <span className={ui.srLabel}>{vorschauLabel}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={ui.primary}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(
-                                () => freigeben(selectedEingang.beitrag.id),
-                                `„${selectedEingang.beitrag.titel}“ freigegeben.`,
-                              )
-                            }
-                          >
-                            <Check className="size-3.5" aria-hidden="true" />
-                            <span>Freigeben</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={ui.dangerGhost}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(
-                                () => ablehnen(selectedEingang.beitrag.id),
-                                `„${selectedEingang.beitrag.titel}“ abgelehnt.`,
-                              )
-                            }
-                          >
-                            <Xmark className="size-3.5" aria-hidden="true" />
-                            <span>Ablehnen</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {eingangPreviewOpen && (
-                        <div className="flex flex-col overflow-hidden rounded-lg border border-white/10 bg-[#050507] md:h-[min(78vh,740px)]">
-                          <TimelineEditor
-                            timeline={selectedEingang.beitrag.timeline}
-                            assets={selectedEingang.assets}
-                            bezelPx={dashboard.einstellungen.bezelPx}
-                            readOnly
-                          />
-                        </div>
-                      )}
-                    </article>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* TAB: Warteschlange */}
-          {tab === 'warteschlange' && (
-            <section className="flex flex-col gap-4">
-              <h2 className="text-[15px] font-semibold text-zinc-100">Warteschlange</h2>
-              {dashboard.queue.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-white/10 p-6 text-[13px] text-zinc-500">
-                  Die Warteschlange ist leer. Fertig gerenderte Beiträge erscheinen hier automatisch.
-                </p>
-              ) : (
-                <ol className="flex flex-col gap-2">
-                  {dashboard.queue.map(({ beitrag }, index) => (
-                    <li
-                      key={beitrag.id}
-                      draggable
-                      onDragStart={() => setDragIndex(index)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={handleDropOnQueue(index)}
-                      className={cn(
-                        ui.card,
-                        'flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing',
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-3 sm:flex-1">
-                        <Drag className="size-4 shrink-0 text-zinc-600" aria-hidden="true" />
-                        <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
-                          {index + 1}.
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <strong className="truncate text-[13px] text-zinc-100">{beitrag.titel}</strong>
-                            {playerStatus?.currentBeitragId === beitrag.id && (
-                              <span className={ui.badge}>
-                                <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                                Läuft gerade
-                              </span>
-                            )}
-                            {dashboard.einstellungen.notfallBeitragId === beitrag.id && (
-                              <span className={ui.badge}>
-                                <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
-                                Notfall
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-zinc-400">
-                            Von {beitrag.einreicherName} ·{' '}
-                            <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          aria-label={`${beitrag.titel} nach oben`}
-                          title="Nach oben"
-                          disabled={busy || index === 0}
-                          onClick={() => void handleReorder(index, index - 1)}
-                          className={ui.icon}
-                        >
-                          <ArrowUp className="size-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${beitrag.titel} nach unten`}
-                          title="Nach unten"
-                          disabled={busy || index === dashboard.queue.length - 1}
-                          onClick={() => void handleReorder(index, index + 1)}
-                          className={ui.icon}
-                        >
-                          <ArrowDown className="size-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Jetzt abspielen"
-                          title="Jetzt abspielen"
-                          className={ui.secondary}
-                          disabled={busy}
-                          onClick={() =>
-                            void runAction(() => playNow(beitrag.id), `„${beitrag.titel}“ wird sofort abgespielt.`)
-                          }
-                        >
-                          <Play className="size-3.5" aria-hidden="true" />
-                          <span className={ui.srLabel}>Jetzt abspielen</span>
-                        </button>
-                        <ActionMenu
-                          triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
-                          triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
-                          disabled={busy}
-                          items={[
-                            {
-                              id: 'remove',
-                              label: 'Aus Warteschlange',
-                              onSelect: () =>
-                                void runAction(() => removeFromQueue(beitrag.id), 'Aus Warteschlange entfernt.'),
-                            },
-                            {
-                              id: 'archive',
-                              label: 'Archivieren',
-                              icon: <Archive className="size-3.5" aria-hidden="true" />,
-                              onSelect: () =>
-                                void runAction(() => archivieren(beitrag.id), `„${beitrag.titel}“ archiviert.`),
-                            },
-                            {
-                              id: 'delete',
-                              label: 'Löschen',
-                              icon: <Trash className="size-3.5" aria-hidden="true" />,
-                              destructive: true,
-                              separatorBefore: true,
-                              onSelect: () => setDeleteTarget(beitrag),
-                            },
-                          ]}
-                        />
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              )}
-
-              {unqueuedFinished.length > 0 && (
-                <div className="rounded-lg border border-white/10 bg-[#09090b]">
-                  <h3 className="m-0">
-                    <button
-                      type="button"
-                      onClick={() => setReadyOpen((o) => !o)}
-                      className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
-                      aria-expanded={readyOpen}
-                    >
-                      <span>Bereite Beiträge (nicht in Warteschlange)</span>
-                      {readyOpen ? (
-                        <NavArrowUp className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                      ) : (
-                        <NavArrowDown className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                      )}
-                    </button>
-                  </h3>
-                  {readyOpen && (
-                    <ul className="flex flex-col gap-2 border-t border-white/10 p-3">
-                      {unqueuedFinished.map((b) => (
-                        <li
-                          key={b.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/10 bg-[#111114] px-3 py-2 text-[12px]"
-                        >
-                          <span className="min-w-0">
-                            <strong className="text-zinc-100">{b.titel}</strong>{' '}
-                            <span className="text-zinc-400">({b.einreicherName})</span> ·{' '}
-                            <span className="font-mono text-zinc-400 tabular-nums">{b.dauer.toFixed(1)} s</span>
-                          </span>
-                          <button
-                            type="button"
-                            aria-label="In Warteschlange"
-                            title="In Warteschlange"
-                            className={ui.primary}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(
-                                () => putQueue([...currentQueueIds, b.id]),
-                                `„${b.titel}“ in die Warteschlange aufgenommen.`,
-                              )
-                            }
-                          >
-                            <PlaylistPlus className="size-3.5" aria-hidden="true" />
-                            <span className={ui.srLabel}>In Warteschlange</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* TAB: Render-Status */}
-          {tab === 'render' && (
-            <section className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-[15px] font-semibold text-zinc-100">Render-Status</h2>
-                <button
-                  type="button"
-                  disabled={busy || dashboard.renderListe.length === 0}
-                  title="Plant alle freigegebenen Beiträge erneut zum Rendern ein (z. B. nach Cache-Verlust auf dem Mac)."
-                  className={ui.secondary}
-                  onClick={() =>
-                    void runAction(
-                      () => neuRendernAlle(),
-                      (res) =>
-                        `${res.count} ${res.count === 1 ? 'Beitrag' : 'Beiträge'} zum erneuten Rendern eingeplant.`,
-                    )
-                  }
-                >
-                  <Refresh className="size-3.5" aria-hidden="true" />
-                  <span>Alle neu rendern</span>
-                </button>
-              </div>
-
-              {dashboard.renderListe.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-white/10 p-6 text-[13px] text-zinc-500">
-                  Keine freigegebenen Beiträge vorhanden.
-                </p>
-              ) : (
-                <div className="overflow-x-auto rounded-lg border border-white/10 bg-[#09090b]">
-                  <table className="w-full border-collapse text-left text-[12px]">
-                    <thead>
-                      <tr className="border-b border-white/10 text-[11px] uppercase text-zinc-500">
-                        <th className="px-3 py-2 font-medium">Titel</th>
-                        <th className="px-3 py-2 font-medium">Einreichende Person</th>
-                        <th className="px-3 py-2 font-medium">Status</th>
-                        <th className="px-3 py-2 text-right font-medium">Aktion</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/[0.06]">
-                      {dashboard.renderListe.map((b) => {
-                        const info = renderStatusInfo(b);
-                        const renderActionLabel = b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern';
+          {tab === 'uebersicht' && (
+            <div className="flex flex-col gap-8">
+              {/* 1. Eingang (Master-Detail) */}
+              <section aria-labelledby="sec-eingang" className="flex flex-col gap-3">
+                {sectionHeading('sec-eingang', MailIn, 'Eingang', dashboard.eingang.length)}
+                {dashboard.eingang.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-white/10 p-4 text-[13px] text-zinc-500">
+                    Keine offenen Einreichungen vorhanden.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_1fr]">
+                    <ul className="flex flex-col gap-1.5">
+                      {dashboard.eingang.map(({ beitrag }) => {
+                        const isSel = selectedEingang?.beitrag.id === beitrag.id;
                         return (
-                          <tr key={b.id} className="hover:bg-white/[0.02]">
-                            <td className="px-3 py-2.5 font-medium text-zinc-100">{b.titel}</td>
-                            <td className="px-3 py-2.5 text-zinc-400">{b.einreicherName}</td>
-                            <td className="px-3 py-2.5">
-                              <span className={ui.badge}>
-                                <span className={cn('size-1.5 rounded-full', info.dot)} aria-hidden="true" />
-                                <span>{info.label}</span>
+                          <li key={beitrag.id}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedEingangId(beitrag.id);
+                                setEingangPreviewOpen(false);
+                              }}
+                              className={cn(
+                                'flex w-full flex-col gap-0.5 rounded-lg border p-3 text-left transition-colors cursor-pointer',
+                                isSel
+                                  ? 'border-white/40 bg-[#111114]'
+                                  : 'border-white/10 bg-[#09090b] hover:border-white/20',
+                              )}
+                            >
+                              <span className="truncate text-[13px] font-medium text-zinc-100">{beitrag.titel}</span>
+                              <span className="truncate text-[11px] text-zinc-400">
+                                {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
                               </span>
-                              {b.renderStatus === 'laeuft' && (
-                                <div className="mt-1.5 flex items-center gap-2">
-                                  <div
-                                    className="h-1 w-28 overflow-hidden rounded-full bg-white/10"
-                                    aria-label={`Fortschritt ${Math.round(b.renderFortschritt ?? 0)} Prozent`}
-                                  >
-                                    <div
-                                      className="h-full bg-white"
-                                      style={{ width: `${Math.min(100, Math.max(0, b.renderFortschritt ?? 0))}%` }}
-                                    />
-                                  </div>
-                                  <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
-                                    {Math.round(b.renderFortschritt ?? 0)} %
-                                  </span>
-                                </div>
-                              )}
-                              {b.renderStatus === 'fehler' && b.renderFehler && (
-                                <p className="mt-1 text-[11px] text-red-400">{b.renderFehler}</p>
-                              )}
-                            </td>
-                            <td className="px-3 py-2.5 text-right">
-                              {(b.renderStatus === 'geplant' || b.renderStatus === 'fehler') && (
-                                <button
-                                  type="button"
-                                  aria-label={renderActionLabel}
-                                  title={renderActionLabel}
-                                  className={ui.secondary}
-                                  disabled={busy || (b.renderStatus === 'geplant' && b.sofortRendern)}
-                                  onClick={() =>
-                                    void runAction(
-                                      () => sofortRendern(b.id),
-                                      `„${b.titel}“ für sofortiges Rendern vorgemerkt.`,
-                                    )
-                                  }
-                                >
-                                  <Refresh className="size-3.5" aria-hidden="true" />
-                                  <span className={ui.srLabel}>{renderActionLabel}</span>
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {(dashboard.archivierte.length > 0 || dashboard.abgelehnte.length > 0) && (
-                <div className="rounded-lg border border-white/10 bg-[#09090b]">
-                  <h3 className="m-0">
-                    <button
-                      type="button"
-                      onClick={() => setArchiveOpen((o) => !o)}
-                      className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
-                      aria-expanded={archiveOpen}
-                    >
-                      <span>Archiv &amp; Abgelehnt</span>
-                      {archiveOpen ? (
-                        <NavArrowUp className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                      ) : (
-                        <NavArrowDown className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                      )}
-                    </button>
-                  </h3>
-                  {archiveOpen && (
-                    <ul className="flex flex-col gap-2 border-t border-white/10 p-3">
-                      {[...dashboard.archivierte, ...dashboard.abgelehnte].map((b) => {
-                        const archivBadge = b.archivStatus ? ARCHIV_STATUS_LABELS[b.archivStatus] : null;
-                        return (
-                          <li
-                            key={b.id}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-white/10 bg-[#111114] p-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <strong className="text-[13px] text-zinc-100">{b.titel}</strong>
-                                <span className="text-[12px] text-zinc-400">({b.einreicherName})</span>
-                                <span className={ui.badge}>{b.status}</span>
-                                {archivBadge && (
-                                  <span className={ui.badge}>
-                                    <span className={cn('size-1.5 rounded-full', archivBadge.dot)} aria-hidden="true" />
-                                    <span>{archivBadge.label}</span>
-                                  </span>
-                                )}
-                              </div>
-                              {b.archivPfad && (
-                                <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">
-                                  Archivpfad: <code>{b.archivPfad}</code>
-                                </p>
-                              )}
-                              {b.archivFehler && <p className="mt-1 text-[11px] text-red-400">{b.archivFehler}</p>}
-                            </div>
-
-                            <div className="flex shrink-0 flex-wrap items-center gap-2">
-                              {dashboard.archiveConfigured && b.archivStatus === 'warte_auf_video' && (
-                                <button
-                                  type="button"
-                                  aria-label="Ohne Video exportieren"
-                                  title="Ohne Video exportieren"
-                                  className={ui.secondary}
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void runAction(
-                                      () => archivExport(b.id, { ohneVideo: true }),
-                                      `„${b.titel}“ ohne Video exportiert.`,
-                                    )
-                                  }
-                                >
-                                  <Download className="size-3.5" aria-hidden="true" />
-                                  <span className={ui.srLabel}>Ohne Video exportieren</span>
-                                </button>
-                              )}
-                              {dashboard.archiveConfigured &&
-                                (b.archivStatus === 'fehler' ||
-                                  (b.status === 'archiviert' && b.archivStatus !== 'exportiert')) && (
-                                  <button
-                                    type="button"
-                                    aria-label="Export erneut versuchen"
-                                    title="Export erneut versuchen"
-                                    className={ui.secondary}
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void runAction(
-                                        () => archivExport(b.id),
-                                        `Archiv-Export für „${b.titel}“ gestartet.`,
-                                      )
-                                    }
-                                  >
-                                    <Refresh className="size-3.5" aria-hidden="true" />
-                                    <span className={ui.srLabel}>Export erneut versuchen</span>
-                                  </button>
-                                )}
-                              <button
-                                type="button"
-                                className={ui.dangerGhost}
-                                disabled={busy}
-                                onClick={() => setDeleteTarget(b)}
-                              >
-                                <Trash className="size-3.5" aria-hidden="true" />
-                                <span>Löschen</span>
-                              </button>
-                            </div>
+                            </button>
                           </li>
                         );
                       })}
                     </ul>
-                  )}
+
+                    {selectedEingang && (
+                      <article className="flex flex-col gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <h3 className="text-[15px] font-semibold text-zinc-100">{selectedEingang.beitrag.titel}</h3>
+                            <p className="mt-0.5 text-[12px] text-zinc-400">
+                              Von <strong className="text-zinc-200">{selectedEingang.beitrag.einreicherName}</strong>
+                              {selectedEingang.beitrag.kontakt ? ` (${selectedEingang.beitrag.kontakt})` : ''} · Dauer:{' '}
+                              <span className="font-mono tabular-nums">{selectedEingang.beitrag.dauer.toFixed(1)} s</span> ·{' '}
+                              {new Date(selectedEingang.beitrag.erstelltAm).toLocaleString('de-DE')}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              aria-label={vorschauLabel}
+                              title={vorschauLabel}
+                              className={ui.secondary}
+                              onClick={() => setEingangPreviewOpen((v) => !v)}
+                            >
+                              {eingangPreviewOpen ? (
+                                <EyeClosed className="size-3.5" aria-hidden="true" />
+                              ) : (
+                                <Eye className="size-3.5" aria-hidden="true" />
+                              )}
+                              <span className={ui.srLabel}>{vorschauLabel}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={ui.primary}
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(
+                                  () => freigeben(selectedEingang.beitrag.id),
+                                  `„${selectedEingang.beitrag.titel}“ freigegeben.`,
+                                )
+                              }
+                            >
+                              <Check className="size-3.5" aria-hidden="true" />
+                              <span>Freigeben</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={ui.dangerGhost}
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(
+                                  () => ablehnen(selectedEingang.beitrag.id),
+                                  `„${selectedEingang.beitrag.titel}“ abgelehnt.`,
+                                )
+                              }
+                            >
+                              <Xmark className="size-3.5" aria-hidden="true" />
+                              <span>Ablehnen</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {eingangPreviewOpen && (
+                          <div className="flex flex-col overflow-hidden rounded-lg border border-white/10 bg-[#050507] md:h-[min(78vh,740px)]">
+                            <TimelineEditor
+                              timeline={selectedEingang.beitrag.timeline}
+                              assets={selectedEingang.assets}
+                              bezelPx={dashboard.einstellungen.bezelPx}
+                              readOnly
+                            />
+                          </div>
+                        )}
+                      </article>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* 2. Jetzt läuft */}
+              <section aria-labelledby="sec-jetzt" className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  {sectionHeading('sec-jetzt', AntennaSignal, 'Jetzt läuft')}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={ui.badge}>
+                      <span className={cn('size-1.5 rounded-full', online ? 'bg-emerald-400' : 'bg-red-400')} aria-hidden="true" />
+                      <span>{online ? 'Online' : 'Offline'}</span>
+                    </span>
+                    <span className={ui.badge}>
+                      <span
+                        className={cn('size-1.5 rounded-full', playerStatus?.ndiActive ? 'bg-emerald-400' : 'bg-zinc-500')}
+                        aria-hidden="true"
+                      />
+                      <span>{playerStatus?.ndiActive ? 'NDI aktiv' : 'NDI inaktiv'}</span>
+                    </span>
+                    {playerStatus && (
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        Letztes Lebenszeichen: {new Date(playerStatus.updatedAt).toLocaleString('de-DE')}
+                      </span>
+                    )}
+                  </div>
                 </div>
+
+                {dashboard.kalibrierungAktiv && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-2.5 text-[12px] text-amber-200"
+                    role="status"
+                  >
+                    <span>Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv.</span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className={ui.secondary}
+                      onClick={() => void runAction(() => setKalibrierung(false), 'Testbild beendet.')}
+                    >
+                      Testbild beenden
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                  <div className="rounded-lg border border-white/10 bg-[#050507] p-3">
+                    {playerStatus?.hasPreviewImage ? (
+                      <img
+                        src={`${adminPlayerPreviewUrl}?t=${refreshKey}`}
+                        alt="Live-Vorschau der Videowand"
+                        className="block w-full rounded border border-white/10 bg-black"
+                      />
+                    ) : (
+                      <div className="flex aspect-video items-center justify-center rounded border border-dashed border-white/10 text-[12px] text-zinc-500">
+                        Noch kein Live-Vorschaubild vom Player.
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
+                    <div className="flex flex-col gap-2">
+                      <span className={ui.label}>Aktuelle Ausspielung</span>
+                      {aktuelleStory ? (
+                        <>
+                          <h3 className="text-[15px] font-semibold text-zinc-100">
+                            Instagram Story · @{aktuelleStory.channelHandle}
+                          </h3>
+                          <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+                            Position: {formatTime(playbackPos)} / {formatTime(aktuelleStory.dauer)}
+                          </p>
+                          <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
+                            <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
+                          </div>
+                        </>
+                      ) : aktuellerBeitrag ? (
+                        <>
+                          <h3 className="text-[15px] font-semibold text-zinc-100">{aktuellerBeitrag.titel}</h3>
+                          <p className="text-[12px] text-zinc-400">
+                            Einreichende Person: <strong className="text-zinc-200">{aktuellerBeitrag.einreicherName}</strong>
+                          </p>
+                          <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+                            Position: {formatTime(playbackPos)} / {formatTime(aktuellerBeitrag.dauer)}
+                          </p>
+                          <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
+                            <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
+                          </div>
+                        </>
+                      ) : (
+                        <p className="text-[13px] text-zinc-500">Aktuell kein Beitrag gemeldet.</p>
+                      )}
+                    </div>
+
+                    {nextUp && (
+                      <div className="flex flex-col gap-1 border-t border-white/10 pt-3">
+                        <span className={ui.label}>Als Nächstes</span>
+                        <p className="text-[12px] text-zinc-300">
+                          <strong className="text-zinc-100">{nextUp.titel}</strong>{' '}
+                          <span className="font-mono text-zinc-400 tabular-nums">
+                            frühestens ca. {formatClock(queueStarts.get(nextUp.id)!)} Uhr
+                          </span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* 3. Warteschlange */}
+              <section aria-labelledby="sec-warteschlange" className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {sectionHeading('sec-warteschlange', PlaylistPlay, 'Warteschlange', dashboard.queue.length)}
+                  <button
+                    type="button"
+                    disabled={busy || dashboard.renderListe.length === 0}
+                    title="Plant alle freigegebenen Beiträge erneut zum Rendern ein (z. B. nach Cache-Verlust auf dem Mac)."
+                    className={ui.secondary}
+                    onClick={() =>
+                      void runAction(
+                        () => neuRendernAlle(),
+                        (res) =>
+                          `${res.count} ${res.count === 1 ? 'Beitrag' : 'Beiträge'} zum erneuten Rendern eingeplant.`,
+                      )
+                    }
+                  >
+                    <Refresh className="size-3.5" aria-hidden="true" />
+                    <span>Alle neu rendern</span>
+                  </button>
+                </div>
+
+                <ul className="flex flex-wrap gap-2 text-[12px]" aria-label="Status-Übersicht">
+                  <li className={ui.badge}>
+                    <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                    Muss gerendert werden: <span className="font-mono tabular-nums">{mussRendernCount}</span>
+                  </li>
+                  <li className={ui.badge}>
+                    <span className="size-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+                    Wird gerendert: <span className="font-mono tabular-nums">{wirdGerendertCount}</span>
+                  </li>
+                  <li className={ui.badge}>
+                    <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                    Bereit: <span className="font-mono tabular-nums">{bereitCount}</span>
+                  </li>
+                  {fehlerCount > 0 && (
+                    <li className={ui.badge}>
+                      <span className="size-1.5 rounded-full bg-red-400" aria-hidden="true" />
+                      Render-Fehler: <span className="font-mono tabular-nums">{fehlerCount}</span>
+                    </li>
+                  )}
+                </ul>
+
+                <h3 className={ui.label}>Wiedergabe-Reihenfolge</h3>
+                {dashboard.queue.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-white/10 p-4 text-[13px] text-zinc-500">
+                    Die Warteschlange ist leer. Fertig gerenderte Beiträge erscheinen hier automatisch.
+                  </p>
+                ) : (
+                  <ol className="flex flex-col gap-2">
+                    {dashboard.queue.map(({ beitrag }, index) => (
+                      <li
+                        key={beitrag.id}
+                        draggable
+                        onDragStart={() => setDragIndex(index)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={handleDropOnQueue(index)}
+                        className={cn(
+                          ui.card,
+                          'flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing',
+                        )}
+                      >
+                        <div className="flex min-w-0 items-start gap-3 sm:flex-1">
+                          <Drag className="mt-0.5 size-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                          <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
+                            {index + 1}.
+                          </span>
+                          <div className="flex min-w-0 flex-col gap-1.5">
+                            <div>
+                              <strong className="truncate text-[13px] text-zinc-100">{beitrag.titel}</strong>
+                              <p className="text-[11px] text-zinc-400">
+                                Von {beitrag.einreicherName} ·{' '}
+                                <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
+                              </p>
+                            </div>
+                            {renderPipeline(beitrag, true)}
+                          </div>
+                        </div>
+
+                        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                          {renderActionButton(beitrag)}
+                          <button
+                            type="button"
+                            aria-label={`${beitrag.titel} nach oben`}
+                            title="Nach oben"
+                            disabled={busy || index === 0}
+                            onClick={() => void handleReorder(index, index - 1)}
+                            className={ui.icon}
+                          >
+                            <ArrowUp className="size-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${beitrag.titel} nach unten`}
+                            title="Nach unten"
+                            disabled={busy || index === dashboard.queue.length - 1}
+                            onClick={() => void handleReorder(index, index + 1)}
+                            className={ui.icon}
+                          >
+                            <ArrowDown className="size-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Jetzt abspielen"
+                            title="Jetzt abspielen"
+                            className={ui.secondary}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(() => playNow(beitrag.id), `„${beitrag.titel}“ wird sofort abgespielt.`)
+                            }
+                          >
+                            <Play className="size-3.5" aria-hidden="true" />
+                            <span className={ui.srLabel}>Jetzt abspielen</span>
+                          </button>
+                          <ActionMenu
+                            triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
+                            triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
+                            disabled={busy}
+                            items={[
+                              {
+                                id: 'remove',
+                                label: 'Aus Warteschlange',
+                                onSelect: () =>
+                                  void runAction(() => removeFromQueue(beitrag.id), 'Aus Warteschlange entfernt.'),
+                              },
+                              {
+                                id: 'archive',
+                                label: 'Archivieren',
+                                icon: <Archive className="size-3.5" aria-hidden="true" />,
+                                onSelect: () =>
+                                  void runAction(() => archivieren(beitrag.id), `„${beitrag.titel}“ archiviert.`),
+                              },
+                              {
+                                id: 'delete',
+                                label: 'Löschen',
+                                icon: <Trash className="size-3.5" aria-hidden="true" />,
+                                destructive: true,
+                                separatorBefore: true,
+                                onSelect: () => setDeleteTarget(beitrag),
+                              },
+                            ]}
+                          />
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+
+                {(unqueuedPending.length > 0 || unqueuedFinished.length > 0) && (
+                  <>
+                    <h3 className={cn(ui.label, 'mt-2')}>Noch nicht in der Wiedergabe</h3>
+                    <ul className="flex flex-col gap-2">
+                      {[...unqueuedPending, ...unqueuedFinished].map((b) => (
+                        <li
+                          key={b.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#09090b] p-3"
+                        >
+                          <div className="flex min-w-0 flex-col gap-1.5">
+                            <div>
+                              <strong className="text-[13px] text-zinc-100">{b.titel}</strong>
+                              <p className="text-[11px] text-zinc-400">
+                                Von {b.einreicherName} ·{' '}
+                                <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
+                              </p>
+                            </div>
+                            {renderPipeline(b, false)}
+                          </div>
+                          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                            {renderActionButton(b)}
+                            {b.renderStatus === 'fertig' && (
+                              <button
+                                type="button"
+                                aria-label="In Warteschlange"
+                                title="In Warteschlange"
+                                className={ui.primary}
+                                disabled={busy}
+                                onClick={() =>
+                                  void runAction(
+                                    () => putQueue([...currentQueueIds, b.id]),
+                                    `„${b.titel}“ in die Warteschlange aufgenommen.`,
+                                  )
+                                }
+                              >
+                                <PlaylistPlus className="size-3.5" aria-hidden="true" />
+                                <span className={ui.srLabel}>In Warteschlange</span>
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* Archiv & Abgelehnt */}
+          {tab === 'archiv' && (
+            <section aria-labelledby="sec-archiv" className="flex flex-col gap-3">
+              {sectionHeading('sec-archiv', Archive, 'Archiv & Abgelehnt', archivCount)}
+              {archivCount === 0 ? (
+                <p className="rounded-lg border border-dashed border-white/10 p-4 text-[13px] text-zinc-500">
+                  Keine archivierten oder abgelehnten Beiträge.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {[...dashboard.archivierte, ...dashboard.abgelehnte].map((b) => {
+                    const archivBadge = b.archivStatus ? ARCHIV_STATUS_LABELS[b.archivStatus] : null;
+                    return (
+                      <li
+                        key={b.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#09090b] p-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="text-[13px] text-zinc-100">{b.titel}</strong>
+                            <span className="text-[12px] text-zinc-400">({b.einreicherName})</span>
+                            <span className={ui.badge}>{b.status}</span>
+                            {archivBadge && (
+                              <span className={ui.badge}>
+                                <span className={cn('size-1.5 rounded-full', archivBadge.dot)} aria-hidden="true" />
+                                <span>{archivBadge.label}</span>
+                              </span>
+                            )}
+                          </div>
+                          {b.archivPfad && (
+                            <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">
+                              Archivpfad: <code>{b.archivPfad}</code>
+                            </p>
+                          )}
+                          {b.archivFehler && <p className="mt-1 text-[11px] text-red-400">{b.archivFehler}</p>}
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {dashboard.archiveConfigured && b.archivStatus === 'warte_auf_video' && (
+                            <button
+                              type="button"
+                              aria-label="Ohne Video exportieren"
+                              title="Ohne Video exportieren"
+                              className={ui.secondary}
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(
+                                  () => archivExport(b.id, { ohneVideo: true }),
+                                  `„${b.titel}“ ohne Video exportiert.`,
+                                )
+                              }
+                            >
+                              <Download className="size-3.5" aria-hidden="true" />
+                              <span className={ui.srLabel}>Ohne Video exportieren</span>
+                            </button>
+                          )}
+                          {dashboard.archiveConfigured &&
+                            (b.archivStatus === 'fehler' ||
+                              (b.status === 'archiviert' && b.archivStatus !== 'exportiert')) && (
+                              <button
+                                type="button"
+                                aria-label="Export erneut versuchen"
+                                title="Export erneut versuchen"
+                                className={ui.secondary}
+                                disabled={busy}
+                                onClick={() =>
+                                  void runAction(() => archivExport(b.id), `Archiv-Export für „${b.titel}“ gestartet.`)
+                                }
+                              >
+                                <Refresh className="size-3.5" aria-hidden="true" />
+                                <span className={ui.srLabel}>Export erneut versuchen</span>
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            className={ui.dangerGhost}
+                            disabled={busy}
+                            onClick={() => setDeleteTarget(b)}
+                          >
+                            <Trash className="size-3.5" aria-hidden="true" />
+                            <span>Löschen</span>
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </section>
           )}
@@ -1172,6 +1225,15 @@ export function AdminDashboardPage() {
                   <p className="text-[12px] text-zinc-400">
                     Upload-Limit: 4 GB · Aufbewahrung: Entwürfe 7 Tage, Abgelehnte 14 Tage ·{' '}
                     {dashboard.archiveConfigured ? 'Archiv-Mount aktiv' : 'Kein ARCHIVE_ROOT konfiguriert'}
+                  </p>
+                  <p className="font-mono text-[12px] text-zinc-300 tabular-nums">
+                    Server-Medien: {formatBytes(dashboard.speicher.serverBytes)}
+                  </p>
+                  <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+                    Mac-Player:{' '}
+                    {dashboard.speicher.macUsedBytes !== null && dashboard.speicher.macFreeBytes !== null
+                      ? `${formatBytes(dashboard.speicher.macUsedBytes)} belegt · ${formatBytes(dashboard.speicher.macFreeBytes)} frei`
+                      : 'Keine Daten vom Mac'}
                   </p>
                   <div className="mt-1 flex flex-wrap items-center gap-3">
                     <button

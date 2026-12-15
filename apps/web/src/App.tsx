@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ShieldCheck, Upload } from 'iconoir-react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { HeaderSlotContext } from './components/HeaderSlot';
+import { Toaster } from './components/ui/Toaster';
 import { cn, ui } from './lib/ui';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { StatusPage } from './pages/StatusPage';
@@ -64,6 +65,7 @@ export function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </div>
+        <Toaster />
       </div>
     </HeaderSlotContext.Provider>
   );

@@ -6,8 +6,11 @@ import {
   canvasSize,
   computeFitRect,
   monitorRects,
+  normalizeDrehung,
   outputSize,
+  pointInRotatedRect,
   resolveClipLayout,
+  rotatedBoundingRect,
 } from '../src/wallGeometry.js';
 
 describe('wallGeometry', () => {
@@ -101,5 +104,73 @@ describe('wallGeometry', () => {
     // Centered on monitor 2 [1179..2259], outside monitor 1 [0..1080]
     expect(layout.destRect).toEqual({ x: 1179, y: 0, width: 1080, height: 1920 });
     expect(layout.visibleRect).toBeNull();
+  });
+});
+
+describe('free placement (verschiebung/drehung)', () => {
+  it('normalizes angles into [-180, 180)', () => {
+    expect(normalizeDrehung(undefined)).toBe(0);
+    expect(normalizeDrehung(0)).toBe(0);
+    expect(normalizeDrehung(360)).toBe(0);
+    expect(normalizeDrehung(190)).toBe(-170);
+    expect(normalizeDrehung(-190)).toBe(170);
+    expect(normalizeDrehung(180)).toBe(-180);
+    expect(normalizeDrehung(Number.NaN)).toBe(0);
+  });
+
+  it('leaves legacy layouts unchanged when verschiebung/drehung are absent or zero', () => {
+    const legacy = resolveClipLayout({ bereich: 'alle', einpassung: 'einpassen' }, { width: 1920, height: 1080 }, 99);
+    const zero = resolveClipLayout(
+      { bereich: 'alle', einpassung: 'einpassen', verschiebung: { x: 0, y: 0 }, drehung: 0 },
+      { width: 1920, height: 1080 },
+      99,
+    );
+    expect(zero).toEqual(legacy);
+    expect(legacy.rotatedRect).toEqual(legacy.destRect);
+    expect(legacy.drehung).toBe(0);
+  });
+
+  it('translates destRect by verschiebung in wall pixels and recomputes visibility', () => {
+    const layout = resolveClipLayout(
+      { bereich: 1, projektion: 'monitor', einpassung: 'füllen', verschiebung: { x: 500, y: -100 } },
+      { width: 1080, height: 1920 },
+      99,
+    );
+    expect(layout.destRect).toEqual({ x: 500, y: -100, width: 1080, height: 1920 });
+    expect(layout.visibleRect).toEqual({ x: 500, y: 0, width: 580, height: 1820 });
+
+    const gone = resolveClipLayout(
+      { bereich: 1, projektion: 'monitor', einpassung: 'füllen', verschiebung: { x: 1200, y: 0 } },
+      { width: 1080, height: 1920 },
+      99,
+    );
+    expect(gone.visibleRect).toBeNull();
+  });
+
+  it('computes the rotated bounding box around the destRect center', () => {
+    const r90 = rotatedBoundingRect({ x: 0, y: 0, width: 100, height: 50 }, 90);
+    expect(r90.width).toBeCloseTo(50, 6);
+    expect(r90.height).toBeCloseTo(100, 6);
+    expect(r90.x).toBeCloseTo(25, 6);
+    expect(r90.y).toBeCloseTo(-25, 6);
+
+    const r45 = rotatedBoundingRect({ x: 0, y: 0, width: 100, height: 100 }, 45);
+    expect(r45.width).toBeCloseTo(100 * Math.SQRT2, 6);
+
+    const layout = resolveClipLayout(
+      { bereich: 'alle', einpassung: 'einpassen', drehung: 90 },
+      { width: 1080, height: 1920 },
+      99,
+    );
+    expect(layout.drehung).toBe(90);
+    expect(layout.rotatedRect.width).toBeCloseTo(1920, 6);
+    expect(layout.rotatedRect.height).toBeCloseTo(1080, 6);
+  });
+
+  it('hit-tests points inside rotated rects', () => {
+    const rect = { x: 0, y: 0, width: 200, height: 20 };
+    expect(pointInRotatedRect(190, 10, rect, 0)).toBe(true);
+    expect(pointInRotatedRect(190, 10, rect, 90)).toBe(false);
+    expect(pointInRotatedRect(100, 95, rect, 90)).toBe(true);
   });
 });

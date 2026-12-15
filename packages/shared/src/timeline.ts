@@ -2,6 +2,8 @@ import type { Asset, Clip, ClipBereich, ClipProjektion, Timeline } from './types
 
 export const DEFAULT_IMAGE_DURATION_SECONDS = 30;
 const DURATION_TOLERANCE_SECONDS = 0.05;
+/** Upper bound for free clip translation in wall pixels (about three wall widths). */
+export const MAX_VERSCHIEBUNG_PX = 10000;
 
 export type TimelineValidationCode =
   | 'invalid_version'
@@ -12,6 +14,8 @@ export type TimelineValidationCode =
   | 'invalid_projektion'
   | 'invalid_einpassung'
   | 'invalid_versatz'
+  | 'invalid_verschiebung'
+  | 'invalid_drehung'
   | 'invalid_in_punkt'
   | 'unknown_asset'
   | 'exceeds_source_duration'
@@ -134,6 +138,36 @@ export function validateTimeline(
           code: 'invalid_versatz',
           clipId: clip.id,
           message: `Versatz von Clip "${clip.id}" muss zwischen -1 und 1 liegen.`,
+        });
+      }
+    }
+
+    if (clip.verschiebung !== undefined) {
+      const v = clip.verschiebung as Partial<{ x: unknown; y: unknown }> | null;
+      const x = v?.x;
+      const y = v?.y;
+      if (
+        typeof x !== 'number' ||
+        typeof y !== 'number' ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        Math.abs(x) > MAX_VERSCHIEBUNG_PX ||
+        Math.abs(y) > MAX_VERSCHIEBUNG_PX
+      ) {
+        errors.push({
+          code: 'invalid_verschiebung',
+          clipId: clip.id,
+          message: `Position von Clip "${clip.id}" muss zwischen -${MAX_VERSCHIEBUNG_PX} und ${MAX_VERSCHIEBUNG_PX} px liegen.`,
+        });
+      }
+    }
+
+    if (clip.drehung !== undefined) {
+      if (typeof clip.drehung !== 'number' || !Number.isFinite(clip.drehung) || clip.drehung < -180 || clip.drehung > 180) {
+        errors.push({
+          code: 'invalid_drehung',
+          clipId: clip.id,
+          message: `Drehung von Clip "${clip.id}" muss zwischen -180° und 180° liegen.`,
         });
       }
     }

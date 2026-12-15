@@ -16,6 +16,8 @@ import {
   defaultAssetDuration,
   defaultProjektionForAsset,
   domainsCollide,
+  MAX_VERSCHIEBUNG_PX,
+  normalizeDrehung,
   resolveClipLayout,
   type Asset,
   type Clip,
@@ -214,6 +216,23 @@ export function ClipInspector({
 
   const versatzX = clip.versatz?.x ?? 0;
   const versatzY = clip.versatz?.y ?? 0;
+  const shiftX = clip.verschiebung?.x ?? 0;
+  const shiftY = clip.verschiebung?.y ?? 0;
+  const drehung = normalizeDrehung(clip.drehung);
+
+  const editPlacement = (field: 'x' | 'y' | 'drehung', raw: string) => {
+    const value = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(value)) return;
+    if (field === 'drehung') {
+      onUpdate({ ...clip, drehung: Math.round(normalizeDrehung(value) * 10) / 10 });
+      return;
+    }
+    const clamped = Math.round(Math.max(-MAX_VERSCHIEBUNG_PX, Math.min(MAX_VERSCHIEBUNG_PX, value)));
+    onUpdate({
+      ...clip,
+      verschiebung: field === 'x' ? { x: clamped, y: shiftY } : { x: shiftX, y: clamped },
+    });
+  };
 
   return (
     <div className="flex flex-col divide-y divide-white/[0.08]" aria-label="Clip-Einstellungen">
@@ -457,6 +476,69 @@ export function ClipInspector({
             </label>
           </div>
         </PopoverPanel>
+      </div>
+
+      {/* Freie Position & Drehung (auch direkt auf der Leinwand ziehbar) */}
+      <div className="flex flex-col gap-2 p-3">
+        <div className="flex items-center justify-between">
+          <span className={ui.label}>Position &amp; Drehung</span>
+          {!readOnly && (shiftX !== 0 || shiftY !== 0 || drehung !== 0) && (
+            <button
+              type="button"
+              onClick={() => onUpdate({ ...clip, verschiebung: { x: 0, y: 0 }, drehung: 0 })}
+              className={cn(ui.ghost, 'h-7 px-2 text-[12px]')}
+            >
+              <Undo className="size-3.5" aria-hidden="true" />
+              Zurücksetzen
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+            X (px)
+            <input
+              type="number"
+              step={1}
+              min={-MAX_VERSCHIEBUNG_PX}
+              max={MAX_VERSCHIEBUNG_PX}
+              disabled={readOnly}
+              value={shiftX}
+              onChange={(e) => editPlacement('x', e.target.value)}
+              className={cn(ui.inputSm, 'font-mono tabular-nums')}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+            Y (px)
+            <input
+              type="number"
+              step={1}
+              min={-MAX_VERSCHIEBUNG_PX}
+              max={MAX_VERSCHIEBUNG_PX}
+              disabled={readOnly}
+              value={shiftY}
+              onChange={(e) => editPlacement('y', e.target.value)}
+              className={cn(ui.inputSm, 'font-mono tabular-nums')}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+            Drehung (°)
+            <input
+              type="number"
+              step={1}
+              min={-180}
+              max={180}
+              disabled={readOnly}
+              value={drehung}
+              onChange={(e) => editPlacement('drehung', e.target.value)}
+              className={cn(ui.inputSm, 'font-mono tabular-nums')}
+            />
+          </label>
+        </div>
+        {!readOnly && (
+          <p className="text-[11px] text-zinc-500 text-pretty">
+            Tipp: Medium in der Vorschau ziehen zum Verschieben, runden Griff ziehen zum Drehen.
+          </p>
+        )}
       </div>
 
       {!readOnly && (
@@ -965,6 +1047,26 @@ export function TimelineEditor({
         selectedClipId={selectedClipId}
         readOnly={readOnly}
         onDropAssetOnMonitor={readOnly ? undefined : (assetId, bereich) => dropAssetAt(assetId, bereich)}
+        onSelectClip={setSelectedClipId}
+        onUpdateClip={readOnly ? undefined : updateClip}
+        toolbarStart={
+          readOnly ? undefined : (
+            <ActionMenu
+              triggerLabel="Layout-Vorlagen"
+              triggerClassName={ui.chip}
+              triggerContent={
+                <>
+                  <MagicWand className="size-4" aria-hidden="true" />
+                  <span>Vorlagen</span>
+                  <NavArrowDown className="size-3.5 text-zinc-500" aria-hidden="true" />
+                </>
+              }
+              side="bottom"
+              align="start"
+              items={templateItems}
+            />
+          )
+        }
       />
 
       {/* Vereinfachte Mobil-Steuerung ab < md wenn compactMobile aktiv */}
@@ -1071,26 +1173,6 @@ export function TimelineEditor({
             {formatTime(playback.currentTime)}
             <span className="text-zinc-500"> / {formatTime(total)}</span>
           </span>
-
-          {!readOnly && (
-            <>
-              <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
-              <ActionMenu
-                triggerLabel="Vorlagen"
-                triggerClassName={cn(ui.ghost, 'w-9 gap-1.5 px-0 text-[13px] sm:w-auto sm:px-2.5')}
-                triggerContent={
-                  <>
-                    <MagicWand className="size-4" aria-hidden="true" />
-                    <span className={ui.srLabel}>Vorlagen</span>
-                    <NavArrowDown className="hidden size-3.5 text-zinc-500 sm:block" aria-hidden="true" />
-                  </>
-                }
-                side="top"
-                align="start"
-                items={templateItems}
-              />
-            </>
-          )}
 
           <div className="flex-1" />
 
