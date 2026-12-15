@@ -23,6 +23,7 @@ import {
 } from '@videowand/shared';
 import { Eye } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
+import { canPlayOriginalDirectly } from '../lib/browserPlayback';
 import { cn, ui } from '../lib/ui';
 import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
 import { PreviewProgressBar } from './PreviewProgressBar';
@@ -130,7 +131,8 @@ function ProcessingOverlay({
   canvasProgress?: number;
 }) {
   const polled = useVideoPreviewStatus(asset.id, { enabled: !active });
-  const processing = active ? canvasProcessing : polled.status === 'processing';
+  const processing =
+    !canPlayOriginalDirectly(asset) && (active ? canvasProcessing : polled.status === 'processing');
   if (!processing) return null;
   const progress = active ? canvasProgress : polled.progress;
   return (
@@ -141,7 +143,10 @@ function ProcessingOverlay({
     >
       <div className="flex w-full max-w-[17rem] flex-col items-center gap-2 rounded-lg border border-white/15 bg-black/80 px-4 py-3 text-center shadow-2xl shadow-black/60 backdrop-blur-sm">
         <span className="size-6 animate-spin rounded-full border-2 border-white/15 border-t-sky-400" aria-hidden="true" />
-        <p className="text-[13px] font-semibold text-zinc-50">Vorschau wird erstellt…</p>
+        <p className="text-[11px] font-medium text-emerald-300">Upload fertig</p>
+        <p className="-mt-1.5 text-[13px] font-semibold text-zinc-50">
+          {typeof progress === 'number' ? 'Vorschau wird konvertiert…' : 'Wartet auf Konvertierung…'}
+        </p>
         <p className="w-full truncate text-[11px] text-zinc-400" title={asset.originalName}>
           {asset.originalName}
         </p>
@@ -307,7 +312,9 @@ export function WallPreviewCanvas({
           });
 
           setVideoStatus(asset.id, 'loading');
-          v.src = assetVideoPreviewUrl(asset.id);
+          // Kann der Browser das Original (z. B. iPhone-MOV in Safari) selbst abspielen, nicht auf die H.264-Kopie warten.
+          // Schlägt das fehl, greift der error-Listener und fragt die Server-Vorschau ab.
+          v.src = canPlayOriginalDirectly(asset) ? assetFileUrl(asset.id) : assetVideoPreviewUrl(asset.id);
           el = v;
         } else {
           const img = new Image();

@@ -3,6 +3,7 @@ import type { Asset, Timeline } from '@videowand/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MediaLibrary } from '../src/components/MediaLibrary';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
+import { Toaster } from '../src/components/ui/Toaster';
 
 function videoAsset(id: string): Asset {
   return {
@@ -50,13 +51,19 @@ describe('MediaLibrary Vorschau-Status', () => {
       .mockResolvedValueOnce(json({ status: 'ready' }));
 
     renderLibrary([videoAsset('v1')]);
+    render(<Toaster />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
 
     expect(fetchSpy).toHaveBeenCalledWith('/api/assets/v1/preview/status', expect.objectContaining({ method: 'GET' }));
     expect(screen.getByTestId('asset-preview-processing')).toBeInTheDocument();
-    expect(screen.getByText('Vorschau wird erstellt…')).toBeInTheDocument();
+    expect(screen.getByText('Hochgeladen')).toBeInTheDocument();
+    expect(screen.getByText('Vorschau wird konvertiert')).toBeInTheDocument();
+    expect(screen.getByText(/Der Upload selbst ist schon fertig/)).toBeInTheDocument();
+    // jsdom kann kein MOV abspielen → einmaliger Hinweis auf Safari
+    expect(screen.getByText('Upload fertig – Vorschau wird konvertiert')).toBeInTheDocument();
+    expect(screen.getByText(/Safari spielt MOV/)).toBeInTheDocument();
     expect(screen.getByText('42 %')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: /Vorschau für v1.mov/ })).toHaveAttribute('aria-valuenow', '42');
 
@@ -129,14 +136,17 @@ describe('WallPreviewCanvas Vorschau-Overlay', () => {
       render(
         <WallPreviewCanvas bezelPx={99} timeline={timeline} assets={[videoAsset('v3')]} currentTime={0} playing={false} />,
       );
-      expect(createdVideos).toHaveLength(1);
+      // Ohne src: Feature-Probe von canPlayType, kein Wiedergabe-Element.
+      const playbackVideos = createdVideos.filter((v) => v.getAttribute('src'));
+      expect(playbackVideos).toHaveLength(1);
       await act(async () => {
-        fireEvent.error(createdVideos[0]!);
+        fireEvent.error(playbackVideos[0]!);
         await vi.advanceTimersByTimeAsync(0);
       });
 
       const overlay = screen.getByTestId('video-preview-processing-overlay');
-      expect(overlay).toHaveTextContent('Vorschau wird erstellt…');
+      expect(overlay).toHaveTextContent('Upload fertig');
+      expect(overlay).toHaveTextContent('Vorschau wird konvertiert…');
       expect(overlay).toHaveTextContent('37 %');
       expect(overlay.style.left).not.toBe('0%');
       expect(overlay.style.width).not.toBe('100%');
@@ -182,5 +192,25 @@ describe('WallPreviewCanvas Vorschau-Overlay', () => {
     } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
     }
+  });
+});
+
+describe('browserPlayback', () => {
+  it('spielt MOV direkt ab und gibt keinen Browser-Hinweis, wenn der Browser QuickTime kann', async () => {
+    vi.resetModules();
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((mime: string) =>
+      mime === 'video/quicktime' ? 'maybe' : '',
+    );
+    const mod = await import('../src/lib/browserPlayback');
+    expect(mod.canPlayOriginalDirectly(videoAsset('s1'))).toBe(true);
+    expect(mod.fasterBrowserHint(videoAsset('s1'))).toBeNull();
+  });
+
+  it('gibt für MP4 keinen Hinweis und nutzt die Server-Vorschau', async () => {
+    vi.resetModules();
+    const mod = await import('../src/lib/browserPlayback');
+    const mp4 = { ...videoAsset('m1'), originalName: 'm1.mp4', mimeType: 'video/mp4' };
+    expect(mod.canPlayOriginalDirectly(mp4)).toBe(false);
+    expect(mod.fasterBrowserHint(mp4)).toBeNull();
   });
 });
