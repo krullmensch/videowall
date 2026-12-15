@@ -360,7 +360,7 @@ export function AdminDashboardPage() {
           title="Aktualisieren"
           className={ui.secondary}
         >
-          <Refresh className="size-3.5" aria-hidden="true" />
+          <Refresh className="size-4" aria-hidden="true" />
           <span className={ui.srLabel}>Aktualisieren</span>
         </button>
         <button
@@ -375,7 +375,7 @@ export function AdminDashboardPage() {
           title="Abmelden"
           className={ui.ghost}
         >
-          <LogOut className="size-3.5" aria-hidden="true" />
+          <LogOut className="size-4" aria-hidden="true" />
           <span className={ui.srLabel}>Abmelden</span>
         </button>
       </HeaderActions>
@@ -397,13 +397,13 @@ export function AdminDashboardPage() {
                 aria-label={label}
                 title={label}
                 className={cn(
-                  'inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap md:h-8 md:flex-none md:justify-start md:gap-2 md:px-2.5',
+                  'inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap md:h-9 md:flex-none md:justify-start md:gap-2 md:px-2.5 md:text-[13px]',
                   active
                     ? 'bg-white text-black'
                     : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100',
                 )}
               >
-                <Icon className="size-4 shrink-0 md:size-3.5" aria-hidden="true" />
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
                 {count !== undefined && (
                   <span className="font-mono text-[11px] tabular-nums md:hidden" aria-hidden="true">
                     {count}
@@ -639,7 +639,7 @@ export function AdminDashboardPage() {
                       </div>
 
                       {eingangPreviewOpen && (
-                        <div className="overflow-hidden rounded-lg border border-white/10 bg-[#050507]">
+                        <div className="flex flex-col overflow-hidden rounded-lg border border-white/10 bg-[#050507] md:h-[min(78vh,740px)]">
                           <TimelineEditor
                             timeline={selectedEingang.beitrag.timeline}
                             assets={selectedEingang.assets}

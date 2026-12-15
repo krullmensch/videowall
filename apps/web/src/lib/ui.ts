@@ -8,31 +8,31 @@ export function cn(...inputs: ClassValue[]): string {
 /** Shared Sweetsplat-inspired studio recipes (matte B&W monochrome, hairline borders, no glow). */
 export const ui = {
   primary:
-    'inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3 rounded-md whitespace-nowrap [&_svg]:shrink-0 bg-white text-black text-[13px] font-medium hover:bg-zinc-200 active:bg-zinc-300 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40',
+    'inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3 sm:px-3.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 bg-white text-black text-[13px] font-medium hover:bg-zinc-200 active:bg-zinc-300 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40',
   secondary:
-    'inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3 rounded-md whitespace-nowrap [&_svg]:shrink-0 border border-white/10 bg-[#111114] text-zinc-200 text-[13px] hover:bg-white/[0.06] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
+    'inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-3 sm:px-3.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 border border-white/10 bg-[#111114] text-zinc-200 text-[13px] hover:bg-white/[0.06] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
   ghost:
-    'inline-flex items-center justify-center gap-1.5 h-8 sm:h-7 px-2.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 text-zinc-400 text-[12px] hover:bg-white/[0.06] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
+    'inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 text-zinc-400 text-[13px] hover:bg-white/[0.06] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
   icon:
-    'inline-flex items-center justify-center size-8 sm:size-7 shrink-0 rounded-md text-zinc-400 hover:bg-white/[0.07] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
+    'inline-flex items-center justify-center size-9 sm:size-8 shrink-0 rounded-md text-zinc-400 hover:bg-white/[0.07] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
   chip:
-    'inline-flex items-center justify-center gap-1.5 h-8 sm:h-7 px-2.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 border border-white/10 bg-black/60 text-[12px] text-zinc-300 tabular-nums hover:bg-white/[0.08] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
+    'inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 border border-white/10 bg-black/60 text-[13px] text-zinc-300 tabular-nums hover:bg-white/[0.08] hover:text-white disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30',
   chipActive: 'border-white/40 bg-white/[0.10] text-white',
   dangerGhost:
-    'inline-flex items-center justify-center gap-1.5 h-8 sm:h-7 px-2.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 text-red-400 text-[12px] hover:bg-red-500/10 hover:text-red-300 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40',
+    'inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 text-red-400 text-[13px] hover:bg-red-500/10 hover:text-red-300 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40',
   input:
-    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 text-[13px] text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-10 sm:h-9 w-full rounded-md border border-white/10 bg-black px-3 text-[13px] text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   inputSm:
-    'h-8 sm:h-7 w-full rounded-md border border-white/10 bg-black px-2 font-mono text-[12px] text-zinc-100 tabular-nums placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 font-mono text-[12px] text-zinc-100 tabular-nums placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   select:
-    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 text-[13px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-10 sm:h-9 w-full rounded-md border border-white/10 bg-black px-3 text-[13px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   selectSm:
-    'h-8 sm:h-7 w-full rounded-md border border-white/10 bg-black px-2 text-[12px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 text-[12px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   /** Wrap a button's text label so it only shows from `sm` up; give the button aria-label + title with the full text. */
   srLabel: 'hidden sm:inline',
-  label: 'text-[11px] uppercase font-medium text-zinc-500',
+  label: 'text-[11px] uppercase tracking-wide font-medium text-zinc-400',
   badge:
-    'inline-flex h-5 items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2 text-[11px] text-zinc-300 whitespace-nowrap',
+    'inline-flex h-6 items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 text-[12px] text-zinc-300 whitespace-nowrap',
   panel: 'bg-[#09090b] border border-white/10 rounded-lg',
   card: 'bg-[#111114] border border-white/10 rounded-lg p-3',
 };

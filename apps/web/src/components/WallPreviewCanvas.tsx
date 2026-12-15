@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import {
   canvasSize,
   monitorRects,
@@ -22,7 +22,7 @@ export interface WallPreviewCanvasProps {
   onDropAssetOnMonitor?: (assetId: string, bereich: ClipBereich) => void;
 }
 
-const INTERNAL_WIDTH = 960;
+const INTERNAL_WIDTH = 1920;
 
 type Media = HTMLImageElement | HTMLVideoElement;
 
@@ -269,6 +269,7 @@ export function WallPreviewCanvas({
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     if (readOnly || !onDropAssetOnMonitor) return;
+    if (!e.dataTransfer.types.includes('application/x-videowand-asset')) return;
     e.preventDefault();
     const assetId = e.dataTransfer.getData('application/x-videowand-asset');
     const zone = zoneFromEvent(e);
@@ -277,75 +278,87 @@ export function WallPreviewCanvas({
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center bg-[#050507] p-3 md:p-5">
+    <div className="flex min-h-0 flex-1 flex-col bg-[#050507]">
       {!readOnly && (
-        <div className="absolute left-3 top-3 z-10 flex items-center gap-1.5">
-          <button
-            type="button"
-            className={cn(ui.chip, showGhost && ui.chipActive)}
-            aria-pressed={showGhost}
-            title="Ausgeblendeten Wand-Bereich bei Einzelmonitor-Clips durchscheinend zeigen"
-            onClick={() => setShowGhost((g) => !g)}
-          >
-            <Eye className="size-3.5" aria-hidden="true" />
-            <span>Ghost</span>
-          </button>
-          <button
-            type="button"
-            className={cn(ui.chip, showGrid && ui.chipActive)}
-            aria-pressed={showGrid}
-            title="Mittelachsen einblenden"
-            onClick={() => setShowGrid((g) => !g)}
-          >
-            <ViewGrid className="size-3.5" aria-hidden="true" />
-            <span>Raster</span>
-          </button>
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 md:px-5 md:pt-3">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className={cn(ui.chip, showGhost && ui.chipActive)}
+              aria-pressed={showGhost}
+              title="Ausgeblendeten Wand-Bereich bei Einzelmonitor-Clips durchscheinend zeigen"
+              onClick={() => setShowGhost((g) => !g)}
+            >
+              <Eye className="size-4" aria-hidden="true" />
+              <span>Ghost</span>
+            </button>
+            <button
+              type="button"
+              className={cn(ui.chip, showGrid && ui.chipActive)}
+              aria-pressed={showGrid}
+              title="Mittelachsen einblenden"
+              onClick={() => setShowGrid((g) => !g)}
+            >
+              <ViewGrid className="size-4" aria-hidden="true" />
+              <span>Raster</span>
+            </button>
+          </div>
+          <span className="hidden font-mono text-[12px] text-zinc-500 tabular-nums sm:inline">
+            {wall.width} × {wall.height} px
+          </span>
         </div>
       )}
 
-      <div
-        className="relative flex max-h-full w-full max-w-4xl items-center justify-center"
-        onDragOver={handleDragOver}
-        onDragLeave={() => setDropZone(null)}
-        onDrop={handleDrop}
-      >
-        <canvas
-          ref={canvasRef}
-          width={INTERNAL_WIDTH}
-          height={height}
-          className="max-h-[46vh] w-full rounded-md border border-white/10 bg-black object-contain md:max-h-full"
-          role="img"
-          aria-label="Vorschau der Videowand mit drei Monitoren"
-        />
+      <div className="flex min-h-0 flex-1 flex-col p-3 md:p-5">
+        <div
+          className="wall-stage flex min-h-0 w-full flex-1 items-center justify-center"
+          style={{ '--wall-aspect': String(wall.width / wall.height) } as CSSProperties}
+        >
+          <div
+            className="wall-stage-frame relative shrink-0"
+            onDragOver={handleDragOver}
+            onDragLeave={() => setDropZone(null)}
+            onDrop={handleDrop}
+          >
+            <canvas
+              ref={canvasRef}
+              width={INTERNAL_WIDTH}
+              height={height}
+              className="block h-auto w-full rounded-md border border-white/10 bg-black md:h-full"
+              role="img"
+              aria-label="Vorschau der Videowand mit drei Monitoren"
+            />
 
-        {dropZone !== null && (
-          <div className="pointer-events-none absolute inset-0 grid grid-cols-3 gap-2 rounded-md bg-black/40 p-1">
-            {([1, 2, 3] as const).map((m) => (
-              <div
-                key={m}
-                className={cn(
-                  'flex items-center justify-center rounded border border-dashed text-[12px] font-medium transition-colors',
-                  dropZone === 'alle' || dropZone === m
-                    ? 'border-white/70 bg-white/10 text-white'
-                    : 'border-white/15 text-zinc-500',
-                )}
-              >
-                {dropZone === 'alle' ? 'Ganze Wand' : `Monitor ${m}`}
+            {dropZone !== null && (
+              <div className="pointer-events-none absolute inset-0 grid grid-cols-3 gap-2 rounded-md bg-black/40 p-1">
+                {([1, 2, 3] as const).map((m) => (
+                  <div
+                    key={m}
+                    className={cn(
+                      'flex items-center justify-center rounded border border-dashed text-[12px] font-medium transition-colors',
+                      dropZone === 'alle' || dropZone === m
+                        ? 'border-white/70 bg-white/10 text-white'
+                        : 'border-white/15 text-zinc-500',
+                    )}
+                  >
+                    {dropZone === 'alle' ? 'Ganze Wand' : `Monitor ${m}`}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
+            )}
 
-        {!readOnly && timeline.clips.length === 0 && dropZone === null && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-6 text-center">
-            <p className="text-[13px] font-medium text-zinc-300">
-              3-Monitor-Leinwand ({wall.width} × {wall.height} px)
-            </p>
-            <p className="max-w-md text-[12px] text-zinc-500 text-pretty">
-              1. Medien links hochladen · 2. Auf Monitor, Zeitleiste oder Vorlage legen · 3. Rechts prüfen &amp; einreichen
-            </p>
+            {!readOnly && timeline.clips.length === 0 && dropZone === null && (
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-6 text-center">
+                <p className="text-[14px] font-medium text-zinc-300">
+                  3-Monitor-Leinwand ({wall.width} × {wall.height} px)
+                </p>
+                <p className="max-w-md text-[13px] text-zinc-500 text-pretty">
+                  1. Medien links hochladen · 2. Auf Monitor, Zeitleiste oder Vorlage legen · 3. Rechts prüfen &amp; einreichen
+                </p>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );

@@ -237,4 +237,30 @@ describe('TimelineEditor', () => {
       HTMLCanvasElement.prototype.getContext = origGetContext;
     }
   });
+
+  it('platziert Lineal und Monitore-Kopfzelle explizit im Timeline-Grid (kein Ueberlappen unten links)', () => {
+    render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    const ruler = screen.getByRole('slider', { name: 'Abspielposition' });
+    expect(ruler).toHaveStyle({ gridColumn: '2', gridRow: '1' });
+
+    const headerCell = screen.getByText('Monitore').closest('div');
+    expect(headerCell).not.toBeNull();
+    expect(headerCell).toHaveStyle({ gridColumn: '1', gridRow: '1' });
+  });
+
+  it('rendert WallPreviewCanvas in adaptivem Stage-Container ohne max-w-4xl-Begrenzung', () => {
+    const { container } = render(
+      <WallPreviewCanvas bezelPx={99} timeline={empty} assets={[]} currentTime={0} playing={false} />,
+    );
+    const stage = container.querySelector('.wall-stage') as HTMLElement | null;
+    expect(stage).not.toBeNull();
+    expect(Number(stage?.style.getPropertyValue('--wall-aspect'))).toBeCloseTo(3438 / 1920, 4);
+
+    const frame = stage?.querySelector('.wall-stage-frame') ?? null;
+    expect(frame).not.toBeNull();
+    const canvas = frame?.querySelector('canvas') ?? null;
+    expect(canvas).not.toBeNull();
+    expect(canvas).toHaveAttribute('width', '1920');
+    expect(container.querySelector('.max-w-4xl')).toBeNull();
+  });
 });
