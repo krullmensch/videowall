@@ -202,15 +202,19 @@ describe('AdminDashboardPage', () => {
     // Jetzt läuft
     expect(await screen.findByText('Anna Live')).toBeInTheDocument();
 
+    // Übersicht: Eingang oben, darunter Jetzt läuft und Warteschlange
+    const regions = screen.getAllByRole('region').map((r) => r.getAttribute('aria-labelledby'));
+    expect(regions).toEqual(['sec-eingang', 'sec-jetzt', 'sec-warteschlange']);
+
     // Eingang -> Freigeben
-    await user.click(screen.getByRole('button', { name: /Eingang \(1\)/i }));
-    expect(screen.getByText('Bernd Eingang')).toBeInTheDocument();
+    const eingang = screen.getByRole('region', { name: /Eingang/ });
+    expect(within(eingang).getByText('Bernd Eingang')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Freigeben' }));
     await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in'));
 
     // Warteschlange -> Jetzt abspielen
-    await user.click(screen.getByRole('button', { name: /Warteschlange \(1\)/i }));
-    expect(screen.getByText(/Clara Queue/)).toBeInTheDocument();
+    const queue = screen.getByRole('region', { name: /Warteschlange/ });
+    expect(within(queue).getByText(/Clara Queue/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Jetzt abspielen' }));
     await waitFor(() => expect(api.playNow).toHaveBeenCalledWith('b-q1'));
 
@@ -322,8 +326,8 @@ describe('AdminDashboardPage', () => {
     await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(true));
     expect(await screen.findByText('Testbild aktiv')).toBeInTheDocument();
 
-    // Jetzt läuft zeigt Banner mit Testbild beenden
-    await user.click(screen.getByRole('button', { name: 'Jetzt läuft' }));
+    // Übersicht (Jetzt läuft) zeigt Banner mit Testbild beenden
+    await user.click(screen.getByRole('button', { name: 'Übersicht' }));
     expect(await screen.findByText(/Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Testbild beenden' }));
     await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(false));
@@ -340,8 +344,8 @@ describe('AdminDashboardPage', () => {
       ),
     );
 
-    // Batch-Re-Render unter Render-Status
-    await user.click(screen.getByRole('button', { name: /Render-Status/i }));
+    // Batch-Re-Render in der Warteschlange der Übersicht
+    await user.click(screen.getByRole('button', { name: 'Übersicht' }));
     await user.click(screen.getByRole('button', { name: 'Alle neu rendern' }));
     await waitFor(() => expect(api.neuRendernAlle).toHaveBeenCalledTimes(1));
     await waitFor(() =>
@@ -397,12 +401,14 @@ describe('AdminDashboardPage', () => {
     });
 
     renderAdmin();
-    await user.click(await screen.findByRole('button', { name: /Warteschlange/i }));
+    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
 
-    expect(screen.getByText('Läuft gerade')).toBeInTheDocument();
-    expect(screen.getByText('Notfall')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Bereite Beiträge (nicht in Warteschlange)' })).toBeInTheDocument();
-    expect(screen.getByText(/Bereiter Zusatz/)).toBeInTheDocument();
+    expect(within(queue).getByText('Läuft gerade')).toBeInTheDocument();
+    expect(within(queue).getByText('Notfall')).toBeInTheDocument();
+    expect(within(queue).getByRole('heading', { name: 'Noch nicht in der Wiedergabe' })).toBeInTheDocument();
+    const readyRow = within(queue).getByText('Bereiter Zusatz').closest('li')!;
+    expect(within(readyRow).getByText('Bereit')).toBeInTheDocument();
+    expect(within(readyRow).getByText('Noch nicht für die Wiedergabe eingeplant')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'In Warteschlange' }));
     await waitFor(() => expect(api.putQueue).toHaveBeenCalledWith(['b-q1', 'b-ready-2']));
@@ -445,18 +451,33 @@ describe('AdminDashboardPage', () => {
     });
 
     renderAdmin();
-    await user.click(await screen.findByRole('button', { name: /Render-Status/i }));
+    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
 
-    expect(screen.getByText('Geplant (Nachtfenster)')).toBeInTheDocument();
-    expect(screen.getByText('Sofort geplant')).toBeInTheDocument();
-    expect(screen.getByText('Läuft')).toBeInTheDocument();
-    expect(screen.getByText('42 %')).toBeInTheDocument();
-    expect(screen.getByText('Fehler')).toBeInTheDocument();
-
-    const rowSofort = screen.getByText('Sofort-Job').closest('tr')!;
-    expect(within(rowSofort).getByRole('button', { name: 'Sofort rendern' })).toBeDisabled();
-    const rowNacht = screen.getByText('Nacht-Job').closest('tr')!;
+    const rowNacht = within(queue).getByText('Nacht-Job').closest('li')!;
+    expect(within(rowNacht).getByText('Muss gerendert werden')).toBeInTheDocument();
+    expect(within(rowNacht).getByText(/Geplant im Nachtfenster 23:00–05:00 Uhr/)).toBeInTheDocument();
     expect(within(rowNacht).getByRole('button', { name: 'Sofort rendern' })).toBeEnabled();
+
+    const rowSofort = within(queue).getByText('Sofort-Job').closest('li')!;
+    expect(within(rowSofort).getByText('Muss gerendert werden')).toBeInTheDocument();
+    expect(within(rowSofort).getByText(/Sofort geplant/)).toBeInTheDocument();
+    expect(within(rowSofort).getByRole('button', { name: 'Sofort rendern' })).toBeDisabled();
+
+    const rowLaufend = within(queue).getByText('Laufend-Job').closest('li')!;
+    expect(within(rowLaufend).getByText('Wird gerendert')).toBeInTheDocument();
+    expect(within(rowLaufend).getByText('42 %')).toBeInTheDocument();
+
+    const rowFehler = within(queue).getByText('Fehler-Job').closest('li')!;
+    expect(within(rowFehler).getByText('Render-Fehler')).toBeInTheDocument();
+    expect(within(rowFehler).getByText('ffmpeg exit 1')).toBeInTheDocument();
+    expect(within(rowFehler).getByRole('button', { name: 'Erneut versuchen' })).toBeEnabled();
+
+    // Zusammenfassung der Status
+    expect(within(queue).getByText(/Muss gerendert werden:/)).toHaveTextContent('Muss gerendert werden: 2');
+    expect(within(queue).getByText(/Wird gerendert:/)).toHaveTextContent('Wird gerendert: 1');
+
+    // Archiv & Abgelehnt im eigenen Bereich
+    await user.click(screen.getByRole('button', { name: /Archiv & Abgelehnt/ }));
 
     expect(screen.getByText('Wartet auf Video vom Mac')).toBeInTheDocument();
     expect(screen.getByText('Exportiert')).toBeInTheDocument();
@@ -472,7 +493,7 @@ describe('AdminDashboardPage', () => {
     await waitFor(() => expect(api.archivExport).toHaveBeenCalledWith('a-3'));
   });
 
-  it('pollt alle 5 Sekunden auf den Tabs Jetzt läuft und Render-Status', async () => {
+  it('pollt alle 5 Sekunden auf der Übersicht und pausiert in anderen Bereichen', async () => {
     vi.useFakeTimers();
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
 
@@ -488,19 +509,79 @@ describe('AdminDashboardPage', () => {
     });
     expect(api.getDashboard).toHaveBeenCalledTimes(2);
 
-    // Wechsel zu Eingang pausiert das Polling
-    fireEvent.click(screen.getByRole('button', { name: /Eingang/i }));
+    // Wechsel zu Einstellungen pausiert das Polling
+    fireEvent.click(screen.getByRole('button', { name: 'Einstellungen' }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(api.getDashboard).toHaveBeenCalledTimes(2);
 
-    // Wechsel zu Render-Status aktiviert Polling wieder
-    fireEvent.click(screen.getByRole('button', { name: /Render-Status/i }));
+    // Zurück zur Übersicht aktiviert Polling wieder
+    fireEvent.click(screen.getByRole('button', { name: 'Übersicht' }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(api.getDashboard).toHaveBeenCalledTimes(3);
+  });
+
+  it('zeigt geschätzte Abspielzeiten und "Als Nächstes" für die Warteschlange', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    const q1 = makeBeitrag({ id: 'b-q1', titel: 'Erster', status: 'freigegeben', renderStatus: 'fertig', dauer: 30 });
+    const q2 = makeBeitrag({ id: 'b-q2', titel: 'Zweiter', status: 'freigegeben', renderStatus: 'fertig', dauer: 20 });
+    const neu = makeBeitrag({ id: 'b-neu', titel: 'Frisch freigegeben', status: 'freigegeben', renderStatus: 'ausstehend' });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: {
+        ...SAMPLE_DASHBOARD.jetztLaeuft,
+        playerStatus: { ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!, currentBeitragId: 'b-q1', positionSeconds: 10 },
+        aktuellerBeitrag: q1,
+      },
+      queue: [
+        { position: 0, beitrag: q1 },
+        { position: 1, beitrag: q2 },
+      ],
+      renderListe: [q1, q2, neu],
+    });
+
+    renderAdmin();
+    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+
+    const rowErster = within(queue).getByText('Erster').closest('li')!;
+    expect(within(rowErster).getByText('Läuft gerade')).toBeInTheDocument();
+    const rowZweiter = within(queue).getByText('Zweiter').closest('li')!;
+    expect(within(rowZweiter).getByText('Bereit')).toBeInTheDocument();
+    expect(within(rowZweiter).getByText(/frühestens ca\. \d{2}:\d{2} Uhr/)).toBeInTheDocument();
+
+    const rowNeu = within(queue).getByText('Frisch freigegeben').closest('li')!;
+    expect(within(rowNeu).getByText('Muss gerendert werden')).toBeInTheDocument();
+    expect(within(rowNeu).getByText(/Wartet auf Einplanung/)).toBeInTheDocument();
+
+    const jetzt = screen.getByRole('region', { name: /Jetzt läuft/ });
+    expect(within(jetzt).getByText('Als Nächstes')).toBeInTheDocument();
+    expect(within(jetzt).getByText('Zweiter')).toBeInTheDocument();
+  });
+
+  it('behält Fehlermeldungen von Aktionen beim Hintergrund-Polling', async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.freigeben).mockRejectedValue(new api.ApiError(409, 'Beitrag ist nicht eingereicht.'));
+
+    renderAdmin();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Freigeben' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Beitrag ist nicht eingereicht.');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(api.getDashboard).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert')).toHaveTextContent('Beitrag ist nicht eingereicht.');
   });
 
   it('aktualisiert Instagram Stories bei manuellem Klick auf Aktualisieren und zeichnet Calibration-Canvas mit 2D-Kontext', async () => {
