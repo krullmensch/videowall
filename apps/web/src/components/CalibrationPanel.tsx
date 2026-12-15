@@ -6,7 +6,7 @@ import {
   monitorRects,
   type MonitorRotation,
 } from '@videowand/shared';
-import { Sliders } from 'lucide-react';
+import { ControlSlider } from 'iconoir-react';
 import { cn, ui } from '../lib/ui';
 
 export interface CalibrationPanelProps {
@@ -145,7 +145,7 @@ export function CalibrationPanel({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="flex items-center gap-2 text-[14px] font-semibold text-zinc-100">
-            <Sliders className="size-4 text-zinc-400" aria-hidden="true" />
+            <ControlSlider className="size-4 text-zinc-400" aria-hidden="true" />
             <span>Kalibrierung &amp; Steg-Testbild</span>
           </h3>
           <p className="mt-0.5 font-mono text-[11px] text-zinc-400 tabular-nums">
@@ -169,10 +169,15 @@ export function CalibrationPanel({
         aria-label="Kalibrierungs-Testbild der Videowand"
       />
 
-      <div className="flex items-center justify-end">
+      <div className="flex flex-wrap items-center justify-end">
         <button
           type="button"
-          className={active ? 'inline-flex h-8 items-center justify-center rounded-md bg-red-500 px-3 text-[13px] font-medium text-white hover:bg-red-400 cursor-pointer disabled:opacity-40' : ui.primary}
+          className={cn(
+            active
+              ? 'inline-flex h-9 items-center justify-center rounded-md bg-red-500 px-3 text-[13px] font-medium whitespace-nowrap text-white hover:bg-red-400 cursor-pointer disabled:opacity-40 sm:h-8'
+              : ui.primary,
+            'w-full sm:w-auto',
+          )}
           disabled={busy}
           onClick={() => onToggle(!active)}
         >

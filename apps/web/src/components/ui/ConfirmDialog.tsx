@@ -36,7 +36,7 @@ export function ConfirmDialog({
           <AlertDialog.Description className="mt-2 text-[13px] text-zinc-400 text-pretty">
             {description}
           </AlertDialog.Description>
-          <div className="mt-5 flex items-center justify-end gap-2">
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
             <AlertDialog.Close
               type="button"
               disabled={busy}
@@ -49,7 +49,7 @@ export function ConfirmDialog({
               disabled={busy}
               onClick={onConfirm}
               className={cn(
-                'inline-flex h-8 items-center justify-center rounded-md px-3 text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2',
+                'inline-flex h-9 sm:h-8 items-center justify-center rounded-md px-3 whitespace-nowrap text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2',
                 destructive
                   ? 'bg-red-500 text-white hover:bg-red-400 focus-visible:ring-red-400/50'
                   : ui.primary,

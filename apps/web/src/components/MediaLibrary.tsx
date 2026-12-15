@@ -1,6 +1,6 @@
 import { useRef, useState, type DragEvent } from 'react';
 import type { Asset } from '@videowand/shared';
-import { Film, Image as ImageIcon, Trash2, Upload } from 'lucide-react';
+import { MediaImage, Movie, Trash, Upload } from 'iconoir-react';
 import { ApiError, uploadAssetWithTus } from '../api/client';
 import { cn, ui } from '../lib/ui';
 
@@ -101,7 +101,8 @@ export function MediaLibrary({
         >
           <Upload className="size-4 text-zinc-500" aria-hidden="true" />
           <p className="text-[12px] text-zinc-400">Videos oder Bilder hierher ziehen</p>
-          <button type="button" onClick={() => inputRef.current?.click()} className={cn(ui.secondary, 'h-7 text-[12px]')}>
+          <button type="button" onClick={() => inputRef.current?.click()} className={cn(ui.secondary, 'h-9 text-[12px] sm:h-7')}>
+            <Upload className="size-3.5" aria-hidden="true" />
             Dateien auswählen
           </button>
           <input
@@ -173,7 +174,11 @@ export function MediaLibrary({
                   className="size-3.5 shrink-0 accent-white"
                 />
                 <span className="shrink-0 text-zinc-500">
-                  {asset.typ === 'video' ? <Film className="size-3.5" /> : <ImageIcon className="size-3.5" />}
+                  {asset.typ === 'video' ? (
+                    <Movie className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <MediaImage className="size-3.5" aria-hidden="true" />
+                  )}
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[12px] font-medium text-zinc-100" title={asset.originalName}>
@@ -197,9 +202,9 @@ export function MediaLibrary({
                         setError(e instanceof Error ? e.message : 'Löschen fehlgeschlagen.'),
                       );
                     }}
-                    className={cn(ui.icon, 'size-6 text-zinc-500 hover:text-red-400')}
+                    className={cn(ui.icon, 'size-8 text-zinc-500 hover:text-red-400 sm:size-6')}
                   >
-                    <Trash2 className="size-3.5" />
+                    <Trash className="size-3.5" aria-hidden="true" />
                   </button>
                 )}
               </li>

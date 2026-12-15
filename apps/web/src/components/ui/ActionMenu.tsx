@@ -37,6 +37,7 @@ export function ActionMenu({
     <Menu.Root>
       <Menu.Trigger
         aria-label={triggerLabel}
+        title={triggerLabel}
         disabled={disabled}
         className={triggerClassName ?? ui.icon}
       >
@@ -52,7 +53,7 @@ export function ActionMenu({
                   disabled={item.disabled}
                   onClick={item.onSelect}
                   className={cn(
-                    'flex w-full cursor-pointer select-none items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-40',
+                    'flex min-h-9 w-full cursor-pointer select-none items-center gap-2 rounded px-2 py-2 text-left sm:min-h-0 sm:py-1.5 text-[12px] outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-40',
                     item.destructive
                       ? 'text-red-400 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-300'
                       : 'text-zinc-300 data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-white',

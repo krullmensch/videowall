@@ -9,7 +9,7 @@ import {
   type RenderStatus,
   type Timeline,
 } from '@videowand/shared';
-import { Check, Copy, MoreHorizontal, Send, Trash2 } from 'lucide-react';
+import { Check, Copy, FloppyDisk, MoreHoriz, SendDiagonal, Trash } from 'iconoir-react';
 import {
   ApiError,
   deleteAsset,
@@ -284,24 +284,39 @@ export function StatusPage() {
         )}
         {isEditable && (
           <>
-            <button type="button" onClick={handleSave} disabled={busy} className={ui.secondary}>
-              Änderungen speichern
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={busy}
+              aria-label="Änderungen speichern"
+              title="Änderungen speichern"
+              className={ui.secondary}
+            >
+              <FloppyDisk className="size-3.5" aria-hidden="true" />
+              <span className={ui.srLabel}>Änderungen speichern</span>
             </button>
             {beitrag.status === 'entwurf' && (
-              <button type="button" onClick={handleSubmit} disabled={busy} className={ui.primary}>
-                <Send className="size-3.5" />
-                <span>Beitrag einreichen</span>
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={busy}
+                aria-label="Beitrag einreichen"
+                title="Beitrag einreichen"
+                className={ui.primary}
+              >
+                <SendDiagonal className="size-3.5" aria-hidden="true" />
+                <span className={ui.srLabel}>Beitrag einreichen</span>
               </button>
             )}
             <ActionMenu
               triggerLabel="Weitere Aktionen"
-              triggerContent={<MoreHorizontal className="size-4" />}
+              triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
               disabled={busy}
               items={[
                 {
                   id: 'withdraw',
                   label: 'Beitrag zurückziehen',
-                  icon: <Trash2 className="size-3.5" />,
+                  icon: <Trash className="size-3.5" aria-hidden="true" />,
                   destructive: true,
                   onSelect: () => setConfirmWithdrawOpen(true),
                 },
@@ -319,8 +334,12 @@ export function StatusPage() {
             {privateLink}
           </code>
         </div>
-        <button type="button" onClick={handleCopyLink} className={cn(ui.ghost, 'h-6 px-2 text-[11px]')}>
-          {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+        <button type="button" onClick={handleCopyLink} className={cn(ui.ghost, 'h-8 px-2 text-[11px] sm:h-6')}>
+          {copied ? (
+            <Check className="size-3.5 text-emerald-400" aria-hidden="true" />
+          ) : (
+            <Copy className="size-3.5" aria-hidden="true" />
+          )}
           <span>{copied ? 'Kopiert!' : 'Link kopieren'}</span>
         </button>
       </div>
@@ -396,14 +415,14 @@ export function StatusPage() {
         <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-80 md:border-b-0 md:border-l">
           {isEditable ? (
             <>
-              <div className="flex h-10 shrink-0 items-center border-b border-white/10 px-2" role="tablist">
+              <div className="flex h-12 shrink-0 items-center border-b border-white/10 px-2 sm:h-10" role="tablist">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={rightTab === 'beitrag'}
                   onClick={() => setRightTab('beitrag')}
                   className={cn(
-                    'flex-1 rounded px-2 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+                    'min-h-9 flex-1 rounded px-2 py-1 text-[12px] sm:min-h-0 font-medium transition-colors cursor-pointer',
                     rightTab === 'beitrag' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
                   )}
                 >
@@ -415,7 +434,7 @@ export function StatusPage() {
                   aria-selected={rightTab === 'clip'}
                   onClick={() => setRightTab('clip')}
                   className={cn(
-                    'flex-1 rounded px-2 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+                    'min-h-9 flex-1 rounded px-2 py-1 text-[12px] sm:min-h-0 font-medium transition-colors cursor-pointer',
                     rightTab === 'clip' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
                   )}
                 >

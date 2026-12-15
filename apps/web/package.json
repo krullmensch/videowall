@@ -15,7 +15,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@videowand/shared": "workspace:*",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.91.0",
+    "iconoir-react": "^7.12.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.1.5",

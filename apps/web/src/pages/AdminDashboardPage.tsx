@@ -9,26 +9,32 @@ import type {
   UpdateEinstellungenRequest,
 } from '@videowand/shared';
 import {
+  AntennaSignal,
   Archive,
   ArrowDown,
   ArrowUp,
   Check,
-  ChevronDown,
-  ChevronUp,
-  Clapperboard,
   Cpu,
-  GripVertical,
-  Inbox,
-  ListVideo,
+  Download,
+  Drag,
+  Erase,
+  Eye,
+  EyeClosed,
+  FloppyDisk,
+  Instagram,
   LogOut,
-  MoreHorizontal,
+  MailIn,
+  MoreHoriz,
+  NavArrowDown,
+  NavArrowUp,
   Play,
-  Radio,
-  RefreshCw,
+  PlaylistPlay,
+  PlaylistPlus,
+  Refresh,
   Settings,
-  Trash2,
-  X,
-} from 'lucide-react';
+  Trash,
+  Xmark,
+} from 'iconoir-react';
 import {
   ApiError,
   ablehnen,
@@ -320,14 +326,25 @@ export function AdminDashboardPage() {
   const selectedEingang =
     dashboard.eingang.find((e) => e.beitrag.id === selectedEingangId) ?? dashboard.eingang[0] ?? null;
 
-  const navItems: { key: TabKey; label: string; icon: typeof Radio }[] = [
-    { key: 'jetzt', label: 'Jetzt läuft', icon: Radio },
-    { key: 'eingang', label: `Eingang (${dashboard.eingang.length})`, icon: Inbox },
-    { key: 'warteschlange', label: `Warteschlange (${dashboard.queue.length})`, icon: ListVideo },
-    { key: 'render', label: `Render-Status (${dashboard.renderListe.length})`, icon: Cpu },
-    { key: 'instagram', label: 'Instagram Stories', icon: Clapperboard },
+  const navItems: { key: TabKey; label: string; count?: number; icon: typeof AntennaSignal }[] = [
+    { key: 'jetzt', label: 'Jetzt läuft', icon: AntennaSignal },
+    { key: 'eingang', label: `Eingang (${dashboard.eingang.length})`, count: dashboard.eingang.length, icon: MailIn },
+    {
+      key: 'warteschlange',
+      label: `Warteschlange (${dashboard.queue.length})`,
+      count: dashboard.queue.length,
+      icon: PlaylistPlay,
+    },
+    {
+      key: 'render',
+      label: `Render-Status (${dashboard.renderListe.length})`,
+      count: dashboard.renderListe.length,
+      icon: Cpu,
+    },
+    { key: 'instagram', label: 'Instagram Stories', icon: Instagram },
     { key: 'einstellungen', label: 'Einstellungen', icon: Settings },
   ];
+  const vorschauLabel = eingangPreviewOpen ? 'Vorschau schließen' : 'Vorschau ansehen';
 
   return (
     <main className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -339,10 +356,12 @@ export function AdminDashboardPage() {
             if (tab === 'instagram') setInstagramRefreshToken((n) => n + 1);
           }}
           disabled={busy}
+          aria-label="Aktualisieren"
+          title="Aktualisieren"
           className={ui.secondary}
         >
-          <RefreshCw className="size-3.5" />
-          <span>Aktualisieren</span>
+          <Refresh className="size-3.5" aria-hidden="true" />
+          <span className={ui.srLabel}>Aktualisieren</span>
         </button>
         <button
           type="button"
@@ -352,10 +371,12 @@ export function AdminDashboardPage() {
             setDashboard(null);
             setAuthState('unauthenticated');
           }}
+          aria-label="Abmelden"
+          title="Abmelden"
           className={ui.ghost}
         >
-          <LogOut className="size-3.5" />
-          <span>Abmelden</span>
+          <LogOut className="size-3.5" aria-hidden="true" />
+          <span className={ui.srLabel}>Abmelden</span>
         </button>
       </HeaderActions>
 
@@ -366,22 +387,29 @@ export function AdminDashboardPage() {
           <p className="text-[11px] text-zinc-500">Freigaben, Queue &amp; Betrieb</p>
         </div>
         <nav className="flex gap-1 overflow-x-auto md:flex-col" aria-label="Verwaltungsbereiche">
-          {navItems.map(({ key, label, icon: Icon }) => {
+          {navItems.map(({ key, label, count, icon: Icon }) => {
             const active = tab === key;
             return (
               <button
                 key={key}
                 type="button"
                 onClick={() => setTab(key)}
+                aria-label={label}
+                title={label}
                 className={cn(
-                  'inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                  'inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap md:h-8 md:flex-none md:justify-start md:gap-2 md:px-2.5',
                   active
                     ? 'bg-white text-black'
                     : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100',
                 )}
               >
-                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{label}</span>
+                <Icon className="size-4 shrink-0 md:size-3.5" aria-hidden="true" />
+                {count !== undefined && (
+                  <span className="font-mono text-[11px] tabular-nums md:hidden" aria-hidden="true">
+                    {count}
+                  </span>
+                )}
+                <span className="hidden md:inline">{label}</span>
               </button>
             );
           })}
@@ -567,10 +595,17 @@ export function AdminDashboardPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
+                            aria-label={vorschauLabel}
+                            title={vorschauLabel}
                             className={ui.secondary}
                             onClick={() => setEingangPreviewOpen((v) => !v)}
                           >
-                            {eingangPreviewOpen ? 'Vorschau schließen' : 'Vorschau ansehen'}
+                            {eingangPreviewOpen ? (
+                              <EyeClosed className="size-3.5" aria-hidden="true" />
+                            ) : (
+                              <Eye className="size-3.5" aria-hidden="true" />
+                            )}
+                            <span className={ui.srLabel}>{vorschauLabel}</span>
                           </button>
                           <button
                             type="button"
@@ -583,7 +618,7 @@ export function AdminDashboardPage() {
                               )
                             }
                           >
-                            <Check className="size-3.5" />
+                            <Check className="size-3.5" aria-hidden="true" />
                             <span>Freigeben</span>
                           </button>
                           <button
@@ -597,7 +632,7 @@ export function AdminDashboardPage() {
                               )
                             }
                           >
-                            <X className="size-3.5" />
+                            <Xmark className="size-3.5" aria-hidden="true" />
                             <span>Ablehnen</span>
                           </button>
                         </div>
@@ -642,8 +677,8 @@ export function AdminDashboardPage() {
                         'flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing',
                       )}
                     >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <GripVertical className="size-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                      <div className="flex min-w-0 items-center gap-3 sm:flex-1">
+                        <Drag className="size-4 shrink-0 text-zinc-600" aria-hidden="true" />
                         <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
                           {index + 1}.
                         </span>
@@ -670,39 +705,43 @@ export function AdminDashboardPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="ml-auto flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
                           aria-label={`${beitrag.titel} nach oben`}
+                          title="Nach oben"
                           disabled={busy || index === 0}
                           onClick={() => void handleReorder(index, index - 1)}
                           className={ui.icon}
                         >
-                          <ArrowUp className="size-3.5" />
+                          <ArrowUp className="size-3.5" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
                           aria-label={`${beitrag.titel} nach unten`}
+                          title="Nach unten"
                           disabled={busy || index === dashboard.queue.length - 1}
                           onClick={() => void handleReorder(index, index + 1)}
                           className={ui.icon}
                         >
-                          <ArrowDown className="size-3.5" />
+                          <ArrowDown className="size-3.5" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
+                          aria-label="Jetzt abspielen"
+                          title="Jetzt abspielen"
                           className={ui.secondary}
                           disabled={busy}
                           onClick={() =>
                             void runAction(() => playNow(beitrag.id), `„${beitrag.titel}“ wird sofort abgespielt.`)
                           }
                         >
-                          <Play className="size-3.5" />
-                          <span>Jetzt abspielen</span>
+                          <Play className="size-3.5" aria-hidden="true" />
+                          <span className={ui.srLabel}>Jetzt abspielen</span>
                         </button>
                         <ActionMenu
                           triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
-                          triggerContent={<MoreHorizontal className="size-4" />}
+                          triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
                           disabled={busy}
                           items={[
                             {
@@ -714,14 +753,14 @@ export function AdminDashboardPage() {
                             {
                               id: 'archive',
                               label: 'Archivieren',
-                              icon: <Archive className="size-3.5" />,
+                              icon: <Archive className="size-3.5" aria-hidden="true" />,
                               onSelect: () =>
                                 void runAction(() => archivieren(beitrag.id), `„${beitrag.titel}“ archiviert.`),
                             },
                             {
                               id: 'delete',
                               label: 'Löschen',
-                              icon: <Trash2 className="size-3.5" />,
+                              icon: <Trash className="size-3.5" aria-hidden="true" />,
                               destructive: true,
                               separatorBefore: true,
                               onSelect: () => setDeleteTarget(beitrag),
@@ -740,11 +779,15 @@ export function AdminDashboardPage() {
                     <button
                       type="button"
                       onClick={() => setReadyOpen((o) => !o)}
-                      className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
+                      className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
                       aria-expanded={readyOpen}
                     >
                       <span>Bereite Beiträge (nicht in Warteschlange)</span>
-                      {readyOpen ? <ChevronUp className="size-4 text-zinc-400" /> : <ChevronDown className="size-4 text-zinc-400" />}
+                      {readyOpen ? (
+                        <NavArrowUp className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                      ) : (
+                        <NavArrowDown className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                      )}
                     </button>
                   </h3>
                   {readyOpen && (
@@ -754,13 +797,15 @@ export function AdminDashboardPage() {
                           key={b.id}
                           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/10 bg-[#111114] px-3 py-2 text-[12px]"
                         >
-                          <span>
+                          <span className="min-w-0">
                             <strong className="text-zinc-100">{b.titel}</strong>{' '}
                             <span className="text-zinc-400">({b.einreicherName})</span> ·{' '}
                             <span className="font-mono text-zinc-400 tabular-nums">{b.dauer.toFixed(1)} s</span>
                           </span>
                           <button
                             type="button"
+                            aria-label="In Warteschlange"
+                            title="In Warteschlange"
                             className={ui.primary}
                             disabled={busy}
                             onClick={() =>
@@ -770,7 +815,8 @@ export function AdminDashboardPage() {
                               )
                             }
                           >
-                            In Warteschlange
+                            <PlaylistPlus className="size-3.5" aria-hidden="true" />
+                            <span className={ui.srLabel}>In Warteschlange</span>
                           </button>
                         </li>
                       ))}
@@ -799,7 +845,8 @@ export function AdminDashboardPage() {
                     )
                   }
                 >
-                  Alle neu rendern
+                  <Refresh className="size-3.5" aria-hidden="true" />
+                  <span>Alle neu rendern</span>
                 </button>
               </div>
 
@@ -821,6 +868,7 @@ export function AdminDashboardPage() {
                     <tbody className="divide-y divide-white/[0.06]">
                       {dashboard.renderListe.map((b) => {
                         const info = renderStatusInfo(b);
+                        const renderActionLabel = b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern';
                         return (
                           <tr key={b.id} className="hover:bg-white/[0.02]">
                             <td className="px-3 py-2.5 font-medium text-zinc-100">{b.titel}</td>
@@ -854,6 +902,8 @@ export function AdminDashboardPage() {
                               {(b.renderStatus === 'geplant' || b.renderStatus === 'fehler') && (
                                 <button
                                   type="button"
+                                  aria-label={renderActionLabel}
+                                  title={renderActionLabel}
                                   className={ui.secondary}
                                   disabled={busy || (b.renderStatus === 'geplant' && b.sofortRendern)}
                                   onClick={() =>
@@ -863,7 +913,8 @@ export function AdminDashboardPage() {
                                     )
                                   }
                                 >
-                                  {b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern'}
+                                  <Refresh className="size-3.5" aria-hidden="true" />
+                                  <span className={ui.srLabel}>{renderActionLabel}</span>
                                 </button>
                               )}
                             </td>
@@ -881,11 +932,15 @@ export function AdminDashboardPage() {
                     <button
                       type="button"
                       onClick={() => setArchiveOpen((o) => !o)}
-                      className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
+                      className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
                       aria-expanded={archiveOpen}
                     >
                       <span>Archiv &amp; Abgelehnt</span>
-                      {archiveOpen ? <ChevronUp className="size-4 text-zinc-400" /> : <ChevronDown className="size-4 text-zinc-400" />}
+                      {archiveOpen ? (
+                        <NavArrowUp className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                      ) : (
+                        <NavArrowDown className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                      )}
                     </button>
                   </h3>
                   {archiveOpen && (
@@ -910,17 +965,19 @@ export function AdminDashboardPage() {
                                 )}
                               </div>
                               {b.archivPfad && (
-                                <p className="mt-1 font-mono text-[11px] text-zinc-500">
+                                <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">
                                   Archivpfad: <code>{b.archivPfad}</code>
                                 </p>
                               )}
                               {b.archivFehler && <p className="mt-1 text-[11px] text-red-400">{b.archivFehler}</p>}
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
                               {dashboard.archiveConfigured && b.archivStatus === 'warte_auf_video' && (
                                 <button
                                   type="button"
+                                  aria-label="Ohne Video exportieren"
+                                  title="Ohne Video exportieren"
                                   className={ui.secondary}
                                   disabled={busy}
                                   onClick={() =>
@@ -930,7 +987,8 @@ export function AdminDashboardPage() {
                                     )
                                   }
                                 >
-                                  Ohne Video exportieren
+                                  <Download className="size-3.5" aria-hidden="true" />
+                                  <span className={ui.srLabel}>Ohne Video exportieren</span>
                                 </button>
                               )}
                               {dashboard.archiveConfigured &&
@@ -938,6 +996,8 @@ export function AdminDashboardPage() {
                                   (b.status === 'archiviert' && b.archivStatus !== 'exportiert')) && (
                                   <button
                                     type="button"
+                                    aria-label="Export erneut versuchen"
+                                    title="Export erneut versuchen"
                                     className={ui.secondary}
                                     disabled={busy}
                                     onClick={() =>
@@ -947,7 +1007,8 @@ export function AdminDashboardPage() {
                                       )
                                     }
                                   >
-                                    Export erneut versuchen
+                                    <Refresh className="size-3.5" aria-hidden="true" />
+                                    <span className={ui.srLabel}>Export erneut versuchen</span>
                                   </button>
                                 )}
                               <button
@@ -956,7 +1017,7 @@ export function AdminDashboardPage() {
                                 disabled={busy}
                                 onClick={() => setDeleteTarget(b)}
                               >
-                                <Trash2 className="size-3.5" />
+                                <Trash className="size-3.5" aria-hidden="true" />
                                 <span>Löschen</span>
                               </button>
                             </div>
@@ -1100,7 +1161,8 @@ export function AdminDashboardPage() {
 
                   <div className="flex justify-end">
                     <button type="submit" className={ui.primary} disabled={busy}>
-                      Einstellungen speichern
+                      <FloppyDisk className="size-3.5" aria-hidden="true" />
+                      <span>Einstellungen speichern</span>
                     </button>
                   </div>
                 </form>
@@ -1124,7 +1186,8 @@ export function AdminDashboardPage() {
                         }, formatCleanupSummary)
                       }
                     >
-                      Jetzt aufräumen
+                      <Erase className="size-3.5" aria-hidden="true" />
+                      <span>Jetzt aufräumen</span>
                     </button>
                     {cleanupResult && (
                       <span className="text-[12px] text-zinc-400">{formatCleanupSummary(cleanupResult)}</span>

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Lock } from 'lucide-react';
+import { Lock } from 'iconoir-react';
 import { ApiError, adminLogin } from '../api/client';
 import { cn, ui } from '../lib/ui';
 

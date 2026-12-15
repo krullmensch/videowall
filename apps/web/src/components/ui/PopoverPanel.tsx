@@ -37,7 +37,7 @@ export function PopoverPanel({
         <Popover.Positioner side={side} align={align} sideOffset={8} className="z-50">
           <Popover.Popup
             className={cn(
-              'w-64 rounded-md border border-white/10 bg-[#111114] p-3 shadow-xl shadow-black/70 outline-none',
+              'w-64 max-w-[calc(100vw-2rem)] rounded-md border border-white/10 bg-[#111114] p-3 shadow-xl shadow-black/70 outline-none',
               className,
             )}
           >

@@ -7,7 +7,7 @@ import {
   type ClipBereich,
   type Timeline,
 } from '@videowand/shared';
-import { Eye, Grid3x3 } from 'lucide-react';
+import { Eye, ViewGrid } from 'iconoir-react';
 import { assetFileUrl } from '../api/client';
 import { cn, ui } from '../lib/ui';
 
@@ -287,7 +287,7 @@ export function WallPreviewCanvas({
             title="Ausgeblendeten Wand-Bereich bei Einzelmonitor-Clips durchscheinend zeigen"
             onClick={() => setShowGhost((g) => !g)}
           >
-            <Eye className="size-3.5" />
+            <Eye className="size-3.5" aria-hidden="true" />
             <span>Ghost</span>
           </button>
           <button
@@ -297,7 +297,7 @@ export function WallPreviewCanvas({
             title="Mittelachsen einblenden"
             onClick={() => setShowGrid((g) => !g)}
           >
-            <Grid3x3 className="size-3.5" />
+            <ViewGrid className="size-3.5" aria-hidden="true" />
             <span>Raster</span>
           </button>
         </div>

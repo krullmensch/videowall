@@ -24,24 +24,25 @@ import {
   type Timeline,
 } from '@videowand/shared';
 import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronUp,
-  Columns3,
+  ControlSlider,
   Crop,
-  Film,
-  Image as ImageIcon,
-  Layers,
-  Pause,
-  Play,
+  MagicWand,
+  MediaImage,
+  Movie,
+  MultiplePages,
+  NavArrowDown,
+  NavArrowUp,
+  PauseSolid,
+  PlaySolid,
   Plus,
-  RotateCcw,
-  SkipBack,
-  SlidersHorizontal,
-  Trash2,
+  SkipPrev,
+  Trash,
+  Undo,
+  ViewColumns3,
+  WarningTriangle,
   ZoomIn,
   ZoomOut,
-} from 'lucide-react';
+} from 'iconoir-react';
 import { usePlayback } from '../hooks/usePlayback';
 import { cn, ui } from '../lib/ui';
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu';
@@ -216,7 +217,11 @@ export function ClipInspector({
     <div className="flex flex-col divide-y divide-white/[0.08]" aria-label="Clip-Einstellungen">
       <div className="flex items-start gap-2.5 p-3">
         <div className="flex size-8 shrink-0 items-center justify-center rounded border border-white/10 bg-[#111114] text-zinc-400">
-          {asset?.typ === 'video' ? <Film className="size-4" /> : <ImageIcon className="size-4" />}
+          {asset?.typ === 'video' ? (
+            <Movie className="size-4" aria-hidden="true" />
+          ) : (
+            <MediaImage className="size-4" aria-hidden="true" />
+          )}
         </div>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] font-medium text-zinc-100" title={asset?.originalName}>
@@ -269,7 +274,7 @@ export function ClipInspector({
               onClick={() => onUpdate({ ...clip, projektion: 'wand' })}
               className={cn(
                 ui.chip,
-                'h-8 justify-start px-2 text-[12px]',
+                'h-8 justify-start px-2 text-[12px] sm:h-8',
                 layout.effectiveProjektion === 'wand' && ui.chipActive,
               )}
             >
@@ -283,7 +288,7 @@ export function ClipInspector({
               onClick={() => onUpdate({ ...clip, projektion: 'monitor' })}
               className={cn(
                 ui.chip,
-                'h-8 justify-start px-2 text-[12px]',
+                'h-8 justify-start px-2 text-[12px] sm:h-8',
                 layout.effectiveProjektion === 'monitor' && ui.chipActive,
               )}
             >
@@ -293,16 +298,16 @@ export function ClipInspector({
           </div>
 
           {isInvisibleOnMonitor && (
-            <div className="flex items-center justify-between gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
-              <span className="flex items-center gap-1.5">
-                <AlertTriangle className="size-3.5 shrink-0" />
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <WarningTriangle className="size-3.5 shrink-0" aria-hidden="true" />
                 Im Ausschnitt nichts sichtbar
               </span>
               {!readOnly && (
                 <button
                   type="button"
                   onClick={() => onUpdate({ ...clip, projektion: 'monitor' })}
-                  className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[11px] font-medium text-black hover:bg-zinc-200"
+                  className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded bg-white px-2 text-[11px] font-medium text-black hover:bg-zinc-200 sm:h-6"
                 >
                   Monitor füllen
                 </button>
@@ -383,11 +388,11 @@ export function ClipInspector({
 
         <PopoverPanel
           disabled={readOnly || clip.einpassung !== 'füllen'}
-          triggerClassName={cn(ui.secondary, 'h-7 w-full justify-between px-2.5 text-[12px]')}
+          triggerClassName={cn(ui.secondary, 'h-8 w-full justify-between px-2.5 text-[12px] sm:h-7')}
           trigger={
             <>
               <span className="inline-flex items-center gap-1.5">
-                <SlidersHorizontal className="size-3.5 text-zinc-400" />
+                <ControlSlider className="size-3.5 text-zinc-400" aria-hidden="true" />
                 Versatz anpassen
               </span>
               <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
@@ -402,9 +407,9 @@ export function ClipInspector({
               <button
                 type="button"
                 onClick={() => onUpdate({ ...clip, versatz: { x: 0, y: 0 } })}
-                className={cn(ui.ghost, 'h-6 px-1.5 text-[11px]')}
+                className={cn(ui.ghost, 'h-8 px-1.5 text-[11px] sm:h-6')}
               >
-                <RotateCcw className="size-3" />
+                <Undo className="size-3.5" aria-hidden="true" />
                 Zentrieren
               </button>
             </div>
@@ -455,7 +460,7 @@ export function ClipInspector({
       {!readOnly && (
         <div className="p-3">
           <button type="button" onClick={onRemove} className={cn(ui.dangerGhost, 'w-full justify-start')}>
-            <Trash2 className="size-3.5" />
+            <Trash className="size-3.5" aria-hidden="true" />
             Clip entfernen
           </button>
         </div>
@@ -916,14 +921,14 @@ export function TimelineEditor({
       id: 'full-wall',
       label: 'Querformat über alle drei verteilen',
       hint: 'Erzeugt einen Wand-Clip über Monitor 1–3',
-      icon: <Columns3 className="size-3.5" />,
+      icon: <ViewColumns3 className="size-3.5" aria-hidden="true" />,
       onSelect: quickFullWall,
     },
     {
       id: 'three-monitors',
       label: 'Drei Hochformate nebeneinander',
       hint: 'Jeweils 1 Medium pro Monitor',
-      icon: <Layers className="size-3.5" />,
+      icon: <MultiplePages className="size-3.5" aria-hidden="true" />,
       onSelect: quickThree,
     },
   ];
@@ -961,14 +966,26 @@ export function TimelineEditor({
       {/* Vereinfachte Mobil-Steuerung ab < md wenn compactMobile aktiv */}
       {compactMobile && !readOnly && (
         <div className="flex flex-col gap-2 border-t border-white/10 bg-[#09090b] p-3 md:hidden">
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={quickFullWall} className={ui.secondary}>
-              <Columns3 className="size-3.5" />
-              Querformat über alle drei verteilen
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={quickFullWall}
+              aria-label="Querformat über alle drei verteilen"
+              title="Querformat über alle drei verteilen"
+              className={cn(ui.secondary, 'min-w-0 px-2.5')}
+            >
+              <ViewColumns3 className="size-3.5" aria-hidden="true" />
+              <span className="truncate">Über alle drei</span>
             </button>
-            <button type="button" onClick={quickThree} className={ui.secondary}>
-              <Layers className="size-3.5" />
-              Drei Hochformate nebeneinander
+            <button
+              type="button"
+              onClick={quickThree}
+              aria-label="Drei Hochformate nebeneinander"
+              title="Drei Hochformate nebeneinander"
+              className={cn(ui.secondary, 'min-w-0 px-2.5')}
+            >
+              <MultiplePages className="size-3.5" aria-hidden="true" />
+              <span className="truncate">Drei Hochformate</span>
             </button>
           </div>
           <p className="text-[11px] text-zinc-500">Feinbearbeitung der Zeitleiste ab Tablet/Desktop.</p>
@@ -996,7 +1013,7 @@ export function TimelineEditor({
               if (target) updateClip({ ...target, projektion: 'wand' });
               setPortraitHint(null);
             }}
-            className={cn(ui.ghost, 'h-6 px-2 text-white')}
+            className={cn(ui.ghost, 'h-8 px-2 text-white sm:h-6')}
           >
             Als Wand-Ausschnitt
           </button>
@@ -1022,7 +1039,7 @@ export function TimelineEditor({
         aria-label="Zeitleiste"
       >
         {/* Transport-Bar */}
-        <div className="flex h-9 shrink-0 items-center gap-1.5 px-2.5">
+        <div className="flex h-9 shrink-0 items-center gap-1 px-2.5 sm:gap-1.5">
           <button
             type="button"
             className={ui.icon}
@@ -1030,33 +1047,38 @@ export function TimelineEditor({
             title="Zum Anfang (Pos1)"
             onClick={() => playback.rewind()}
           >
-            <SkipBack className="size-3.5" />
+            <SkipPrev className="size-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
-            className="inline-flex size-7 items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40 cursor-pointer"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-white sm:size-7 text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40 cursor-pointer"
             aria-label={playback.playing ? 'Pause' : 'Abspielen'}
             title={playback.playing ? 'Pause (Leertaste)' : 'Abspielen (Leertaste)'}
             disabled={total <= 0}
             onClick={() => playback.togglePlay()}
           >
-            {playback.playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+            {playback.playing ? (
+              <PauseSolid className="size-3.5" aria-hidden="true" />
+            ) : (
+              <PlaySolid className="size-3.5" aria-hidden="true" />
+            )}
           </button>
-          <span className="ml-1 font-mono text-[12px] tabular-nums text-zinc-200">
+          <span className="ml-1 whitespace-nowrap font-mono text-[12px] tabular-nums text-zinc-200">
             {formatTime(playback.currentTime)}
             <span className="text-zinc-500"> / {formatTime(total)}</span>
           </span>
 
           {!readOnly && (
             <>
-              <div className="mx-1 h-4 w-px bg-white/10" />
+              <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
               <ActionMenu
                 triggerLabel="Vorlagen"
-                triggerClassName={cn(ui.ghost, 'h-7 gap-1 px-2 text-[12px]')}
+                triggerClassName={cn(ui.ghost, 'w-8 gap-1 px-0 text-[12px] sm:w-auto sm:px-2')}
                 triggerContent={
                   <>
-                    <span>Vorlagen</span>
-                    <ChevronDown className="size-3 text-zinc-500" />
+                    <MagicWand className="size-3.5" aria-hidden="true" />
+                    <span className={ui.srLabel}>Vorlagen</span>
+                    <NavArrowDown className="hidden size-3 text-zinc-500 sm:block" aria-hidden="true" />
                   </>
                 }
                 side="top"
@@ -1076,11 +1098,11 @@ export function TimelineEditor({
               onClick={() => setZoomScale((z) => Math.max(1, round(z - 0.5)))}
               disabled={zoomScale <= 1}
             >
-              <ZoomOut className="size-3.5" />
+              <ZoomOut className="size-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
-              className={cn(ui.ghost, 'h-7 px-2 font-mono text-[11px] tabular-nums')}
+              className={cn(ui.ghost, 'px-2 font-mono text-[11px] tabular-nums')}
               onClick={() => setZoomScale(1)}
               title="Auf gesamte Timeline zoomen"
             >
@@ -1093,11 +1115,11 @@ export function TimelineEditor({
               onClick={() => setZoomScale((z) => Math.min(4, round(z + 0.5)))}
               disabled={zoomScale >= 4}
             >
-              <ZoomIn className="size-3.5" />
+              <ZoomIn className="size-3.5" aria-hidden="true" />
             </button>
           </div>
 
-          <div className="mx-1 h-4 w-px bg-white/10" />
+          <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
           <button
             type="button"
             className={ui.icon}
@@ -1105,7 +1127,11 @@ export function TimelineEditor({
             aria-expanded={!collapsed}
             onClick={() => setCollapsed((c) => !c)}
           >
-            {collapsed ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+            {collapsed ? (
+              <NavArrowUp className="size-4" aria-hidden="true" />
+            ) : (
+              <NavArrowDown className="size-4" aria-hidden="true" />
+            )}
           </button>
         </div>
 
@@ -1126,12 +1152,12 @@ export function TimelineEditor({
                 {!readOnly && (
                   <button
                     type="button"
-                    className="inline-flex size-5 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer"
+                    className="inline-flex size-[22px] shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer sm:size-5"
                     aria-label="Clip über alle drei Monitore hinzufügen"
                     title="Ganze Wand (+)"
                     onClick={() => addViaButton('alle')}
                   >
-                    <Plus className="size-3" />
+                    <Plus className="size-3.5 sm:size-3" aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -1190,9 +1216,9 @@ export function TimelineEditor({
                         aria-label={`Clip zu „Monitor ${m}“ hinzufügen`}
                         title={`Medium zu Monitor ${m} hinzufügen`}
                         onClick={() => addViaButton(m)}
-                        className="inline-flex size-5 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer"
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer sm:size-5"
                       >
-                        <Plus className="size-3" />
+                        <Plus className="size-3.5 sm:size-3" aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -1288,7 +1314,7 @@ export function TimelineEditor({
                       )}
 
                       {isAll ? (
-                        <Columns3 className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                        <ViewColumns3 className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
                       ) : layout.effectiveProjektion === 'wand' ? (
                         <Crop className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
                       ) : null}

@@ -13,7 +13,20 @@ import {
   type QrPlacement,
   type StoryPresetId,
 } from '@videowand/shared';
-import { ChevronDown, ChevronUp, ExternalLink, MoreHorizontal, Plus, RefreshCw, Trash2, Unlink } from 'lucide-react';
+import {
+  Eye,
+  EyeClosed,
+  FloppyDisk,
+  Instagram,
+  LinkSlash,
+  MoreHoriz,
+  NavArrowDown,
+  NavArrowUp,
+  OpenNewWindow,
+  Plus,
+  Refresh,
+  Trash,
+} from 'iconoir-react';
 import {
   ApiError,
   blockInstagramStory,
@@ -252,12 +265,17 @@ function ChannelCard({
     onUpdate(channel, { presetId: next.id, presetConfig: { ...next.defaultConfig } });
   };
 
+  const connectLabel = channel.connectionStatus === 'disconnected' ? 'Mit Instagram verbinden' : 'Erneut verbinden';
+  // Only the long label is collapsed to icon-only below `sm`; "Erneut verbinden" fits at 360px.
+  const connectLabelLong = channel.connectionStatus === 'disconnected';
+  const connectLabelClass = connectLabelLong ? ui.srLabel : undefined;
+
   const menuItems: ActionMenuItem[] = [];
   if (channel.connectionStatus !== 'disconnected') {
     menuItems.push({
       id: 'disconnect',
       label: 'Verbindung trennen',
-      icon: <Unlink className="size-3.5" />,
+      icon: <LinkSlash className="size-3.5" aria-hidden="true" />,
       disabled: busy,
       onSelect: () => onRequestDisconnect(channel),
     });
@@ -265,7 +283,7 @@ function ChannelCard({
   menuItems.push({
     id: 'delete',
     label: 'Kanal entfernen',
-    icon: <Trash2 className="size-3.5" />,
+    icon: <Trash className="size-3.5" aria-hidden="true" />,
     destructive: true,
     disabled: busy,
     separatorBefore: menuItems.length > 0,
@@ -283,13 +301,13 @@ function ChannelCard({
               <span>{badge.label}</span>
             </span>
             <a
-              className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white"
+              className="inline-flex min-h-8 items-center gap-1 text-[11px] text-zinc-400 hover:text-white sm:min-h-0"
               href={channel.profileUrl}
               target="_blank"
               rel="noreferrer noopener"
             >
               <span>Profil öffnen</span>
-              <ExternalLink className="size-3" />
+              <OpenNewWindow className="size-3 shrink-0" aria-hidden="true" />
             </a>
           </div>
           <p className="font-mono text-[11px] text-zinc-500">
@@ -302,8 +320,8 @@ function ChannelCard({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-zinc-300">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 text-[12px] text-zinc-300 sm:min-h-0">
             <input
               type="checkbox"
               aria-label={`Kanal @${channel.handle} aktiv`}
@@ -317,8 +335,14 @@ function ChannelCard({
 
           {channel.connectionStatus !== 'connected' &&
             (configured ? (
-              <a className={ui.primary} href={instagramOAuthStartUrl(channel.id)}>
-                {channel.connectionStatus === 'disconnected' ? 'Mit Instagram verbinden' : 'Erneut verbinden'}
+              <a
+                className={ui.primary}
+                href={instagramOAuthStartUrl(channel.id)}
+                aria-label={connectLabel}
+                title={connectLabel}
+              >
+                <Instagram className="size-3.5" aria-hidden="true" />
+                <span className={connectLabelClass}>{connectLabel}</span>
               </a>
             ) : (
               <span
@@ -326,13 +350,14 @@ function ChannelCard({
                 aria-disabled="true"
                 title="Instagram ist noch nicht konfiguriert."
               >
-                {channel.connectionStatus === 'disconnected' ? 'Mit Instagram verbinden' : 'Erneut verbinden'}
+                <Instagram className="size-3.5" aria-hidden="true" />
+                <span className={connectLabelLong ? 'sr-only sm:not-sr-only' : undefined}>{connectLabel}</span>
               </span>
             ))}
 
           <ActionMenu
             triggerLabel={`Aktionen für @${channel.handle}`}
-            triggerContent={<MoreHorizontal className="size-4" />}
+            triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
             disabled={busy}
             items={menuItems}
           />
@@ -362,7 +387,7 @@ function ChannelCard({
 
           {isBlurPreset && (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="flex items-center gap-2 text-[12px] text-zinc-300">
+              <label className="flex min-h-8 items-center gap-2 text-[12px] text-zinc-300 sm:min-h-0">
                 <input
                   type="checkbox"
                   checked={config.showQr}
@@ -373,7 +398,7 @@ function ChannelCard({
                 <span>QR-Code anzeigen</span>
               </label>
 
-              <label className="flex items-center gap-2 text-[12px] text-zinc-300">
+              <label className="flex min-h-8 items-center gap-2 text-[12px] text-zinc-300 sm:min-h-0">
                 <input
                   type="checkbox"
                   checked={config.showHandleLabel}
@@ -658,7 +683,7 @@ export function InstagramStoriesTab({
           disabled={busy || !overview.configured}
           onClick={handleSync}
         >
-          <RefreshCw className="size-3.5" />
+          <Refresh className="size-3.5" aria-hidden="true" />
           <span>Jetzt synchronisieren</span>
         </button>
       </div>
@@ -681,8 +706,8 @@ export function InstagramStoriesTab({
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <h3 className={ui.label}>Kanäle ({channels.length})</h3>
-          <form className="flex flex-wrap items-end gap-2" onSubmit={handleAddChannel}>
-            <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+          <form className="flex w-full items-end gap-2 sm:w-auto" onSubmit={handleAddChannel}>
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-zinc-400 sm:flex-none">
               <span>Instagram-Handle</span>
               <input
                 type="text"
@@ -690,11 +715,11 @@ export function InstagramStoriesTab({
                 placeholder="@handle"
                 disabled={busy}
                 onChange={(e) => setNewHandle(e.target.value)}
-                className={cn(ui.input, 'w-48')}
+                className={cn(ui.input, 'sm:w-48')}
               />
             </label>
-            <button type="submit" disabled={busy} className={ui.secondary}>
-              <Plus className="size-3.5" />
+            <button type="submit" disabled={busy} className={cn(ui.secondary, 'shrink-0')}>
+              <Plus className="size-3.5" aria-hidden="true" />
               <span>Kanal hinzufügen</span>
             </button>
           </form>
@@ -752,7 +777,11 @@ export function InstagramStoriesTab({
           aria-expanded={settingsOpen}
         >
           <span>Story-Einstellungen</span>
-          {settingsOpen ? <ChevronUp className="size-4 text-zinc-400" /> : <ChevronDown className="size-4 text-zinc-400" />}
+          {settingsOpen ? (
+            <NavArrowUp className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+          ) : (
+            <NavArrowDown className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+          )}
         </button>
 
         {settingsOpen && (
@@ -773,7 +802,7 @@ export function InstagramStoriesTab({
                   />
                 </label>
               ))}
-              <label className="flex items-center gap-2 self-end pb-1.5 text-[12px] text-zinc-300">
+              <label className="flex min-h-8 items-center gap-2 self-end text-[12px] text-zinc-300 sm:min-h-0 sm:pb-1.5">
                 <input
                   type="checkbox"
                   checked={draft.musicFallbackAsImage}
@@ -786,7 +815,8 @@ export function InstagramStoriesTab({
             </div>
             <div className="flex justify-end">
               <button type="submit" className={ui.primary} disabled={busy}>
-                Story-Einstellungen speichern
+                <FloppyDisk className="size-3.5" aria-hidden="true" />
+                <span>Story-Einstellungen speichern</span>
               </button>
             </div>
           </form>
@@ -830,6 +860,7 @@ function StoryRow({
   const [previewFailed, setPreviewFailed] = useState(false);
   useEffect(() => setPreviewFailed(false), [story.activeRenderId, story.renderStatus]);
   const blocked = story.status === 'blocked';
+  const toggleLabel = blocked ? 'Wieder einblenden' : 'Ausblenden';
   const expired = Date.parse(story.expiresAt) <= nowMs;
   const dot =
     story.renderStatus === 'fertig'
@@ -857,8 +888,12 @@ function StoryRow({
       )}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className={ui.badge}>@{story.channelHandle}</span>
-          <span className={ui.badge}>{mediaLabel(story)}</span>
+          <span className={cn(ui.badge, 'max-w-full')} title={`@${story.channelHandle}`}>
+            <span className="truncate">@{story.channelHandle}</span>
+          </span>
+          <span className={cn(ui.badge, 'max-w-full')} title={mediaLabel(story)}>
+            <span className="truncate">{mediaLabel(story)}</span>
+          </span>
           <span className={ui.badge}>
             <span className={cn('size-1.5 rounded-full', dot)} aria-hidden="true" />
             <span>{story.renderStatus}</span>
@@ -888,11 +923,18 @@ function StoryRow({
       </div>
       <button
         type="button"
-        className={blocked ? ui.secondary : ui.dangerGhost}
+        className={cn(blocked ? ui.secondary : ui.dangerGhost, 'shrink-0')}
         disabled={busy || (blocked && expired)}
         onClick={() => onToggle(story)}
+        aria-label={toggleLabel}
+        title={toggleLabel}
       >
-        {blocked ? 'Wieder einblenden' : 'Ausblenden'}
+        {blocked ? (
+          <Eye className="size-3.5" aria-hidden="true" />
+        ) : (
+          <EyeClosed className="size-3.5" aria-hidden="true" />
+        )}
+        <span className={cn(ui.srLabel, 'md:hidden xl:inline')}>{toggleLabel}</span>
       </button>
     </li>
   );

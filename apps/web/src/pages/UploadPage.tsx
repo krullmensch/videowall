@@ -6,7 +6,7 @@ import {
   type Clip,
   type Timeline,
 } from '@videowand/shared';
-import { Send } from 'lucide-react';
+import { FloppyDisk, SendDiagonal } from 'iconoir-react';
 import {
   ApiError,
   createBeitrag,
@@ -201,13 +201,22 @@ export function UploadPage() {
           <span className="size-1.5 rounded-full bg-zinc-400" aria-hidden="true" />
           {beitragId ? 'Entwurf' : 'Neuer Beitrag'}
         </span>
-        <button type="button" onClick={handleSaveDraft} disabled={busy} className={ui.secondary}>
-          Entwurf speichern
+        <button
+          type="button"
+          onClick={handleSaveDraft}
+          disabled={busy}
+          aria-label="Entwurf speichern"
+          title="Entwurf speichern"
+          className={ui.secondary}
+        >
+          <FloppyDisk className="size-3.5" aria-hidden="true" />
+          <span className={ui.srLabel}>Entwurf speichern</span>
         </button>
         <button
           type="button"
           onClick={handleSubmit}
           disabled={busy}
+          aria-label={busy ? 'Wird eingereicht…' : 'Beitrag einreichen'}
           title={
             !titel.trim()
               ? 'Titel angeben'
@@ -219,8 +228,8 @@ export function UploadPage() {
           }
           className={ui.primary}
         >
-          <Send className="size-3.5" />
-          <span>{busy ? 'Wird eingereicht…' : 'Beitrag einreichen'}</span>
+          <SendDiagonal className="size-3.5" aria-hidden="true" />
+          <span className={ui.srLabel}>{busy ? 'Wird eingereicht…' : 'Beitrag einreichen'}</span>
         </button>
       </HeaderActions>
 
@@ -239,9 +248,9 @@ export function UploadPage() {
         >
           <span>{notice}</span>
           {draftStatusPath && (
-            <span>
+            <span className="min-w-0">
               Privater Status-Link:{' '}
-              <Link to={draftStatusPath} className="font-mono underline">
+              <Link to={draftStatusPath} className="break-all font-mono underline">
                 {`${window.location.origin}${draftStatusPath}`}
               </Link>
             </span>
@@ -283,14 +292,14 @@ export function UploadPage() {
 
         {/* Rechte Spalte: Tabbed Inspector (Beitrag | Clip) */}
         <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-80 md:border-b-0 md:border-l">
-          <div className="flex h-10 shrink-0 items-center border-b border-white/10 px-2" role="tablist">
+          <div className="flex h-12 shrink-0 items-center border-b border-white/10 px-2 sm:h-10" role="tablist">
             <button
               type="button"
               role="tab"
               aria-selected={rightTab === 'beitrag'}
               onClick={() => setRightTab('beitrag')}
               className={cn(
-                'flex-1 rounded px-2 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+                'min-h-9 flex-1 rounded px-2 py-1 text-[12px] sm:min-h-0 font-medium transition-colors cursor-pointer',
                 rightTab === 'beitrag' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
               )}
             >
@@ -302,7 +311,7 @@ export function UploadPage() {
               aria-selected={rightTab === 'clip'}
               onClick={() => setRightTab('clip')}
               className={cn(
-                'flex-1 rounded px-2 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+                'min-h-9 flex-1 rounded px-2 py-1 text-[12px] sm:min-h-0 font-medium transition-colors cursor-pointer',
                 rightTab === 'clip' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
               )}
             >
