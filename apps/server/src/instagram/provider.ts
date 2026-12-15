@@ -3,14 +3,17 @@ import { rename, rm } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import type { InstagramMediaType } from '@videowand/shared';
+import { normalizeInstagramHandle, type InstagramMediaType } from '@videowand/shared';
 
 const AUTHORIZE_URL = 'https://api.instagram.com/oauth/authorize';
+const UNIFIED_AUTHORIZE_URL = 'https://www.facebook.com/dialog/oauth';
 const SHORT_LIVED_TOKEN_URL = 'https://api.instagram.com/oauth/access_token';
 const GRAPH_HOST = 'graph.instagram.com';
+const UNIFIED_GRAPH_HOST = 'graph.facebook.com';
 const GRAPH_BASE = `https://${GRAPH_HOST}`;
 const GRAPH_VERSION = 'v22.0';
 const SCOPE = 'instagram_business_basic';
+const SUAT_FALLBACK_EXPIRES_SEC = 10 * 365 * 24 * 60 * 60;
 const STORY_FIELDS = 'id,media_type,media_url,thumbnail_url,timestamp';
 const API_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -45,6 +48,7 @@ export interface InstagramStoryProvider {
     clientSecret: string;
     redirectUri: string;
     code: string;
+    expectedHandle?: string;
   }): Promise<InstagramTokenExchangeResult>;
   refreshLongLivedToken(accessToken: string): Promise<{ accessToken: string; expiresInSec: number }>;
   fetchActiveStories(igUserId: string, accessToken: string): Promise<RemoteInstagramStory[]>;
@@ -82,6 +86,8 @@ export function sanitizeSecrets(text: string, secrets: readonly string[] = []): 
 export interface MetaInstagramProviderOptions {
   fetchImpl?: typeof fetch;
   maxDownloadBytes?: number;
+  /** Facebook Login for Business configuration ID (enables Meta Unified Login on graph.facebook.com). */
+  configId?: string;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -96,13 +102,31 @@ function stringOrNull(value: unknown): string | null {
 export class MetaInstagramProvider implements InstagramStoryProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly maxDownloadBytes: number;
+  private readonly configId?: string;
+  private readonly graphHost: string;
+  private readonly graphBase: string;
 
   constructor(options: MetaInstagramProviderOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES;
+    this.configId = options.configId?.trim() || undefined;
+    this.graphHost = this.configId ? UNIFIED_GRAPH_HOST : GRAPH_HOST;
+    this.graphBase = `https://${this.graphHost}`;
   }
 
   buildAuthorizeUrl(args: { clientId: string; redirectUri: string; state: string }): string {
+    if (this.configId) {
+      const url = new URL(UNIFIED_AUTHORIZE_URL);
+      url.searchParams.set('client_id', args.clientId);
+      url.searchParams.set('config_id', this.configId);
+      url.searchParams.set('display', 'popup');
+      url.searchParams.set('override_default_response_type', 'true');
+      url.searchParams.set('redirect_uri', args.redirectUri);
+      url.searchParams.set('response_type', 'code');
+      url.searchParams.set('state', args.state);
+      url.searchParams.set('prompt', 'login');
+      return url.toString();
+    }
     const url = new URL(AUTHORIZE_URL);
     url.searchParams.set('client_id', args.clientId);
     url.searchParams.set('redirect_uri', args.redirectUri);
@@ -117,10 +141,36 @@ export class MetaInstagramProvider implements InstagramStoryProvider {
     clientSecret: string;
     redirectUri: string;
     code: string;
+    expectedHandle?: string;
   }): Promise<InstagramTokenExchangeResult> {
     const secrets = [args.clientSecret, args.code];
     // Instagram appends `#_` to the redirect code; it is not part of the code.
     const code = args.code.replace(/#_$/, '');
+
+    if (this.configId) {
+      const tokenUrl = new URL(`${this.graphBase}/${GRAPH_VERSION}/oauth/access_token`);
+      tokenUrl.searchParams.set('client_id', args.clientId);
+      tokenUrl.searchParams.set('client_secret', args.clientSecret);
+      tokenUrl.searchParams.set('redirect_uri', args.redirectUri);
+      tokenUrl.searchParams.set('code', code);
+      const tokenBody = await this.requestJson('Code-Austausch', tokenUrl.toString(), {}, secrets);
+      const accessToken = stringOrNull(tokenBody.access_token);
+      if (!accessToken) throw this.invalid('Code-Austausch', secrets);
+      secrets.push(accessToken);
+      const rawExpires = Number(tokenBody.expires_in);
+      const expiresInSec = Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : SUAT_FALLBACK_EXPIRES_SEC;
+
+      const assigned = await this.graphGet('/me/assigned_instagram_accounts', { fields: 'id,username' }, accessToken, 'Kontoabfrage');
+      const accounts = Array.isArray(assigned.data) ? assigned.data.filter(isRecord) : [];
+      const expected = args.expectedHandle ? normalizeInstagramHandle(args.expectedHandle) : null;
+      const chosen = (expected
+        ? accounts.find((a) => typeof a.username === 'string' && normalizeInstagramHandle(a.username) === expected)
+        : undefined) ?? accounts[0];
+      const igUserId = chosen && chosen.id != null ? String(chosen.id) : null;
+      const username = chosen ? stringOrNull(chosen.username) : null;
+      if (!igUserId || !username) throw this.invalid('Kontoabfrage', secrets);
+      return { accessToken, expiresInSec, igUserId, username };
+    }
 
     const shortLived = await this.requestJson(
       'Code-Austausch',
@@ -165,6 +215,9 @@ export class MetaInstagramProvider implements InstagramStoryProvider {
   }
 
   async refreshLongLivedToken(accessToken: string): Promise<{ accessToken: string; expiresInSec: number }> {
+    if (this.configId) {
+      return { accessToken, expiresInSec: SUAT_FALLBACK_EXPIRES_SEC };
+    }
     const url = new URL(`${GRAPH_BASE}/refresh_access_token`);
     url.searchParams.set('grant_type', 'ig_refresh_token');
     url.searchParams.set('access_token', accessToken);
@@ -254,7 +307,7 @@ export class MetaInstagramProvider implements InstagramStoryProvider {
   // ------------------------------------------------------------------ helpers
 
   private graphUrl(path: string, params: Record<string, string>, accessToken: string): string {
-    const url = new URL(`${GRAPH_BASE}/${GRAPH_VERSION}${path}`);
+    const url = new URL(`${this.graphBase}/${GRAPH_VERSION}${path}`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     url.searchParams.set('access_token', accessToken);
     return url.toString();
@@ -264,7 +317,7 @@ export class MetaInstagramProvider implements InstagramStoryProvider {
     return this.requestJson(label, this.graphUrl(path, params, accessToken), {}, [accessToken]);
   }
 
-  /** `paging.next` carries the token; only follow it when it stays on graph.instagram.com. */
+  /** `paging.next` carries the token; only follow it when it stays on the configured Graph host. */
   private assertGraphUrl(link: string, secrets: readonly string[]): string {
     let parsed: URL;
     try {
@@ -272,7 +325,7 @@ export class MetaInstagramProvider implements InstagramStoryProvider {
     } catch {
       throw this.invalid('Story-Abruf', secrets);
     }
-    if (parsed.protocol !== 'https:' || parsed.hostname !== GRAPH_HOST) {
+    if (parsed.protocol !== 'https:' || parsed.hostname !== this.graphHost) {
       throw new InstagramApiError('Story-Abruf: unerwarteter Paging-Link.', { status: 200, retryable: false });
     }
     return parsed.toString();

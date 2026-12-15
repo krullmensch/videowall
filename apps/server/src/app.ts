@@ -92,7 +92,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     const now = options.now ?? (() => new Date());
     const instagramConfig = options.instagram ?? null;
     const instagramTokenCrypto = instagramConfig ? new TokenCrypto(instagramConfig.encryptionKey) : null;
-    const instagramProvider = options.instagramProvider ?? new MetaInstagramProvider();
+    const instagramProvider = options.instagramProvider ?? new MetaInstagramProvider({ configId: instagramConfig?.configId });
     const instagram = new InstagramRepo(db, now);
     const storage = new MediaStorage(options.dataDir);
     const einstellungen = new EinstellungenRepo(db);

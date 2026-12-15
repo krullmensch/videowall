@@ -26,6 +26,7 @@ export function registerTusUploads(app: FastifyInstance, ctx: AppContext, mediaP
     path: '/api/uploads',
     datastore: new FileStore({ directory: ctx.storage.uploadsDir }),
     maxSize: MAX_UPLOAD_BYTES,
+    respectForwardedHeaders: true,
     async onUploadCreate(_req, upload) {
       const beitragId = upload.metadata?.beitragId;
       const filename = upload.metadata?.filename;
