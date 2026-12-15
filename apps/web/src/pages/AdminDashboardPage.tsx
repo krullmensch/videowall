@@ -9,6 +9,27 @@ import type {
   UpdateEinstellungenRequest,
 } from '@videowand/shared';
 import {
+  Archive,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clapperboard,
+  Cpu,
+  GripVertical,
+  Inbox,
+  ListVideo,
+  LogOut,
+  MoreHorizontal,
+  Play,
+  Radio,
+  RefreshCw,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
   ApiError,
   ablehnen,
   adminDeleteBeitrag,
@@ -29,8 +50,12 @@ import {
   updateAdminEinstellungen,
 } from '../api/client';
 import { CalibrationPanel } from '../components/CalibrationPanel';
+import { HeaderActions } from '../components/HeaderSlot';
 import { InstagramStoriesTab } from '../components/InstagramStoriesTab';
 import { TimelineEditor } from '../components/TimelineEditor';
+import { ActionMenu } from '../components/ui/ActionMenu';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { cn, ui } from '../lib/ui';
 import { AdminLoginPage } from './AdminLoginPage';
 
 type TabKey = 'jetzt' | 'eingang' | 'warteschlange' | 'render' | 'instagram' | 'einstellungen';
@@ -62,25 +87,25 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function renderStatusLabel(b: Beitrag): string {
+function renderStatusInfo(b: Beitrag): { label: string; dot: string } {
   switch (b.renderStatus) {
     case 'geplant':
-      return b.sofortRendern ? 'Sofort geplant' : 'Geplant (Nachtfenster)';
+      return { label: b.sofortRendern ? 'Sofort geplant' : 'Geplant (Nachtfenster)', dot: 'bg-amber-400' };
     case 'laeuft':
-      return 'Läuft';
+      return { label: 'Läuft', dot: 'bg-sky-400' };
     case 'fertig':
-      return 'Fertig';
+      return { label: 'Fertig', dot: 'bg-emerald-400' };
     case 'fehler':
-      return 'Fehler';
+      return { label: 'Fehler', dot: 'bg-red-400' };
     default:
-      return 'Ausstehend';
+      return { label: 'Ausstehend', dot: 'bg-zinc-500' };
   }
 }
 
-const ARCHIV_STATUS_LABELS: Record<ArchivStatus, { label: string; className: string }> = {
-  warte_auf_video: { label: 'Wartet auf Video vom Mac', className: 'status-warn' },
-  exportiert: { label: 'Exportiert', className: 'status-freigegeben' },
-  fehler: { label: 'Export-Fehler', className: 'status-abgelehnt' },
+const ARCHIV_STATUS_LABELS: Record<ArchivStatus, { label: string; dot: string }> = {
+  warte_auf_video: { label: 'Wartet auf Video vom Mac', dot: 'bg-amber-400' },
+  exportiert: { label: 'Exportiert', dot: 'bg-emerald-400' },
+  fehler: { label: 'Export-Fehler', dot: 'bg-red-400' },
 };
 
 function formatCleanupSummary(res: AdminCleanupResult): string {
@@ -92,7 +117,11 @@ export function AdminDashboardPage() {
   const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<TabKey>(() => (searchParams.get('tab') === 'instagram' ? 'instagram' : 'jetzt'));
-  const [expandedEingangId, setExpandedEingangId] = useState<string | null>(null);
+  const [selectedEingangId, setSelectedEingangId] = useState<string | null>(null);
+  const [eingangPreviewOpen, setEingangPreviewOpen] = useState(false);
+  const [readyOpen, setReadyOpen] = useState(true);
+  const [archiveOpen, setArchiveOpen] = useState(true);
+  const [deleteTarget, setDeleteTarget] = useState<Beitrag | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [instagramRefreshToken, setInstagramRefreshToken] = useState(0);
@@ -162,7 +191,6 @@ export function AdminDashboardPage() {
     };
   }, [loadDashboard]);
 
-  // Rückkehr vom Instagram-OAuth-Flow: Ergebnis anzeigen und Query-Parameter entfernen.
   useEffect(() => {
     if (authState !== 'authenticated' || oauthHandled.current) return;
     const oauth = searchParams.get('oauth');
@@ -180,7 +208,6 @@ export function AdminDashboardPage() {
     setSearchParams({}, { replace: true });
   }, [authState, searchParams, setSearchParams]);
 
-  // Automatisches 5-Sekunden-Polling auf "Jetzt läuft" und "Render-Status"
   useEffect(() => {
     if (authState !== 'authenticated') return;
     if (tab !== 'jetzt' && tab !== 'render') return;
@@ -189,6 +216,18 @@ export function AdminDashboardPage() {
     }, 5_000);
     return () => clearInterval(timer);
   }, [authState, tab, loadDashboard]);
+
+  // Ersten Eingang automatisch selektieren, falls aktuell keiner gültig ausgewählt ist
+  useEffect(() => {
+    if (!dashboard) return;
+    if (dashboard.eingang.length === 0) {
+      setSelectedEingangId(null);
+      return;
+    }
+    if (!selectedEingangId || !dashboard.eingang.some((e) => e.beitrag.id === selectedEingangId)) {
+      setSelectedEingangId(dashboard.eingang[0].beitrag.id);
+    }
+  }, [dashboard, selectedEingangId]);
 
   const runAction = async <T,>(
     fn: () => Promise<T>,
@@ -244,8 +283,8 @@ export function AdminDashboardPage() {
 
   if (authState === 'checking') {
     return (
-      <main className="page">
-        <p className="muted">Prüfe Anmeldung…</p>
+      <main className="p-6 text-[13px] text-zinc-400">
+        Prüfe Anmeldung…
       </main>
     );
   }
@@ -263,8 +302,8 @@ export function AdminDashboardPage() {
 
   if (!dashboard) {
     return (
-      <main className="page">
-        <p className="muted">Lade Verwaltung…</p>
+      <main className="p-6 text-[13px] text-zinc-400">
+        Lade Verwaltung…
       </main>
     );
   }
@@ -278,638 +317,858 @@ export function AdminDashboardPage() {
   const playbackPos = playerStatus?.positionSeconds ?? 0;
   const playbackPercent =
     playbackDuration > 0 ? Math.min(100, Math.max(0, (playbackPos / playbackDuration) * 100)) : 0;
+  const selectedEingang =
+    dashboard.eingang.find((e) => e.beitrag.id === selectedEingangId) ?? dashboard.eingang[0] ?? null;
+
+  const navItems: { key: TabKey; label: string; icon: typeof Radio }[] = [
+    { key: 'jetzt', label: 'Jetzt läuft', icon: Radio },
+    { key: 'eingang', label: `Eingang (${dashboard.eingang.length})`, icon: Inbox },
+    { key: 'warteschlange', label: `Warteschlange (${dashboard.queue.length})`, icon: ListVideo },
+    { key: 'render', label: `Render-Status (${dashboard.renderListe.length})`, icon: Cpu },
+    { key: 'instagram', label: 'Instagram Stories', icon: Clapperboard },
+    { key: 'einstellungen', label: 'Einstellungen', icon: Settings },
+  ];
 
   return (
-    <main className="page">
-      <div className="status-header">
-        <div>
-          <h1>Videowand-Verwaltung</h1>
-          <p className="muted">Freigaben, Warteschlange, Render-Status und Einstellungen</p>
-        </div>
-        <div className="action-row">
-          <button
-            type="button"
-            onClick={() => {
-              void loadDashboard();
-              if (tab === 'instagram') setInstagramRefreshToken((n) => n + 1);
-            }}
-            disabled={busy}
-          >
-            Aktualisieren
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              await adminLogout().catch(() => {});
-              settingsDirtyRef.current = false;
-              setDashboard(null);
-              setAuthState('unauthenticated');
-            }}
-          >
-            Abmelden
-          </button>
-        </div>
-      </div>
-
-      <nav className="tabs" aria-label="Verwaltungsbereiche">
-        <button type="button" className={tab === 'jetzt' ? 'primary' : ''} onClick={() => setTab('jetzt')}>
-          Jetzt läuft
-        </button>
-        <button type="button" className={tab === 'eingang' ? 'primary' : ''} onClick={() => setTab('eingang')}>
-          Eingang ({dashboard.eingang.length})
+    <main className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <HeaderActions>
+        <button
+          type="button"
+          onClick={() => {
+            void loadDashboard();
+            if (tab === 'instagram') setInstagramRefreshToken((n) => n + 1);
+          }}
+          disabled={busy}
+          className={ui.secondary}
+        >
+          <RefreshCw className="size-3.5" />
+          <span>Aktualisieren</span>
         </button>
         <button
           type="button"
-          className={tab === 'warteschlange' ? 'primary' : ''}
-          onClick={() => setTab('warteschlange')}
+          onClick={async () => {
+            await adminLogout().catch(() => {});
+            settingsDirtyRef.current = false;
+            setDashboard(null);
+            setAuthState('unauthenticated');
+          }}
+          className={ui.ghost}
         >
-          Warteschlange ({dashboard.queue.length})
+          <LogOut className="size-3.5" />
+          <span>Abmelden</span>
         </button>
-        <button type="button" className={tab === 'render' ? 'primary' : ''} onClick={() => setTab('render')}>
-          Render-Status ({dashboard.renderListe.length})
-        </button>
-        <button
-          type="button"
-          className={tab === 'instagram' ? 'primary' : ''}
-          onClick={() => setTab('instagram')}
-        >
-          Instagram Stories
-        </button>
-        <button
-          type="button"
-          className={tab === 'einstellungen' ? 'primary' : ''}
-          onClick={() => setTab('einstellungen')}
-        >
-          Einstellungen
-        </button>
-      </nav>
+      </HeaderActions>
 
-      {error && (
-        <div className="banner error" role="alert">
-          {error}
+      {/* Linke Studio-Navigation */}
+      <aside className="shrink-0 border-b border-white/10 bg-[#09090b] p-2 md:w-56 md:border-b-0 md:border-r">
+        <div className="hidden px-2.5 py-2 md:block">
+          <h1 className="text-[12px] font-semibold text-zinc-200">Videowand-Verwaltung</h1>
+          <p className="text-[11px] text-zinc-500">Freigaben, Queue &amp; Betrieb</p>
         </div>
-      )}
-      {notice && (
-        <div className="banner ok" role="status">
-          {notice}
-        </div>
-      )}
+        <nav className="flex gap-1 overflow-x-auto md:flex-col" aria-label="Verwaltungsbereiche">
+          {navItems.map(({ key, label, icon: Icon }) => {
+            const active = tab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className={cn(
+                  'inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                  active
+                    ? 'bg-white text-black'
+                    : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100',
+                )}
+              >
+                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
 
-      {tab === 'jetzt' && <section className="card">
-        <h2>Jetzt läuft</h2>
-        {dashboard.kalibrierungAktiv && (
-          <div className="banner hint calibration-banner" role="status">
-            <span>Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv.</span>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void runAction(() => setKalibrierung(false), 'Testbild beendet.')}
-            >
-              Testbild beenden
-            </button>
-          </div>
-        )}
-        <div className="badge-row">
-          <span className={`badge ${online ? 'status-freigegeben' : 'status-abgelehnt'}`}>
-            {online ? 'Online' : 'Offline'}
-          </span>
-          <span className="badge">
-            {playerStatus?.ndiActive ? 'NDI aktiv' : 'NDI inaktiv'}
-          </span>
-          {playerStatus && (
-            <span className="muted small-text">
-              Letztes Lebenszeichen: {new Date(playerStatus.updatedAt).toLocaleString('de-DE')}
-            </span>
-          )}
-        </div>
-
-        <div className="now-playing-grid">
-          <div>
-            {aktuelleStory ? (
-              <>
-                <h3>Instagram Story · @{aktuelleStory.channelHandle}</h3>
-                <p className="muted">
-                  Position: {formatTime(playbackPos)} / {formatTime(aktuelleStory.dauer)}
-                </p>
-                <div className="progress" aria-label="Wiedergabefortschritt">
-                  <div style={{ width: `${playbackPercent}%` }} />
-                </div>
-              </>
-            ) : aktuellerBeitrag ? (
-              <>
-                <h3>{aktuellerBeitrag.titel}</h3>
-                <p>
-                  Einreichende Person: <strong>{aktuellerBeitrag.einreicherName}</strong>
-                </p>
-                <p className="muted">
-                  Position: {formatTime(playbackPos)} / {formatTime(aktuellerBeitrag.dauer)}
-                </p>
-                <div className="progress" aria-label="Wiedergabefortschritt">
-                  <div style={{ width: `${playbackPercent}%` }} />
-                </div>
-              </>
-            ) : (
-              <p className="muted">Aktuell kein Beitrag gemeldet.</p>
-            )}
-
-            <div className="storage-box">
-              <strong>Speicher</strong>
-              <p className="muted">Server-Medien: {formatBytes(dashboard.speicher.serverBytes)}</p>
-              <p className="muted">
-                Mac-Player:{' '}
-                {dashboard.speicher.macUsedBytes !== null && dashboard.speicher.macFreeBytes !== null
-                  ? `${formatBytes(dashboard.speicher.macUsedBytes)} belegt · ${formatBytes(dashboard.speicher.macFreeBytes)} frei`
-                  : 'Keine Daten vom Mac'}
-              </p>
+      {/* Hauptbereich */}
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-black p-4 md:p-6">
+        <div className="mx-auto flex max-w-5xl flex-col gap-4">
+          {error && (
+            <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-300" role="alert">
+              {error}
             </div>
-          </div>
+          )}
+          {notice && (
+            <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-200" role="status">
+              {notice}
+            </div>
+          )}
 
-          <div>
-            {playerStatus?.hasPreviewImage ? (
-              <img
-                src={`${adminPlayerPreviewUrl}?t=${refreshKey}`}
-                alt="Live-Vorschau der Videowand"
-                className="live-preview-img"
-              />
-            ) : (
-              <div className="empty-preview">Noch kein Live-Vorschaubild vom Player.</div>
-            )}
-          </div>
-        </div>
-      </section>}
+          {/* TAB: Jetzt läuft */}
+          {tab === 'jetzt' && (
+            <section className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-[15px] font-semibold text-zinc-100">Jetzt läuft</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={ui.badge}>
+                    <span className={cn('size-1.5 rounded-full', online ? 'bg-emerald-400' : 'bg-red-400')} aria-hidden="true" />
+                    <span>{online ? 'Online' : 'Offline'}</span>
+                  </span>
+                  <span className={ui.badge}>
+                    <span
+                      className={cn('size-1.5 rounded-full', playerStatus?.ndiActive ? 'bg-emerald-400' : 'bg-zinc-500')}
+                      aria-hidden="true"
+                    />
+                    <span>{playerStatus?.ndiActive ? 'NDI aktiv' : 'NDI inaktiv'}</span>
+                  </span>
+                  {playerStatus && (
+                    <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                      Letztes Lebenszeichen: {new Date(playerStatus.updatedAt).toLocaleString('de-DE')}
+                    </span>
+                  )}
+                </div>
+              </div>
 
-      {tab === 'eingang' && <section className="card">
-        <h2>Eingang</h2>
-        {dashboard.eingang.length === 0 ? (
-          <p className="muted">Keine offenen Einreichungen vorhanden.</p>
-        ) : (
-          <div className="stack">
-            {dashboard.eingang.map(({ beitrag, assets }) => {
-              const isOpen = expandedEingangId === beitrag.id;
-              return (
-                <article key={beitrag.id} className="subcard">
-                  <div className="subcard-head">
-                    <div>
-                      <h3>{beitrag.titel}</h3>
-                      <p className="muted small-text">
-                        Von <strong>{beitrag.einreicherName}</strong>
-                        {beitrag.kontakt ? ` (${beitrag.kontakt})` : ''} · Dauer: {beitrag.dauer.toFixed(1)} s ·{' '}
-                        {new Date(beitrag.erstelltAm).toLocaleString('de-DE')}
-                      </p>
-                    </div>
-                    <div className="action-row">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedEingangId(isOpen ? null : beitrag.id)}
-                      >
-                        {isOpen ? 'Vorschau schließen' : 'Vorschau ansehen'}
-                      </button>
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={busy}
-                        onClick={() => void runAction(() => freigeben(beitrag.id), `„${beitrag.titel}“ freigegeben.`)}
-                      >
-                        Freigeben
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={busy}
-                        onClick={() => void runAction(() => ablehnen(beitrag.id), `„${beitrag.titel}“ abgelehnt.`)}
-                      >
-                        Ablehnen
-                      </button>
-                    </div>
-                  </div>
-                  {isOpen && (
-                    <div className="preview-collapse">
-                      <TimelineEditor
-                        timeline={beitrag.timeline}
-                        assets={assets}
-                        bezelPx={dashboard.einstellungen.bezelPx}
-                        readOnly
-                      />
+              {dashboard.kalibrierungAktiv && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-2.5 text-[12px] text-amber-200"
+                  role="status"
+                >
+                  <span>Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv.</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className={ui.secondary}
+                    onClick={() => void runAction(() => setKalibrierung(false), 'Testbild beendet.')}
+                  >
+                    Testbild beenden
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {/* Live-Vorschau */}
+                <div className="rounded-lg border border-white/10 bg-[#050507] p-3">
+                  {playerStatus?.hasPreviewImage ? (
+                    <img
+                      src={`${adminPlayerPreviewUrl}?t=${refreshKey}`}
+                      alt="Live-Vorschau der Videowand"
+                      className="block w-full rounded border border-white/10 bg-black"
+                    />
+                  ) : (
+                    <div className="flex aspect-video items-center justify-center rounded border border-dashed border-white/10 text-[12px] text-zinc-500">
+                      Noch kein Live-Vorschaubild vom Player.
                     </div>
                   )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>}
+                </div>
 
-      {tab === 'warteschlange' && <section className="card">
-        <h2>Warteschlange</h2>
-        {dashboard.queue.length === 0 ? (
-          <p className="muted">Die Warteschlange ist leer. Fertig gerenderte Beiträge erscheinen hier automatisch.</p>
-        ) : (
-          <ol className="queue-list">
-            {dashboard.queue.map(({ beitrag }, index) => (
-              <li
-                key={beitrag.id}
-                className="queue-item"
-                draggable
-                onDragStart={() => setDragIndex(index)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={handleDropOnQueue(index)}
-              >
-                <div className="queue-meta">
-                  <span className="queue-pos">{index + 1}.</span>
-                  <div>
-                    <div className="badge-row">
-                      <strong>{beitrag.titel}</strong>
-                      {playerStatus?.currentBeitragId === beitrag.id && (
-                        <span className="badge status-freigegeben">Läuft gerade</span>
-                      )}
-                      {dashboard.einstellungen.notfallBeitragId === beitrag.id && (
-                        <span className="badge status-warn">Notfall</span>
-                      )}
-                    </div>
-                    <div className="muted small-text">
-                      Von {beitrag.einreicherName} · {beitrag.dauer.toFixed(1)} s
-                    </div>
+                {/* Telemetrie & Speicher */}
+                <div className="flex flex-col justify-between gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
+                  <div className="flex flex-col gap-2">
+                    <span className={ui.label}>Aktuelle Ausspielung</span>
+                    {aktuelleStory ? (
+                      <>
+                        <h3 className="text-[15px] font-semibold text-zinc-100">
+                          Instagram Story · @{aktuelleStory.channelHandle}
+                        </h3>
+                        <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+                          Position: {formatTime(playbackPos)} / {formatTime(aktuelleStory.dauer)}
+                        </p>
+                        <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
+                          <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
+                        </div>
+                      </>
+                    ) : aktuellerBeitrag ? (
+                      <>
+                        <h3 className="text-[15px] font-semibold text-zinc-100">{aktuellerBeitrag.titel}</h3>
+                        <p className="text-[12px] text-zinc-400">
+                          Einreichende Person: <strong className="text-zinc-200">{aktuellerBeitrag.einreicherName}</strong>
+                        </p>
+                        <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+                          Position: {formatTime(playbackPos)} / {formatTime(aktuellerBeitrag.dauer)}
+                        </p>
+                        <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
+                          <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-[13px] text-zinc-500">Aktuell kein Beitrag gemeldet.</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-1 border-t border-white/10 pt-3">
+                    <span className={ui.label}>Speicher</span>
+                    <p className="font-mono text-[12px] text-zinc-300 tabular-nums">
+                      Server-Medien: {formatBytes(dashboard.speicher.serverBytes)}
+                    </p>
+                    <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+                      Mac-Player:{' '}
+                      {dashboard.speicher.macUsedBytes !== null && dashboard.speicher.macFreeBytes !== null
+                        ? `${formatBytes(dashboard.speicher.macUsedBytes)} belegt · ${formatBytes(dashboard.speicher.macFreeBytes)} frei`
+                        : 'Keine Daten vom Mac'}
+                    </p>
                   </div>
                 </div>
-                <div className="action-row">
-                  <button
-                    type="button"
-                    aria-label={`${beitrag.titel} nach oben`}
-                    disabled={busy || index === 0}
-                    onClick={() => void handleReorder(index, index - 1)}
-                  >
-                    ↑
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`${beitrag.titel} nach unten`}
-                    disabled={busy || index === dashboard.queue.length - 1}
-                    onClick={() => void handleReorder(index, index + 1)}
-                  >
-                    ↓
-                  </button>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => void runAction(() => playNow(beitrag.id), `„${beitrag.titel}“ wird sofort abgespielt.`)}
-                  >
-                    Jetzt abspielen
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void runAction(() => removeFromQueue(beitrag.id), 'Aus Warteschlange entfernt.')}
-                  >
-                    Aus Warteschlange
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void runAction(() => archivieren(beitrag.id), `„${beitrag.titel}“ archiviert.`)}
-                  >
-                    Archivieren
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={busy}
-                    onClick={() => void runAction(() => adminDeleteBeitrag(beitrag.id), `„${beitrag.titel}“ gelöscht.`)}
-                  >
-                    Löschen
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ol>
-        )}
+              </div>
+            </section>
+          )}
 
-        {unqueuedFinished.length > 0 && (
-          <div className="secondary-lists">
-            <h3>Bereite Beiträge (nicht in Warteschlange)</h3>
-            <ul>
-              {unqueuedFinished.map((b) => (
-                <li key={b.id} className="queue-item">
-                  <span>
-                    <strong>{b.titel}</strong> ({b.einreicherName}) · {b.dauer.toFixed(1)} s
-                  </span>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction(
-                        () => putQueue([...currentQueueIds, b.id]),
-                        `„${b.titel}“ in die Warteschlange aufgenommen.`,
-                      )
-                    }
-                  >
-                    In Warteschlange
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </section>}
-
-      {tab === 'render' && <section className="card">
-        <div className="subcard-head">
-          <h2>Render-Status</h2>
-          <button
-            type="button"
-            disabled={busy || dashboard.renderListe.length === 0}
-            title="Plant alle freigegebenen Beiträge erneut zum Rendern ein (z. B. nach Cache-Verlust auf dem Mac)."
-            onClick={() =>
-              void runAction(
-                () => neuRendernAlle(),
-                (res) =>
-                  `${res.count} ${res.count === 1 ? 'Beitrag' : 'Beiträge'} zum erneuten Rendern eingeplant.`,
-              )
-            }
-          >
-            Alle neu rendern
-          </button>
-        </div>
-        {dashboard.renderListe.length === 0 ? (
-          <p className="muted">Keine freigegebenen Beiträge vorhanden.</p>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Titel</th>
-                <th>Einreichende Person</th>
-                <th>Status</th>
-                <th>Aktion</th>
-              </tr>
-            </thead>
-            <tbody>
-              {dashboard.renderListe.map((b) => (
-                <tr key={b.id}>
-                  <td>{b.titel}</td>
-                  <td>{b.einreicherName}</td>
-                  <td>
-                    <span className={`badge render-${b.renderStatus}`}>{renderStatusLabel(b)}</span>
-                    {b.renderStatus === 'laeuft' && (
-                      <div className="render-progress-row">
-                        <div className="progress" aria-label={`Fortschritt ${Math.round(b.renderFortschritt ?? 0)} Prozent`}>
-                          <div style={{ width: `${Math.min(100, Math.max(0, b.renderFortschritt ?? 0))}%` }} />
-                        </div>
-                        <span className="muted small-text">{Math.round(b.renderFortschritt ?? 0)} %</span>
-                      </div>
-                    )}
-                    {b.renderStatus === 'fehler' && b.renderFehler && (
-                      <div className="small-text error-text">{b.renderFehler}</div>
-                    )}
-                  </td>
-                  <td>
-                    {(b.renderStatus === 'geplant' || b.renderStatus === 'fehler') && (
-                      <button
-                        type="button"
-                        disabled={busy || (b.renderStatus === 'geplant' && b.sofortRendern)}
-                        onClick={() =>
-                          void runAction(() => sofortRendern(b.id), `„${b.titel}“ für sofortiges Rendern vorgemerkt.`)
-                        }
-                      >
-                        {b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern'}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-
-        {(dashboard.archivierte.length > 0 || dashboard.abgelehnte.length > 0) && (
-          <div className="secondary-lists">
-            <h3>Archiv &amp; Abgelehnt</h3>
-            <ul>
-              {[...dashboard.archivierte, ...dashboard.abgelehnte].map((b) => {
-                const archivBadge = b.archivStatus ? ARCHIV_STATUS_LABELS[b.archivStatus] : null;
-                return (
-                  <li key={b.id} className="queue-item">
-                    <div>
-                      <div className="badge-row">
-                        <strong>{b.titel}</strong> ({b.einreicherName})
-                        <span className="badge">{b.status}</span>
-                        {archivBadge && (
-                          <span className={`badge ${archivBadge.className}`}>{archivBadge.label}</span>
-                        )}
-                      </div>
-                      {b.archivPfad && (
-                        <div className="small-text muted">
-                          Archivpfad: <code>{b.archivPfad}</code>
-                        </div>
-                      )}
-                      {b.archivFehler && <div className="small-text error-text">{b.archivFehler}</div>}
-                    </div>
-                    <div className="action-row">
-                      {dashboard.archiveConfigured && b.archivStatus === 'warte_auf_video' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void runAction(
-                              () => archivExport(b.id, { ohneVideo: true }),
-                              `„${b.titel}“ ohne Video exportiert.`,
-                            )
-                          }
-                        >
-                          Ohne Video exportieren
-                        </button>
-                      )}
-                      {dashboard.archiveConfigured &&
-                        (b.archivStatus === 'fehler' ||
-                          (b.status === 'archiviert' && b.archivStatus !== 'exportiert')) && (
+          {/* TAB: Eingang (Master-Detail) */}
+          {tab === 'eingang' && (
+            <section className="flex flex-col gap-3">
+              <h2 className="text-[15px] font-semibold text-zinc-100">Eingang</h2>
+              {dashboard.eingang.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-white/10 p-6 text-[13px] text-zinc-500">
+                  Keine offenen Einreichungen vorhanden.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_1fr]">
+                  {/* Liste links */}
+                  <ul className="flex flex-col gap-1.5">
+                    {dashboard.eingang.map(({ beitrag }) => {
+                      const isSel = selectedEingang?.beitrag.id === beitrag.id;
+                      return (
+                        <li key={beitrag.id}>
                           <button
                             type="button"
+                            onClick={() => {
+                              setSelectedEingangId(beitrag.id);
+                              setEingangPreviewOpen(false);
+                            }}
+                            className={cn(
+                              'flex w-full flex-col gap-0.5 rounded-lg border p-3 text-left transition-colors cursor-pointer',
+                              isSel
+                                ? 'border-white/40 bg-[#111114]'
+                                : 'border-white/10 bg-[#09090b] hover:border-white/20',
+                            )}
+                          >
+                            <span className="truncate text-[13px] font-medium text-zinc-100">{beitrag.titel}</span>
+                            <span className="truncate text-[11px] text-zinc-400">
+                              {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {/* Detailansicht rechts */}
+                  {selectedEingang && (
+                    <article className="flex flex-col gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h3 className="text-[15px] font-semibold text-zinc-100">{selectedEingang.beitrag.titel}</h3>
+                          <p className="mt-0.5 text-[12px] text-zinc-400">
+                            Von <strong className="text-zinc-200">{selectedEingang.beitrag.einreicherName}</strong>
+                            {selectedEingang.beitrag.kontakt ? ` (${selectedEingang.beitrag.kontakt})` : ''} · Dauer:{' '}
+                            <span className="font-mono tabular-nums">{selectedEingang.beitrag.dauer.toFixed(1)} s</span> ·{' '}
+                            {new Date(selectedEingang.beitrag.erstelltAm).toLocaleString('de-DE')}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            className={ui.secondary}
+                            onClick={() => setEingangPreviewOpen((v) => !v)}
+                          >
+                            {eingangPreviewOpen ? 'Vorschau schließen' : 'Vorschau ansehen'}
+                          </button>
+                          <button
+                            type="button"
+                            className={ui.primary}
                             disabled={busy}
                             onClick={() =>
                               void runAction(
-                                () => archivExport(b.id),
-                                `Archiv-Export für „${b.titel}“ gestartet.`,
+                                () => freigeben(selectedEingang.beitrag.id),
+                                `„${selectedEingang.beitrag.titel}“ freigegeben.`,
                               )
                             }
                           >
-                            Export erneut versuchen
+                            <Check className="size-3.5" />
+                            <span>Freigeben</span>
                           </button>
-                        )}
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={busy}
-                        onClick={() => void runAction(() => adminDeleteBeitrag(b.id), `„${b.titel}“ gelöscht.`)}
-                      >
-                        Löschen
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-      </section>}
+                          <button
+                            type="button"
+                            className={ui.dangerGhost}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                () => ablehnen(selectedEingang.beitrag.id),
+                                `„${selectedEingang.beitrag.titel}“ abgelehnt.`,
+                              )
+                            }
+                          >
+                            <X className="size-3.5" />
+                            <span>Ablehnen</span>
+                          </button>
+                        </div>
+                      </div>
 
-      {tab === 'instagram' && (
-        <InstagramStoriesTab
-          busy={busy}
-          onBusy={setBusy}
-          onError={setError}
-          onNotice={setNotice}
-          refreshToken={instagramRefreshToken}
-        />
-      )}
+                      {eingangPreviewOpen && (
+                        <div className="overflow-hidden rounded-lg border border-white/10 bg-[#050507]">
+                          <TimelineEditor
+                            timeline={selectedEingang.beitrag.timeline}
+                            assets={selectedEingang.assets}
+                            bezelPx={dashboard.einstellungen.bezelPx}
+                            readOnly
+                          />
+                        </div>
+                      )}
+                    </article>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
 
-      {tab === 'einstellungen' && <section className="card">
-        <h2>Einstellungen</h2>
-        <form onSubmit={handleSaveSettings} className="settings-form">
-          <div className="form-grid">
-            <label htmlFor="cfg-fps">
-              Bildrate (FPS)
-              <input
-                id="cfg-fps"
-                type="number"
-                min={15}
-                max={60}
-                value={fps}
-                onChange={(e) => {
-                  settingsDirtyRef.current = true;
-                  setFps(Number(e.target.value));
-                }}
-              />
-            </label>
-            <label htmlFor="cfg-notfall">
-              Notfall-Beitrag
-              <select
-                id="cfg-notfall"
-                value={notfallBeitragId}
-                onChange={(e) => {
-                  settingsDirtyRef.current = true;
-                  setNotfallBeitragId(e.target.value);
-                }}
-              >
-                <option value="">Kein Notfall-Beitrag</option>
-                {finishedBeitraege.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.titel} ({b.einreicherName})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label htmlFor="cfg-start">
-              Render-Fenster Start (HH:MM)
-              <input
-                id="cfg-start"
-                type="text"
-                value={renderFensterStart}
-                onChange={(e) => {
-                  settingsDirtyRef.current = true;
-                  setRenderFensterStart(e.target.value);
-                }}
-                placeholder="01:00"
-              />
-            </label>
-            <label htmlFor="cfg-end">
-              Render-Fenster Ende (HH:MM)
-              <input
-                id="cfg-end"
-                type="text"
-                value={renderFensterEnde}
-                onChange={(e) => {
-                  settingsDirtyRef.current = true;
-                  setRenderFensterEnde(e.target.value);
-                }}
-                placeholder="06:00"
-              />
-            </label>
-            <label htmlFor="cfg-archiv">
-              Archiv-Zielordner
-              <input
-                id="cfg-archiv"
-                type="text"
-                value={archivZiel}
-                onChange={(e) => {
-                  settingsDirtyRef.current = true;
-                  setArchivZiel(e.target.value);
-                }}
-              />
-            </label>
-          </div>
+          {/* TAB: Warteschlange */}
+          {tab === 'warteschlange' && (
+            <section className="flex flex-col gap-4">
+              <h2 className="text-[15px] font-semibold text-zinc-100">Warteschlange</h2>
+              {dashboard.queue.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-white/10 p-6 text-[13px] text-zinc-500">
+                  Die Warteschlange ist leer. Fertig gerenderte Beiträge erscheinen hier automatisch.
+                </p>
+              ) : (
+                <ol className="flex flex-col gap-2">
+                  {dashboard.queue.map(({ beitrag }, index) => (
+                    <li
+                      key={beitrag.id}
+                      draggable
+                      onDragStart={() => setDragIndex(index)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={handleDropOnQueue(index)}
+                      className={cn(
+                        ui.card,
+                        'flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing',
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <GripVertical className="size-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                        <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
+                          {index + 1}.
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong className="truncate text-[13px] text-zinc-100">{beitrag.titel}</strong>
+                            {playerStatus?.currentBeitragId === beitrag.id && (
+                              <span className={ui.badge}>
+                                <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                                Läuft gerade
+                              </span>
+                            )}
+                            {dashboard.einstellungen.notfallBeitragId === beitrag.id && (
+                              <span className={ui.badge}>
+                                <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                                Notfall
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-zinc-400">
+                            Von {beitrag.einreicherName} ·{' '}
+                            <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
+                          </p>
+                        </div>
+                      </div>
 
-          <p className="muted small-text">
-            Hinweis: Das Speichern einer geänderten Bildrate (FPS) plant alle freigegebenen Beiträge zum erneuten Rendern ein.
-          </p>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label={`${beitrag.titel} nach oben`}
+                          disabled={busy || index === 0}
+                          onClick={() => void handleReorder(index, index - 1)}
+                          className={ui.icon}
+                        >
+                          <ArrowUp className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${beitrag.titel} nach unten`}
+                          disabled={busy || index === dashboard.queue.length - 1}
+                          onClick={() => void handleReorder(index, index + 1)}
+                          className={ui.icon}
+                        >
+                          <ArrowDown className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          className={ui.secondary}
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(() => playNow(beitrag.id), `„${beitrag.titel}“ wird sofort abgespielt.`)
+                          }
+                        >
+                          <Play className="size-3.5" />
+                          <span>Jetzt abspielen</span>
+                        </button>
+                        <ActionMenu
+                          triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
+                          triggerContent={<MoreHorizontal className="size-4" />}
+                          disabled={busy}
+                          items={[
+                            {
+                              id: 'remove',
+                              label: 'Aus Warteschlange',
+                              onSelect: () =>
+                                void runAction(() => removeFromQueue(beitrag.id), 'Aus Warteschlange entfernt.'),
+                            },
+                            {
+                              id: 'archive',
+                              label: 'Archivieren',
+                              icon: <Archive className="size-3.5" />,
+                              onSelect: () =>
+                                void runAction(() => archivieren(beitrag.id), `„${beitrag.titel}“ archiviert.`),
+                            },
+                            {
+                              id: 'delete',
+                              label: 'Löschen',
+                              icon: <Trash2 className="size-3.5" />,
+                              destructive: true,
+                              separatorBefore: true,
+                              onSelect: () => setDeleteTarget(beitrag),
+                            },
+                          ]}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
 
-          <h3>Drehrichtung je Monitor</h3>
-          <div className="form-grid">
-            {([0, 1, 2] as const).map((idx) => (
-              <label key={idx} htmlFor={`cfg-rot-${idx}`}>
-                Monitor {idx + 1}
-                <select
-                  id={`cfg-rot-${idx}`}
-                  value={rotations[idx]}
-                  onChange={(e) => {
-                    settingsDirtyRef.current = true;
-                    const next = [...rotations] as [MonitorRotation, MonitorRotation, MonitorRotation];
-                    next[idx] = e.target.value as MonitorRotation;
-                    setRotations(next);
-                  }}
+              {unqueuedFinished.length > 0 && (
+                <div className="rounded-lg border border-white/10 bg-[#09090b]">
+                  <h3 className="m-0">
+                    <button
+                      type="button"
+                      onClick={() => setReadyOpen((o) => !o)}
+                      className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
+                      aria-expanded={readyOpen}
+                    >
+                      <span>Bereite Beiträge (nicht in Warteschlange)</span>
+                      {readyOpen ? <ChevronUp className="size-4 text-zinc-400" /> : <ChevronDown className="size-4 text-zinc-400" />}
+                    </button>
+                  </h3>
+                  {readyOpen && (
+                    <ul className="flex flex-col gap-2 border-t border-white/10 p-3">
+                      {unqueuedFinished.map((b) => (
+                        <li
+                          key={b.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/10 bg-[#111114] px-3 py-2 text-[12px]"
+                        >
+                          <span>
+                            <strong className="text-zinc-100">{b.titel}</strong>{' '}
+                            <span className="text-zinc-400">({b.einreicherName})</span> ·{' '}
+                            <span className="font-mono text-zinc-400 tabular-nums">{b.dauer.toFixed(1)} s</span>
+                          </span>
+                          <button
+                            type="button"
+                            className={ui.primary}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(
+                                () => putQueue([...currentQueueIds, b.id]),
+                                `„${b.titel}“ in die Warteschlange aufgenommen.`,
+                              )
+                            }
+                          >
+                            In Warteschlange
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TAB: Render-Status */}
+          {tab === 'render' && (
+            <section className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[15px] font-semibold text-zinc-100">Render-Status</h2>
+                <button
+                  type="button"
+                  disabled={busy || dashboard.renderListe.length === 0}
+                  title="Plant alle freigegebenen Beiträge erneut zum Rendern ein (z. B. nach Cache-Verlust auf dem Mac)."
+                  className={ui.secondary}
+                  onClick={() =>
+                    void runAction(
+                      () => neuRendernAlle(),
+                      (res) =>
+                        `${res.count} ${res.count === 1 ? 'Beitrag' : 'Beiträge'} zum erneuten Rendern eingeplant.`,
+                    )
+                  }
                 >
-                  <option value="cw">90° im Uhrzeigersinn (cw)</option>
-                  <option value="ccw">90° gegen Uhrzeigersinn (ccw)</option>
-                </select>
-              </label>
-            ))}
-          </div>
+                  Alle neu rendern
+                </button>
+              </div>
 
-          <div className="action-row">
-            <button type="submit" className="primary" disabled={busy}>
-              Einstellungen speichern
-            </button>
-          </div>
-        </form>
+              {dashboard.renderListe.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-white/10 p-6 text-[13px] text-zinc-500">
+                  Keine freigegebenen Beiträge vorhanden.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-white/10 bg-[#09090b]">
+                  <table className="w-full border-collapse text-left text-[12px]">
+                    <thead>
+                      <tr className="border-b border-white/10 text-[11px] uppercase text-zinc-500">
+                        <th className="px-3 py-2 font-medium">Titel</th>
+                        <th className="px-3 py-2 font-medium">Einreichende Person</th>
+                        <th className="px-3 py-2 font-medium">Status</th>
+                        <th className="px-3 py-2 text-right font-medium">Aktion</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06]">
+                      {dashboard.renderListe.map((b) => {
+                        const info = renderStatusInfo(b);
+                        return (
+                          <tr key={b.id} className="hover:bg-white/[0.02]">
+                            <td className="px-3 py-2.5 font-medium text-zinc-100">{b.titel}</td>
+                            <td className="px-3 py-2.5 text-zinc-400">{b.einreicherName}</td>
+                            <td className="px-3 py-2.5">
+                              <span className={ui.badge}>
+                                <span className={cn('size-1.5 rounded-full', info.dot)} aria-hidden="true" />
+                                <span>{info.label}</span>
+                              </span>
+                              {b.renderStatus === 'laeuft' && (
+                                <div className="mt-1.5 flex items-center gap-2">
+                                  <div
+                                    className="h-1 w-28 overflow-hidden rounded-full bg-white/10"
+                                    aria-label={`Fortschritt ${Math.round(b.renderFortschritt ?? 0)} Prozent`}
+                                  >
+                                    <div
+                                      className="h-full bg-white"
+                                      style={{ width: `${Math.min(100, Math.max(0, b.renderFortschritt ?? 0))}%` }}
+                                    />
+                                  </div>
+                                  <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                                    {Math.round(b.renderFortschritt ?? 0)} %
+                                  </span>
+                                </div>
+                              )}
+                              {b.renderStatus === 'fehler' && b.renderFehler && (
+                                <p className="mt-1 text-[11px] text-red-400">{b.renderFehler}</p>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              {(b.renderStatus === 'geplant' || b.renderStatus === 'fehler') && (
+                                <button
+                                  type="button"
+                                  className={ui.secondary}
+                                  disabled={busy || (b.renderStatus === 'geplant' && b.sofortRendern)}
+                                  onClick={() =>
+                                    void runAction(
+                                      () => sofortRendern(b.id),
+                                      `„${b.titel}“ für sofortiges Rendern vorgemerkt.`,
+                                    )
+                                  }
+                                >
+                                  {b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern'}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
-        <CalibrationPanel
-          bezelPx={dashboard.einstellungen.bezelPx}
-          rotations={rotations}
-          active={Boolean(dashboard.kalibrierungAktiv)}
-          busy={busy}
-          onToggle={(nextActive) =>
-            void runAction(
-              () => setKalibrierung(nextActive),
-              nextActive ? 'Testbild auf der Wand aktiviert.' : 'Testbild beendet.',
-            )
-          }
-        />
+              {(dashboard.archivierte.length > 0 || dashboard.abgelehnte.length > 0) && (
+                <div className="rounded-lg border border-white/10 bg-[#09090b]">
+                  <h3 className="m-0">
+                    <button
+                      type="button"
+                      onClick={() => setArchiveOpen((o) => !o)}
+                      className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
+                      aria-expanded={archiveOpen}
+                    >
+                      <span>Archiv &amp; Abgelehnt</span>
+                      {archiveOpen ? <ChevronUp className="size-4 text-zinc-400" /> : <ChevronDown className="size-4 text-zinc-400" />}
+                    </button>
+                  </h3>
+                  {archiveOpen && (
+                    <ul className="flex flex-col gap-2 border-t border-white/10 p-3">
+                      {[...dashboard.archivierte, ...dashboard.abgelehnte].map((b) => {
+                        const archivBadge = b.archivStatus ? ARCHIV_STATUS_LABELS[b.archivStatus] : null;
+                        return (
+                          <li
+                            key={b.id}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-white/10 bg-[#111114] p-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <strong className="text-[13px] text-zinc-100">{b.titel}</strong>
+                                <span className="text-[12px] text-zinc-400">({b.einreicherName})</span>
+                                <span className={ui.badge}>{b.status}</span>
+                                {archivBadge && (
+                                  <span className={ui.badge}>
+                                    <span className={cn('size-1.5 rounded-full', archivBadge.dot)} aria-hidden="true" />
+                                    <span>{archivBadge.label}</span>
+                                  </span>
+                                )}
+                              </div>
+                              {b.archivPfad && (
+                                <p className="mt-1 font-mono text-[11px] text-zinc-500">
+                                  Archivpfad: <code>{b.archivPfad}</code>
+                                </p>
+                              )}
+                              {b.archivFehler && <p className="mt-1 text-[11px] text-red-400">{b.archivFehler}</p>}
+                            </div>
 
-        <div className="cleanup-box">
-          <h3>Speicher &amp; Aufräumregeln</h3>
-          <p className="muted small-text">
-            Upload-Limit: 4 GB · Aufbewahrung: Entwürfe 7 Tage, Abgelehnte 14 Tage ·{' '}
-            {dashboard.archiveConfigured ? 'Archiv-Mount aktiv' : 'Kein ARCHIVE_ROOT konfiguriert'}
-          </p>
-          <div className="action-row">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void runAction(async () => {
-                  const res = await runAdminCleanup();
-                  setCleanupResult(res);
-                  return res;
-                }, formatCleanupSummary)
-              }
-            >
-              Jetzt aufräumen
-            </button>
-            {cleanupResult && (
-              <span className="muted small-text">{formatCleanupSummary(cleanupResult)}</span>
-            )}
-          </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {dashboard.archiveConfigured && b.archivStatus === 'warte_auf_video' && (
+                                <button
+                                  type="button"
+                                  className={ui.secondary}
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void runAction(
+                                      () => archivExport(b.id, { ohneVideo: true }),
+                                      `„${b.titel}“ ohne Video exportiert.`,
+                                    )
+                                  }
+                                >
+                                  Ohne Video exportieren
+                                </button>
+                              )}
+                              {dashboard.archiveConfigured &&
+                                (b.archivStatus === 'fehler' ||
+                                  (b.status === 'archiviert' && b.archivStatus !== 'exportiert')) && (
+                                  <button
+                                    type="button"
+                                    className={ui.secondary}
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void runAction(
+                                        () => archivExport(b.id),
+                                        `Archiv-Export für „${b.titel}“ gestartet.`,
+                                      )
+                                    }
+                                  >
+                                    Export erneut versuchen
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                className={ui.dangerGhost}
+                                disabled={busy}
+                                onClick={() => setDeleteTarget(b)}
+                              >
+                                <Trash2 className="size-3.5" />
+                                <span>Löschen</span>
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TAB: Instagram Stories */}
+          {tab === 'instagram' && (
+            <InstagramStoriesTab
+              busy={busy}
+              onBusy={setBusy}
+              onError={setError}
+              onNotice={setNotice}
+              refreshToken={instagramRefreshToken}
+            />
+          )}
+
+          {/* TAB: Einstellungen & Kalibrierung */}
+          {tab === 'einstellungen' && (
+            <section className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1fr]">
+              <div className="flex flex-col gap-4">
+                <form
+                  onSubmit={handleSaveSettings}
+                  className="flex flex-col gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4"
+                >
+                  <h2 className="text-[15px] font-semibold text-zinc-100">Einstellungen</h2>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label htmlFor="cfg-fps" className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                      <span>Bildrate (FPS)</span>
+                      <input
+                        id="cfg-fps"
+                        type="number"
+                        min={15}
+                        max={60}
+                        value={fps}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setFps(Number(e.target.value));
+                        }}
+                        className={ui.inputSm}
+                      />
+                    </label>
+                    <label htmlFor="cfg-notfall" className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                      <span>Notfall-Beitrag</span>
+                      <select
+                        id="cfg-notfall"
+                        value={notfallBeitragId}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setNotfallBeitragId(e.target.value);
+                        }}
+                        className={ui.selectSm}
+                      >
+                        <option value="">Kein Notfall-Beitrag</option>
+                        {finishedBeitraege.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.titel} ({b.einreicherName})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label htmlFor="cfg-start" className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                      <span>Render-Fenster Start (HH:MM)</span>
+                      <input
+                        id="cfg-start"
+                        type="text"
+                        value={renderFensterStart}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setRenderFensterStart(e.target.value);
+                        }}
+                        placeholder="01:00"
+                        className={ui.inputSm}
+                      />
+                    </label>
+                    <label htmlFor="cfg-end" className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                      <span>Render-Fenster Ende (HH:MM)</span>
+                      <input
+                        id="cfg-end"
+                        type="text"
+                        value={renderFensterEnde}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setRenderFensterEnde(e.target.value);
+                        }}
+                        placeholder="06:00"
+                        className={ui.inputSm}
+                      />
+                    </label>
+                    <label htmlFor="cfg-archiv" className="col-span-full flex flex-col gap-1 text-[11px] text-zinc-400">
+                      <span>Archiv-Zielordner</span>
+                      <input
+                        id="cfg-archiv"
+                        type="text"
+                        value={archivZiel}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setArchivZiel(e.target.value);
+                        }}
+                        className={ui.input}
+                      />
+                    </label>
+                  </div>
+
+                  <p className="text-[11px] text-zinc-500">
+                    Hinweis: Das Speichern einer geänderten Bildrate (FPS) plant alle freigegebenen Beiträge zum erneuten Rendern ein.
+                  </p>
+
+                  <div className="flex flex-col gap-2 border-t border-white/10 pt-3">
+                    <h3 className={ui.label}>Drehrichtung je Monitor</h3>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {([0, 1, 2] as const).map((idx) => (
+                        <label key={idx} htmlFor={`cfg-rot-${idx}`} className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                          <span>Monitor {idx + 1}</span>
+                          <select
+                            id={`cfg-rot-${idx}`}
+                            value={rotations[idx]}
+                            onChange={(e) => {
+                              settingsDirtyRef.current = true;
+                              const next = [...rotations] as [MonitorRotation, MonitorRotation, MonitorRotation];
+                              next[idx] = e.target.value as MonitorRotation;
+                              setRotations(next);
+                            }}
+                            className={ui.selectSm}
+                          >
+                            <option value="cw">90° im Uhrzeigersinn (cw)</option>
+                            <option value="ccw">90° gegen Uhrzeigersinn (ccw)</option>
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button type="submit" className={ui.primary} disabled={busy}>
+                      Einstellungen speichern
+                    </button>
+                  </div>
+                </form>
+
+                <div className="flex flex-col gap-2 rounded-lg border border-white/10 bg-[#09090b] p-4">
+                  <h3 className="text-[13px] font-semibold text-zinc-100">Speicher &amp; Aufräumregeln</h3>
+                  <p className="text-[12px] text-zinc-400">
+                    Upload-Limit: 4 GB · Aufbewahrung: Entwürfe 7 Tage, Abgelehnte 14 Tage ·{' '}
+                    {dashboard.archiveConfigured ? 'Archiv-Mount aktiv' : 'Kein ARCHIVE_ROOT konfiguriert'}
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className={ui.secondary}
+                      onClick={() =>
+                        void runAction(async () => {
+                          const res = await runAdminCleanup();
+                          setCleanupResult(res);
+                          return res;
+                        }, formatCleanupSummary)
+                      }
+                    >
+                      Jetzt aufräumen
+                    </button>
+                    {cleanupResult && (
+                      <span className="text-[12px] text-zinc-400">{formatCleanupSummary(cleanupResult)}</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <CalibrationPanel
+                  bezelPx={dashboard.einstellungen.bezelPx}
+                  rotations={rotations}
+                  active={Boolean(dashboard.kalibrierungAktiv)}
+                  busy={busy}
+                  onToggle={(nextActive) =>
+                    void runAction(
+                      () => setKalibrierung(nextActive),
+                      nextActive ? 'Testbild auf der Wand aktiviert.' : 'Testbild beendet.',
+                    )
+                  }
+                />
+              </div>
+            </section>
+          )}
         </div>
-      </section>}
+      </div>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={`„${deleteTarget?.titel ?? ''}“ löschen?`}
+        description="Der Beitrag wird samt Medien aus Warteschlange, Render-Liste und Speicher gelöscht."
+        confirmLabel="Endgültig löschen"
+        busy={busy}
+        onConfirm={() => {
+          const target = deleteTarget;
+          setDeleteTarget(null);
+          if (target) {
+            void runAction(() => adminDeleteBeitrag(target.id), `„${target.titel}“ gelöscht.`);
+          }
+        }}
+      />
     </main>
   );
 }

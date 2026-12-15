@@ -13,6 +13,7 @@ import {
   type QrPlacement,
   type StoryPresetId,
 } from '@videowand/shared';
+import { ChevronDown, ChevronUp, ExternalLink, MoreHorizontal, Plus, RefreshCw, Trash2, Unlink } from 'lucide-react';
 import {
   ApiError,
   blockInstagramStory,
@@ -27,6 +28,9 @@ import {
   updateInstagramChannel,
   updateInstagramSettings,
 } from '../api/client';
+import { cn, ui } from '../lib/ui';
+import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 
 export interface InstagramStoriesTabProps {
   busy: boolean;
@@ -105,22 +109,22 @@ function formatDaysSuffix(days: number | null): string {
   return days === null ? '' : ` (${days} ${days === 1 ? 'Tag' : 'Tage'})`;
 }
 
-function connectionBadge(channel: InstagramChannel): { label: string; className: string } {
+function connectionBadge(channel: InstagramChannel): { label: string; dot: string } {
   switch (channel.connectionStatus) {
     case 'connected':
       return {
         label: `Verbunden${formatDaysSuffix(channel.tokenDaysRemaining)}`,
-        className: 'status-freigegeben',
+        dot: 'bg-emerald-400',
       };
     case 'expiring':
       return {
         label: `Läuft bald ab${formatDaysSuffix(channel.tokenDaysRemaining)}`,
-        className: 'status-warn',
+        dot: 'bg-amber-400',
       };
     case 'error':
-      return { label: 'Fehler', className: 'status-abgelehnt' };
+      return { label: 'Fehler', dot: 'bg-red-400' };
     default:
-      return { label: 'Nicht verbunden', className: '' };
+      return { label: 'Nicht verbunden', dot: 'bg-zinc-500' };
   }
 }
 
@@ -155,7 +159,7 @@ function MonitorPreview({ channel }: { channel: InstagramChannel }) {
   const positions = ['left', 'center', 'right'] as const;
   return (
     <div
-      className="monitor-preview"
+      className="flex shrink-0 gap-1.5 rounded-md border border-white/10 bg-[#050507] p-2"
       data-testid={`monitor-preview-${channel.id}`}
       data-preset={channel.presetId}
       role="img"
@@ -164,15 +168,33 @@ function MonitorPreview({ channel }: { channel: InstagramChannel }) {
     >
       {positions.map((position) => {
         const blurred = isBlurPreset && position !== 'center';
-        const classes = ['mini-monitor'];
+        const classes = [
+          'mini-monitor relative flex h-[76px] w-[42px] items-center justify-center overflow-hidden rounded-[3px] border border-white/15 bg-[#111114]',
+        ];
         if (blurred) classes.push('blurred', `blur-${config.blurStrength}`);
         return (
           <div key={position} className={classes.join(' ')} data-testid="mini-monitor" data-position={position}>
-            <span className="mini-story" />
+            <span
+              className={cn(
+                'mini-story absolute inset-1 rounded-[2px] border border-white/10',
+                blurred ? 'bg-zinc-400/20' : 'bg-zinc-200/25',
+              )}
+              style={{
+                transform: blurred ? `scale(${config.zoomFactor})` : undefined,
+                filter: blurred
+                  ? config.blurStrength === 'strong'
+                    ? 'blur(5px) brightness(0.65)'
+                    : 'blur(2.5px) brightness(0.65)'
+                  : undefined,
+              }}
+            />
             {position !== 'center' && qr.has(position) && (
-              <span className="mini-qr-card" data-testid="mini-qr">
-                <span className="mini-qr" />
-                {config.showHandleLabel && <span className="mini-handle" />}
+              <span
+                className="mini-qr-card relative z-10 flex flex-col items-center gap-0.5 rounded-[2px] bg-white p-1"
+                data-testid="mini-qr"
+              >
+                <span className="block size-4 bg-black/80" />
+                {config.showHandleLabel && <span className="block h-[2px] w-4 rounded bg-zinc-600" />}
               </span>
             )}
           </div>
@@ -187,12 +209,20 @@ interface ChannelCardProps {
   configured: boolean;
   busy: boolean;
   onUpdate: (channel: InstagramChannel, body: Parameters<typeof updateInstagramChannel>[1]) => void;
-  onDisconnect: (channel: InstagramChannel) => void;
-  onDelete: (channel: InstagramChannel) => void;
+  onRequestDisconnect: (channel: InstagramChannel) => void;
+  onRequestDelete: (channel: InstagramChannel) => void;
   onError: (message: string | null) => void;
 }
 
-function ChannelCard({ channel, configured, busy, onUpdate, onDisconnect, onDelete, onError }: ChannelCardProps) {
+function ChannelCard({
+  channel,
+  configured,
+  busy,
+  onUpdate,
+  onRequestDisconnect,
+  onRequestDelete,
+  onError,
+}: ChannelCardProps) {
   const preset = STORY_PRESETS.find((p) => p.id === channel.presetId);
   const isBlurPreset = channel.presetId === 'center_blur_qr';
   const config: CenterBlurQrConfig = { ...DEFAULT_CENTER_BLUR_QR_CONFIG, ...channel.presetConfig };
@@ -222,107 +252,167 @@ function ChannelCard({ channel, configured, busy, onUpdate, onDisconnect, onDele
     onUpdate(channel, { presetId: next.id, presetConfig: { ...next.defaultConfig } });
   };
 
+  const menuItems: ActionMenuItem[] = [];
+  if (channel.connectionStatus !== 'disconnected') {
+    menuItems.push({
+      id: 'disconnect',
+      label: 'Verbindung trennen',
+      icon: <Unlink className="size-3.5" />,
+      disabled: busy,
+      onSelect: () => onRequestDisconnect(channel),
+    });
+  }
+  menuItems.push({
+    id: 'delete',
+    label: 'Kanal entfernen',
+    icon: <Trash2 className="size-3.5" />,
+    destructive: true,
+    disabled: busy,
+    separatorBefore: menuItems.length > 0,
+    onSelect: () => onRequestDelete(channel),
+  });
+
   return (
-    <article className="subcard channel-card" aria-label={`Kanal @${channel.handle}`}>
-      <div className="subcard-head">
-        <div>
-          <h3>@{channel.handle}</h3>
-          <div className="badge-row">
-            <span className={`badge ${badge.className}`}>{badge.label}</span>
+    <article className={cn(ui.card, 'flex flex-col gap-3 p-4')} aria-label={`Kanal @${channel.handle}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[14px] font-semibold text-zinc-100">@{channel.handle}</h3>
+            <span className={ui.badge}>
+              <span className={cn('size-1.5 rounded-full', badge.dot)} aria-hidden="true" />
+              <span>{badge.label}</span>
+            </span>
             <a
-              className="small-text"
+              className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white"
               href={channel.profileUrl}
               target="_blank"
               rel="noreferrer noopener"
             >
-              Profil öffnen
+              <span>Profil öffnen</span>
+              <ExternalLink className="size-3" />
             </a>
           </div>
+          <p className="font-mono text-[11px] text-zinc-500">
+            {channel.lastSyncAt
+              ? `Letzter Abruf: ${new Date(channel.lastSyncAt).toLocaleString('de-DE')}`
+              : 'Noch nicht abgerufen.'}
+          </p>
+          {channel.lastSyncError && (
+            <p className="text-[12px] text-red-400">Fehler beim Abruf: {channel.lastSyncError}</p>
+          )}
         </div>
-        <label className="switch">
-          <input
-            type="checkbox"
-            aria-label={`Kanal @${channel.handle} aktiv`}
-            checked={channel.enabled}
+
+        <div className="flex items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-zinc-300">
+            <input
+              type="checkbox"
+              aria-label={`Kanal @${channel.handle} aktiv`}
+              checked={channel.enabled}
+              disabled={busy}
+              onChange={(e) => onUpdate(channel, { enabled: e.target.checked })}
+              className="size-3.5 accent-white"
+            />
+            <span>Aktiv</span>
+          </label>
+
+          {channel.connectionStatus !== 'connected' &&
+            (configured ? (
+              <a className={ui.primary} href={instagramOAuthStartUrl(channel.id)}>
+                {channel.connectionStatus === 'disconnected' ? 'Mit Instagram verbinden' : 'Erneut verbinden'}
+              </a>
+            ) : (
+              <span
+                className={cn(ui.secondary, 'cursor-not-allowed opacity-40')}
+                aria-disabled="true"
+                title="Instagram ist noch nicht konfiguriert."
+              >
+                {channel.connectionStatus === 'disconnected' ? 'Mit Instagram verbinden' : 'Erneut verbinden'}
+              </span>
+            ))}
+
+          <ActionMenu
+            triggerLabel={`Aktionen für @${channel.handle}`}
+            triggerContent={<MoreHorizontal className="size-4" />}
             disabled={busy}
-            onChange={(e) => onUpdate(channel, { enabled: e.target.checked })}
+            items={menuItems}
           />
-          <span>Aktiv</span>
-        </label>
+        </div>
       </div>
 
-      <p className="muted small-text">
-        {channel.lastSyncAt
-          ? `Letzter Abruf: ${new Date(channel.lastSyncAt).toLocaleString('de-DE')}`
-          : 'Noch nicht abgerufen.'}
-      </p>
-      {channel.lastSyncError && (
-        <p className="small-text error-text">Fehler beim Abruf: {channel.lastSyncError}</p>
-      )}
-
-      <div className="channel-layout">
-        <div className="channel-options">
-          <label>
-            Darstellungsvariante
-            <select
-              value={channel.presetId}
-              disabled={busy}
-              onChange={(e) => changePreset(e.target.value as StoryPresetId)}
-            >
-              {STORY_PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {preset && <p className="muted small-text">{preset.description}</p>}
+      <div className="flex flex-col gap-4 border-t border-white/[0.06] pt-3 lg:flex-row lg:items-start lg:justify-between">
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <div className="max-w-sm">
+            <label className="flex flex-col gap-1 text-[12px] text-zinc-300">
+              <span>Darstellungsvariante</span>
+              <select
+                value={channel.presetId}
+                disabled={busy}
+                onChange={(e) => changePreset(e.target.value as StoryPresetId)}
+                className={ui.select}
+              >
+                {STORY_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {preset && <p className="mt-1 text-[11px] text-zinc-500">{preset.description}</p>}
+          </div>
 
           {isBlurPreset && (
-            <div className="form-grid preset-options">
-              <label className="check">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="flex items-center gap-2 text-[12px] text-zinc-300">
                 <input
                   type="checkbox"
                   checked={config.showQr}
                   disabled={busy}
                   onChange={(e) => patchConfig({ showQr: e.target.checked })}
+                  className="size-3.5 accent-white"
                 />
                 <span>QR-Code anzeigen</span>
               </label>
-              <label>
-                QR-Position
+
+              <label className="flex items-center gap-2 text-[12px] text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={config.showHandleLabel}
+                  disabled={busy || !config.showQr}
+                  onChange={(e) => patchConfig({ showHandleLabel: e.target.checked })}
+                  className="size-3.5 accent-white"
+                />
+                <span>@Handle-Text anzeigen</span>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                <span>QR-Position</span>
                 <select
                   value={config.qrPlacement}
                   disabled={busy || !config.showQr}
                   onChange={(e) => patchConfig({ qrPlacement: e.target.value as QrPlacement })}
+                  className={ui.selectSm}
                 >
                   <option value="both">Links und rechts</option>
                   <option value="left">Nur links</option>
                   <option value="right">Nur rechts</option>
                 </select>
               </label>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={config.showHandleLabel}
-                  disabled={busy || !config.showQr}
-                  onChange={(e) => patchConfig({ showHandleLabel: e.target.checked })}
-                />
-                <span>@Handle-Text anzeigen</span>
-              </label>
-              <label>
-                Blur-Stärke
+
+              <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                <span>Blur-Stärke</span>
                 <select
                   value={config.blurStrength}
                   disabled={busy}
                   onChange={(e) => patchConfig({ blurStrength: e.target.value as BlurStrength })}
+                  className={ui.selectSm}
                 >
                   <option value="medium">Mittel</option>
                   <option value="strong">Stark</option>
                 </select>
               </label>
-              <label>
-                Zoom-Faktor
+
+              <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                <span>Zoom-Faktor</span>
                 <input
                   type="number"
                   min={ZOOM_FACTOR_MIN}
@@ -338,33 +428,14 @@ function ChannelCard({ channel, configured, busy, onUpdate, onDisconnect, onDele
                       commitZoom();
                     }
                   }}
+                  className={ui.inputSm}
                 />
               </label>
             </div>
           )}
         </div>
-        <MonitorPreview channel={channel} />
-      </div>
 
-      <div className="action-row">
-        {channel.connectionStatus !== 'connected' &&
-          (configured ? (
-            <a className="button-link primary-link" href={instagramOAuthStartUrl(channel.id)}>
-              {channel.connectionStatus === 'disconnected' ? 'Mit Instagram verbinden' : 'Erneut verbinden'}
-            </a>
-          ) : (
-            <span className="button-link disabled" aria-disabled="true" title="Instagram ist noch nicht konfiguriert.">
-              {channel.connectionStatus === 'disconnected' ? 'Mit Instagram verbinden' : 'Erneut verbinden'}
-            </span>
-          ))}
-        {channel.connectionStatus !== 'disconnected' && (
-          <button type="button" disabled={busy} onClick={() => onDisconnect(channel)}>
-            Verbindung trennen
-          </button>
-        )}
-        <button type="button" className="danger" disabled={busy} onClick={() => onDelete(channel)}>
-          Kanal entfernen
-        </button>
+        <MonitorPreview channel={channel} />
       </div>
     </article>
   );
@@ -381,6 +452,11 @@ export function InstagramStoriesTab({
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [newHandle, setNewHandle] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [pendingAction, setPendingAction] = useState<{
+    kind: 'disconnect' | 'delete';
+    channel: InstagramChannel;
+  } | null>(null);
 
   const callbacks = useRef({ onBusy, onError, onNotice });
   callbacks.current = { onBusy, onError, onNotice };
@@ -408,7 +484,10 @@ export function InstagramStoriesTab({
         setDraft(toDraft(data.settings));
       })
       .catch((err) => {
-        if (active) callbacks.current.onError(err instanceof ApiError ? err.message : 'Instagram-Daten konnten nicht geladen werden.');
+        if (active)
+          callbacks.current.onError(
+            err instanceof ApiError ? err.message : 'Instagram-Daten konnten nicht geladen werden.',
+          );
       });
     return () => {
       active = false;
@@ -463,30 +542,31 @@ export function InstagramStoriesTab({
       }
     });
 
-  const handleDisconnect = (channel: InstagramChannel) => {
-    if (!window.confirm(`Verbindung zu @${channel.handle} trennen? Der Kanal wird dabei deaktiviert.`)) return;
-    void act(async () => {
-      const res = await disconnectInstagramChannel(channel.id);
-      replaceChannel(res.channel);
-      onNotice(`Verbindung zu @${channel.handle} getrennt.`);
-    });
-  };
-
-  const handleDelete = (channel: InstagramChannel) => {
-    if (!window.confirm(`Kanal @${channel.handle} wirklich entfernen?`)) return;
-    void act(async () => {
-      await deleteInstagramChannel(channel.id);
-      setOverview((prev) =>
-        prev
-          ? {
-              ...prev,
-              channels: prev.channels.filter((c) => c.id !== channel.id),
-              stories: prev.stories.filter((s) => s.channelId !== channel.id),
-            }
-          : prev,
-      );
-      onNotice(`Kanal @${channel.handle} entfernt.`);
-    });
+  const executePendingAction = () => {
+    if (!pendingAction) return;
+    const { kind, channel } = pendingAction;
+    setPendingAction(null);
+    if (kind === 'disconnect') {
+      void act(async () => {
+        const res = await disconnectInstagramChannel(channel.id);
+        replaceChannel(res.channel);
+        onNotice(`Verbindung zu @${channel.handle} getrennt.`);
+      });
+    } else {
+      void act(async () => {
+        await deleteInstagramChannel(channel.id);
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                channels: prev.channels.filter((c) => c.id !== channel.id),
+                stories: prev.stories.filter((s) => s.channelId !== channel.id),
+              }
+            : prev,
+        );
+        onNotice(`Kanal @${channel.handle} entfernt.`);
+      });
+    }
   };
 
   const handleAddChannel = (e: FormEvent) => {
@@ -553,9 +633,9 @@ export function InstagramStoriesTab({
 
   if (!overview || !draft) {
     return (
-      <section className="card">
-        <h2>Instagram Stories</h2>
-        <p className="muted">Lade Instagram-Daten…</p>
+      <section className={cn(ui.card, 'p-4')}>
+        <h2 className="text-[15px] font-semibold text-zinc-100">Instagram Stories</h2>
+        <p className="mt-1 text-[12px] text-zinc-400">Lade Instagram-Daten…</p>
       </section>
     );
   }
@@ -566,16 +646,30 @@ export function InstagramStoriesTab({
   const stories = overview.stories.filter((s) => s.status !== 'expired');
 
   return (
-    <section className="card instagram-tab">
-      <h2>Instagram Stories</h2>
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-[15px] font-semibold text-zinc-100">Instagram Stories</h2>
+          <p className="text-[12px] text-zinc-400">Verbundene Konten, Darstellungsvarianten und aktive Stories</p>
+        </div>
+        <button
+          type="button"
+          className={ui.primary}
+          disabled={busy || !overview.configured}
+          onClick={handleSync}
+        >
+          <RefreshCw className="size-3.5" />
+          <span>Jetzt synchronisieren</span>
+        </button>
+      </div>
 
       {!overview.configured && (
-        <div className="banner hint setup-hint">
-          <strong>Einrichtung erforderlich</strong>
-          <p className="small-text">
+        <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-4 text-[12px] text-amber-200">
+          <p className="font-semibold">Einrichtung erforderlich</p>
+          <p className="mt-1 text-amber-200/80">
             Instagram ist auf dem Server noch nicht konfiguriert. Bis dahin sind Verbindung und Abruf nicht möglich.
           </p>
-          <ol className="setup-list">
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-amber-100/90">
             <li>Meta App anlegen und IG_APP_ID, IG_APP_SECRET, IG_TOKEN_ENCRYPTION_KEY sowie PUBLIC_BASE_URL auf dem Server setzen.</li>
             <li>Die HSBI-Konten in der Instagram-App auf Creator (oder Business) umstellen.</li>
             <li>Die Konten als Instagram-Tester der App hinzufügen und die Einladung annehmen.</li>
@@ -583,103 +677,142 @@ export function InstagramStoriesTab({
         </div>
       )}
 
-      <h3>Kanäle</h3>
-      <div className="stack">
-        {channels.length === 0 && <p className="muted">Noch keine Kanäle angelegt.</p>}
-        {channels.map((channel) => (
-          <ChannelCard
-            key={channel.id}
-            channel={channel}
-            configured={overview.configured}
-            busy={busy}
-            onUpdate={(c, body) => void handleUpdate(c, body)}
-            onDisconnect={handleDisconnect}
-            onDelete={handleDelete}
-            onError={onError}
-          />
-        ))}
-      </div>
-
-      <form className="add-channel-form" onSubmit={handleAddChannel}>
-        <h3>Neuen Kanal anlegen</h3>
-        <div className="action-row">
-          <label>
-            Instagram-Handle
-            <input
-              type="text"
-              value={newHandle}
-              placeholder="@handle"
-              disabled={busy}
-              onChange={(e) => setNewHandle(e.target.value)}
-            />
-          </label>
-          <button type="submit" disabled={busy}>
-            Kanal hinzufügen
-          </button>
-        </div>
-      </form>
-
-      <div className="stories-head">
-        <h3>Aktive Stories</h3>
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || !overview.configured}
-          onClick={handleSync}
-        >
-          Jetzt synchronisieren
-        </button>
-      </div>
-      {stories.length === 0 ? (
-        <p className="muted">Aktuell keine aktiven Stories.</p>
-      ) : (
-        <ul className="story-list" aria-label="Stories">
-          {stories.map((story) => (
-            <StoryRow
-              key={story.id}
-              story={story}
-              nowMs={nowMs}
-              busy={busy}
-              onToggle={handleBlock}
-            />
-          ))}
-        </ul>
-      )}
-
-      <form className="settings-form story-settings" onSubmit={handleSaveSettings} noValidate>
-        <h3>Story-Einstellungen</h3>
-        <div className="form-grid">
-          {SETTING_RANGES.map((range) => (
-            <label key={range.key}>
-              {range.label}
+      {/* Kanäle */}
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <h3 className={ui.label}>Kanäle ({channels.length})</h3>
+          <form className="flex flex-wrap items-end gap-2" onSubmit={handleAddChannel}>
+            <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+              <span>Instagram-Handle</span>
               <input
-                type="number"
-                min={range.min}
-                max={range.max}
-                step={1}
-                value={draft[range.key]}
+                type="text"
+                value={newHandle}
+                placeholder="@handle"
                 disabled={busy}
-                onChange={(e) => setDraft({ ...draft, [range.key]: e.target.value })}
+                onChange={(e) => setNewHandle(e.target.value)}
+                className={cn(ui.input, 'w-48')}
               />
             </label>
-          ))}
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={draft.musicFallbackAsImage}
-              disabled={busy}
-              onChange={(e) => setDraft({ ...draft, musicFallbackAsImage: e.target.checked })}
+            <button type="submit" disabled={busy} className={ui.secondary}>
+              <Plus className="size-3.5" />
+              <span>Kanal hinzufügen</span>
+            </button>
+          </form>
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          {channels.length === 0 && (
+            <p className="rounded-lg border border-dashed border-white/10 p-4 text-[12px] text-zinc-500">
+              Noch keine Kanäle angelegt.
+            </p>
+          )}
+          {channels.map((channel) => (
+            <ChannelCard
+              key={channel.id}
+              channel={channel}
+              configured={overview.configured}
+              busy={busy}
+              onUpdate={(c, body) => void handleUpdate(c, body)}
+              onRequestDisconnect={(c) => setPendingAction({ kind: 'disconnect', channel: c })}
+              onRequestDelete={(c) => setPendingAction({ kind: 'delete', channel: c })}
+              onError={onError}
             />
-            <span>Musik-Stories als Standbild anzeigen</span>
-          </label>
+          ))}
         </div>
-        <div className="action-row">
-          <button type="submit" className="primary" disabled={busy}>
-            Story-Einstellungen speichern
-          </button>
-        </div>
-      </form>
-    </section>
+      </section>
+
+      {/* Aktive Stories */}
+      <section className="flex flex-col gap-2.5">
+        <h3 className={ui.label}>Aktive Stories ({stories.length})</h3>
+        {stories.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-white/10 p-4 text-[12px] text-zinc-500">
+            Aktuell keine aktiven Stories.
+          </p>
+        ) : (
+          <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2" aria-label="Stories">
+            {stories.map((story) => (
+              <StoryRow
+                key={story.id}
+                story={story}
+                nowMs={nowMs}
+                busy={busy}
+                onToggle={handleBlock}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Story-Einstellungen */}
+      <section className="rounded-lg border border-white/10 bg-[#09090b]">
+        <button
+          type="button"
+          onClick={() => setSettingsOpen((o) => !o)}
+          className="flex w-full items-center justify-between px-4 py-3 text-left text-[13px] font-medium text-zinc-200 hover:bg-white/[0.03] cursor-pointer"
+          aria-expanded={settingsOpen}
+        >
+          <span>Story-Einstellungen</span>
+          {settingsOpen ? <ChevronUp className="size-4 text-zinc-400" /> : <ChevronDown className="size-4 text-zinc-400" />}
+        </button>
+
+        {settingsOpen && (
+          <form className="flex flex-col gap-4 border-t border-white/10 p-4" onSubmit={handleSaveSettings} noValidate>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {SETTING_RANGES.map((range) => (
+                <label key={range.key} className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                  <span>{range.label}</span>
+                  <input
+                    type="number"
+                    min={range.min}
+                    max={range.max}
+                    step={1}
+                    value={draft[range.key]}
+                    disabled={busy}
+                    onChange={(e) => setDraft({ ...draft, [range.key]: e.target.value })}
+                    className={ui.inputSm}
+                  />
+                </label>
+              ))}
+              <label className="flex items-center gap-2 self-end pb-1.5 text-[12px] text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={draft.musicFallbackAsImage}
+                  disabled={busy}
+                  onChange={(e) => setDraft({ ...draft, musicFallbackAsImage: e.target.checked })}
+                  className="size-3.5 accent-white"
+                />
+                <span>Musik-Stories als Standbild anzeigen</span>
+              </label>
+            </div>
+            <div className="flex justify-end">
+              <button type="submit" className={ui.primary} disabled={busy}>
+                Story-Einstellungen speichern
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingAction(null);
+        }}
+        title={
+          pendingAction?.kind === 'disconnect'
+            ? `Verbindung zu @${pendingAction.channel.handle} trennen?`
+            : `Kanal @${pendingAction?.channel.handle ?? ''} entfernen?`
+        }
+        description={
+          pendingAction?.kind === 'disconnect'
+            ? 'Der Kanal wird deaktiviert und gespeicherte Zugriffs-Tokens werden verworfen.'
+            : 'Der Kanal und alle synchronisierten Stories werden entfernt.'
+        }
+        confirmLabel={pendingAction?.kind === 'disconnect' ? 'Verbindung trennen' : 'Kanal entfernen'}
+        busy={busy}
+        onConfirm={executePendingAction}
+      />
+    </div>
   );
 }
 
@@ -695,43 +828,67 @@ function StoryRow({
   onToggle: (story: InstagramStory) => void;
 }) {
   const [previewFailed, setPreviewFailed] = useState(false);
-  // A story without a preview yet may get one once rendering progresses; retry the image then.
   useEffect(() => setPreviewFailed(false), [story.activeRenderId, story.renderStatus]);
   const blocked = story.status === 'blocked';
   const expired = Date.parse(story.expiresAt) <= nowMs;
+  const dot =
+    story.renderStatus === 'fertig'
+      ? 'bg-emerald-400'
+      : story.renderStatus === 'fehler'
+        ? 'bg-red-400'
+        : story.renderStatus === 'laeuft'
+          ? 'bg-sky-400'
+          : 'bg-amber-400';
+
   return (
-    <li className="story-item">
+    <li className={cn(ui.card, 'flex items-center gap-3 p-3')}>
       {previewFailed ? (
-        <div className="story-thumb empty-preview">Kein Bild</div>
+        <div className="flex h-24 w-[54px] shrink-0 items-center justify-center rounded border border-dashed border-white/15 bg-black text-center text-[10px] text-zinc-500">
+          Kein Bild
+        </div>
       ) : (
         <img
-          className="story-thumb"
+          className="h-24 w-[54px] shrink-0 rounded border border-white/10 bg-black object-cover"
           src={instagramStoryPreviewUrl(story.id)}
           alt={`Vorschau Story @${story.channelHandle}`}
           loading="lazy"
           onError={() => setPreviewFailed(true)}
         />
       )}
-      <div className="story-meta">
-        <div className="badge-row">
-          <span className="badge">@{story.channelHandle}</span>
-          <span className="badge">{mediaLabel(story)}</span>
-          <span className={`badge render-${story.renderStatus}`}>{story.renderStatus}</span>
-          {blocked && <span className="badge status-abgelehnt">Ausgeblendet</span>}
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={ui.badge}>@{story.channelHandle}</span>
+          <span className={ui.badge}>{mediaLabel(story)}</span>
+          <span className={ui.badge}>
+            <span className={cn('size-1.5 rounded-full', dot)} aria-hidden="true" />
+            <span>{story.renderStatus}</span>
+          </span>
+          {blocked && (
+            <span className={ui.badge}>
+              <span className="size-1.5 rounded-full bg-red-400" aria-hidden="true" />
+              <span>Ausgeblendet</span>
+            </span>
+          )}
         </div>
-        <p className="muted small-text">{formatRemaining(story.expiresAt, nowMs)}</p>
+        <p className="mt-1 font-mono text-[11px] text-zinc-400 tabular-nums">{formatRemaining(story.expiresAt, nowMs)}</p>
         {story.renderStatus === 'laeuft' && (
-          <div className="progress" aria-label={`Fortschritt ${story.renderFortschritt ?? 0} Prozent`}>
-            <div style={{ width: `${Math.min(100, Math.max(0, story.renderFortschritt ?? 0))}%` }} />
+          <div
+            className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10"
+            aria-label={`Fortschritt ${story.renderFortschritt ?? 0} Prozent`}
+          >
+            <div
+              className="h-full bg-white"
+              style={{ width: `${Math.min(100, Math.max(0, story.renderFortschritt ?? 0))}%` }}
+            />
           </div>
         )}
         {story.renderStatus === 'fehler' && story.renderFehler && (
-          <p className="small-text error-text">{story.renderFehler}</p>
+          <p className="mt-1 text-[11px] text-red-400">{story.renderFehler}</p>
         )}
       </div>
       <button
         type="button"
-        className={blocked ? '' : 'danger'}
+        className={blocked ? ui.secondary : ui.dangerGhost}
         disabled={busy || (blocked && expired)}
         onClick={() => onToggle(story)}
       >

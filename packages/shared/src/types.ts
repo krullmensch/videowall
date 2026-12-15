@@ -18,6 +18,8 @@ export type ArchivStatus = 'warte_auf_video' | 'exportiert' | 'fehler';
 
 export type ClipBereich = 'alle' | 1 | 2 | 3;
 
+export type ClipProjektion = 'wand' | 'monitor';
+
 export type ClipEinpassung = 'füllen' | 'einpassen';
 
 export type MonitorRotation = 'cw' | 'ccw';
@@ -45,6 +47,7 @@ export interface Clip {
   id: string;
   assetId: string;
   bereich: ClipBereich;
+  projektion?: ClipProjektion;
   start: number;
   dauer: number;
   inPunkt?: number;

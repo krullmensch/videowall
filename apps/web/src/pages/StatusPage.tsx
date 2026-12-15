@@ -5,9 +5,11 @@ import {
   type Asset,
   type Beitrag,
   type BeitragStatus,
+  type Clip,
   type RenderStatus,
   type Timeline,
 } from '@videowand/shared';
+import { Check, Copy, MoreHorizontal, Send, Trash2 } from 'lucide-react';
 import {
   ApiError,
   deleteAsset,
@@ -17,8 +19,17 @@ import {
   updateBeitrag,
   zurueckziehen,
 } from '../api/client';
+import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
-import { TimelineEditor } from '../components/TimelineEditor';
+import {
+  CONFLICT_MESSAGE,
+  ClipInspector,
+  TimelineEditor,
+  hasClipConflict,
+} from '../components/TimelineEditor';
+import { ActionMenu } from '../components/ui/ActionMenu';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { cn, ui } from '../lib/ui';
 
 const STATUS_LABELS: Record<BeitragStatus, string> = {
   entwurf: 'Entwurf',
@@ -26,6 +37,14 @@ const STATUS_LABELS: Record<BeitragStatus, string> = {
   freigegeben: 'Freigegeben',
   abgelehnt: 'Abgelehnt',
   archiviert: 'Archiviert',
+};
+
+const STATUS_DOT: Record<BeitragStatus, string> = {
+  entwurf: 'bg-zinc-400',
+  eingereicht: 'bg-sky-400',
+  freigegeben: 'bg-emerald-400',
+  abgelehnt: 'bg-red-400',
+  archiviert: 'bg-zinc-500',
 };
 
 function renderStatusText(status: RenderStatus, fortschritt?: number, fehler?: string): string {
@@ -52,6 +71,9 @@ export function StatusPage() {
   const [beitrag, setBeitrag] = useState<Beitrag | null>(null);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [rightTab, setRightTab] = useState<'beitrag' | 'clip'>('beitrag');
+  const [inspectorConflict, setInspectorConflict] = useState<string | null>(null);
 
   const [titel, setTitel] = useState('');
   const [einreicherName, setEinreicherName] = useState('');
@@ -61,7 +83,7 @@ export function StatusPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [withdrawn, setWithdrawn] = useState(false);
-  const [confirmWithdraw, setConfirmWithdraw] = useState(false);
+  const [confirmWithdrawOpen, setConfirmWithdrawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -92,31 +114,40 @@ export function StatusPage() {
     void load();
   }, [load]);
 
+  const handleSelectClip = (clipId: string | null) => {
+    setSelectedClipId(clipId);
+    setRightTab(clipId ? 'clip' : 'beitrag');
+  };
+
   if (!id) {
     return (
-      <main className="page">
-        <div className="banner error">Ungültiger Beitrags-Link.</div>
+      <main className="mx-auto max-w-xl p-6">
+        <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-300">
+          Ungültiger Beitrags-Link.
+        </div>
       </main>
     );
   }
 
   if (loading) {
     return (
-      <main className="page">
-        <p className="muted">Lade Beitrag…</p>
+      <main className="mx-auto max-w-xl p-6">
+        <p className="text-[13px] text-zinc-400">Lade Beitrag…</p>
       </main>
     );
   }
 
   if (withdrawn) {
     return (
-      <main className="page">
-        <section className="card">
-          <h1>Beitrag wurde zurückgezogen</h1>
-          <p className="muted">Alle hochgeladenen Dateien wurden gelöscht.</p>
-          <Link to="/" className="button-link">
-            Neuen Beitrag einreichen
-          </Link>
+      <main className="mx-auto flex max-w-lg flex-col gap-3 p-6">
+        <section className={ui.card}>
+          <h1 className="text-[16px] font-semibold text-zinc-50">Beitrag wurde zurückgezogen</h1>
+          <p className="mt-1 text-[13px] text-zinc-400">Alle hochgeladenen Dateien wurden gelöscht.</p>
+          <div className="mt-4">
+            <Link to="/" className={ui.primary}>
+              Neuen Beitrag einreichen
+            </Link>
+          </div>
         </section>
       </main>
     );
@@ -124,13 +155,15 @@ export function StatusPage() {
 
   if (!beitrag) {
     return (
-      <main className="page">
-        <div className="banner error" role="alert">
+      <main className="mx-auto flex max-w-lg flex-col gap-3 p-6">
+        <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-300" role="alert">
           {error ?? 'Beitrag nicht gefunden.'}
         </div>
-        <Link to="/" className="button-link">
-          Zur Startseite
-        </Link>
+        <div>
+          <Link to="/" className={ui.secondary}>
+            Zur Startseite
+          </Link>
+        </div>
       </main>
     );
   }
@@ -202,7 +235,7 @@ export function StatusPage() {
       setError(err instanceof ApiError ? err.message : 'Zurückziehen fehlgeschlagen.');
     } finally {
       setBusy(false);
-      setConfirmWithdraw(false);
+      setConfirmWithdrawOpen(false);
     }
   };
 
@@ -217,96 +250,117 @@ export function StatusPage() {
     }
   };
 
+  const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
+  const selectedAsset = selectedClip ? assets.find((a) => a.id === selectedClip.assetId) : undefined;
+
+  const updateInspectorClip = (next: Clip): boolean => {
+    if (hasClipConflict(next, timeline.clips)) {
+      setInspectorConflict(CONFLICT_MESSAGE);
+      return false;
+    }
+    setInspectorConflict(null);
+    setTimeline((prev) => ({ ...prev, clips: prev.clips.map((c) => (c.id === next.id ? next : c)) }));
+    return true;
+  };
+
+  const removeInspectorClip = () => {
+    if (!selectedClip) return;
+    setInspectorConflict(null);
+    setTimeline((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== selectedClip.id) }));
+    handleSelectClip(null);
+  };
+
   return (
-    <main className="page">
-      <div className="status-header">
-        <div>
-          <h1>{beitrag.titel || 'Unbenannter Beitrag'}</h1>
-          <p className="muted">Eingereicht von {beitrag.einreicherName || 'Unbekannt'}</p>
+    <main className="flex min-h-0 flex-1 flex-col">
+      <HeaderActions>
+        <span className={ui.badge}>
+          <span className={cn('size-1.5 rounded-full', STATUS_DOT[beitrag.status])} aria-hidden="true" />
+          <span>{STATUS_LABELS[beitrag.status]}</span>
+        </span>
+        {beitrag.status === 'freigegeben' && (
+          <span className={cn(ui.badge, 'hidden sm:inline-flex')}>
+            {renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}
+          </span>
+        )}
+        {isEditable && (
+          <>
+            <button type="button" onClick={handleSave} disabled={busy} className={ui.secondary}>
+              Änderungen speichern
+            </button>
+            {beitrag.status === 'entwurf' && (
+              <button type="button" onClick={handleSubmit} disabled={busy} className={ui.primary}>
+                <Send className="size-3.5" />
+                <span>Beitrag einreichen</span>
+              </button>
+            )}
+            <ActionMenu
+              triggerLabel="Weitere Aktionen"
+              triggerContent={<MoreHorizontal className="size-4" />}
+              disabled={busy}
+              items={[
+                {
+                  id: 'withdraw',
+                  label: 'Beitrag zurückziehen',
+                  icon: <Trash2 className="size-3.5" />,
+                  destructive: true,
+                  onSelect: () => setConfirmWithdrawOpen(true),
+                },
+              ]}
+            />
+          </>
+        )}
+      </HeaderActions>
+
+      {/* Kompakte Status-Link-Leiste */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#09090b] px-4 py-1.5 text-[12px]">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0 font-medium text-zinc-400">Privater Status-Link</span>
+          <code className="truncate rounded border border-white/10 bg-black px-2 py-0.5 font-mono text-[11px] text-zinc-200">
+            {privateLink}
+          </code>
         </div>
-        <div className="badge-row">
-          <span className={`badge status-${beitrag.status}`}>{STATUS_LABELS[beitrag.status]}</span>
-          {beitrag.status === 'freigegeben' && (
-            <span className={`badge render-${beitrag.renderStatus}`}>
-              {renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}
-            </span>
-          )}
-        </div>
+        <button type="button" onClick={handleCopyLink} className={cn(ui.ghost, 'h-6 px-2 text-[11px]')}>
+          {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+          <span>{copied ? 'Kopiert!' : 'Link kopieren'}</span>
+        </button>
       </div>
 
       {justSubmitted && (
-        <div className="banner ok" role="status">
-          Vielen Dank! Dein Beitrag wurde eingereicht. Speichere dir den privaten Status-Link unten ab.
+        <div
+          className="border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-[12px] text-emerald-200"
+          role="status"
+        >
+          Vielen Dank! Dein Beitrag wurde eingereicht. Speichere dir den privaten Status-Link oben ab.
         </div>
       )}
 
-      <section className="card link-box">
-        <div>
-          <strong>Privater Status-Link</strong>
-          <p className="muted small-text">
-            Über diesen Link kannst du jederzeit den Status prüfen und deinen Beitrag bis zur Freigabe bearbeiten oder zurückziehen.
-          </p>
-          <code className="status-link-code">{privateLink}</code>
-        </div>
-        <button type="button" onClick={handleCopyLink}>
-          {copied ? 'Kopiert!' : 'Link kopieren'}
-        </button>
-      </section>
-
       {!isEditable && (
-        <div className="banner hint" role="status">
+        <div
+          className="border-b border-amber-400/20 bg-amber-400/10 px-4 py-2 text-[12px] text-amber-200"
+          role="status"
+        >
           Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.
         </div>
       )}
 
       {error && (
-        <div className="banner error" role="alert">
+        <div className="border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-[12px] text-red-300" role="alert">
           {error}
         </div>
       )}
       {notice && (
-        <div className="banner ok" role="status">
+        <div
+          className="border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-[12px] text-emerald-200"
+          role="status"
+        >
           {notice}
         </div>
       )}
 
-      {isEditable ? (
-        <>
-          <section className="card">
-            <h2>Angaben bearbeiten</h2>
-            <div className="form-grid">
-              <label htmlFor="status-titel">
-                Titel *
-                <input
-                  id="status-titel"
-                  type="text"
-                  value={titel}
-                  onChange={(e) => setTitel(e.target.value)}
-                />
-              </label>
-              <label htmlFor="status-name">
-                Dein Name *
-                <input
-                  id="status-name"
-                  type="text"
-                  value={einreicherName}
-                  onChange={(e) => setEinreicherName(e.target.value)}
-                />
-              </label>
-              <label htmlFor="status-kontakt">
-                Kontakt (optional)
-                <input
-                  id="status-kontakt"
-                  type="text"
-                  value={kontakt}
-                  onChange={(e) => setKontakt(e.target.value)}
-                />
-              </label>
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Medien</h2>
+      {/* Workbench */}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        {isEditable && (
+          <aside className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-64 md:overflow-y-auto md:border-r md:border-t-0">
             <MediaLibrary
               beitragId={beitrag.id}
               ensureBeitrag={async () => beitrag.id}
@@ -320,59 +374,132 @@ export function StatusPage() {
               onUploaded={load}
               onDeleteAsset={handleDeleteAsset}
             />
-          </section>
+          </aside>
+        )}
 
-          <section className="card">
-            <h2>Wandvorschau &amp; Timeline</h2>
-            <TimelineEditor
-              timeline={timeline}
-              assets={assets}
-              bezelPx={bezelPx}
-              selectedAssetIds={selectedAssetIds}
-              onChange={setTimeline}
-            />
-          </section>
-
-          <div className="action-row">
-            <button type="button" className="primary" onClick={handleSave} disabled={busy}>
-              Änderungen speichern
-            </button>
-            {beitrag.status === 'entwurf' && (
-              <button type="button" className="primary" onClick={handleSubmit} disabled={busy}>
-                Beitrag einreichen
-              </button>
-            )}
-            {!confirmWithdraw ? (
-              <button
-                type="button"
-                className="danger"
-                onClick={() => setConfirmWithdraw(true)}
-                disabled={busy}
-              >
-                Beitrag zurückziehen
-              </button>
-            ) : (
-              <span className="confirm-group">
-                <span>Wirklich löschen?</span>
-                <button type="button" className="danger" onClick={handleWithdraw} disabled={busy}>
-                  Endgültig zurückziehen
-                </button>
-                <button type="button" onClick={() => setConfirmWithdraw(false)} disabled={busy}>
-                  Abbrechen
-                </button>
-              </span>
-            )}
-          </div>
-        </>
-      ) : (
-        <section className="card">
-          <h2>Wandvorschau (nur lesend)</h2>
-          <p className="muted">
-            Kontakt: {beitrag.kontakt || '–'} · Gesamtdauer: {beitrag.dauer.toFixed(1)} s
-          </p>
-          <TimelineEditor timeline={beitrag.timeline} assets={assets} bezelPx={bezelPx} readOnly />
+        <section className="order-3 flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:order-2">
+          <TimelineEditor
+            timeline={isEditable ? timeline : beitrag.timeline}
+            assets={assets}
+            bezelPx={bezelPx}
+            readOnly={!isEditable}
+            selectedAssetIds={selectedAssetIds}
+            selectedClipId={selectedClipId}
+            onSelectClip={handleSelectClip}
+            renderInspectorExternally
+            externalConflict={inspectorConflict}
+            onClearExternalConflict={() => setInspectorConflict(null)}
+            onChange={setTimeline}
+          />
         </section>
-      )}
+
+        <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-80 md:border-b-0 md:border-l">
+          {isEditable ? (
+            <>
+              <div className="flex h-10 shrink-0 items-center border-b border-white/10 px-2" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'beitrag'}
+                  onClick={() => setRightTab('beitrag')}
+                  className={cn(
+                    'flex-1 rounded px-2 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+                    rightTab === 'beitrag' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
+                  )}
+                >
+                  Beitrag
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'clip'}
+                  onClick={() => setRightTab('clip')}
+                  className={cn(
+                    'flex-1 rounded px-2 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+                    rightTab === 'clip' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
+                  )}
+                >
+                  Clip
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <div className={cn('flex flex-col gap-3 p-4', rightTab !== 'beitrag' && 'hidden')}>
+                  <h1 className="text-[14px] font-semibold text-zinc-100 truncate">
+                    {beitrag.titel || 'Unbenannter Beitrag'}
+                  </h1>
+                  <label htmlFor="status-titel" className="flex flex-col gap-1 text-[12px] text-zinc-300">
+                    <span>Titel *</span>
+                    <input
+                      id="status-titel"
+                      type="text"
+                      value={titel}
+                      onChange={(e) => setTitel(e.target.value)}
+                      className={ui.input}
+                    />
+                  </label>
+                  <label htmlFor="status-name" className="flex flex-col gap-1 text-[12px] text-zinc-300">
+                    <span>Dein Name *</span>
+                    <input
+                      id="status-name"
+                      type="text"
+                      value={einreicherName}
+                      onChange={(e) => setEinreicherName(e.target.value)}
+                      className={ui.input}
+                    />
+                  </label>
+                  <label htmlFor="status-kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
+                    <span>Kontakt (optional)</span>
+                    <input
+                      id="status-kontakt"
+                      type="text"
+                      value={kontakt}
+                      onChange={(e) => setKontakt(e.target.value)}
+                      className={ui.input}
+                    />
+                  </label>
+                </div>
+
+                {rightTab === 'clip' && (
+                  <ClipInspector
+                    clip={selectedClip}
+                    asset={selectedAsset}
+                    bezelPx={bezelPx}
+                    onUpdate={updateInspectorClip}
+                    onRemove={removeInspectorClip}
+                  />
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-col gap-3 p-4">
+              <div>
+                <h1 className="text-[14px] font-semibold text-zinc-100">
+                  {beitrag.titel || 'Unbenannter Beitrag'}
+                </h1>
+                <p className="mt-0.5 text-[12px] text-zinc-400">
+                  Eingereicht von {beitrag.einreicherName || 'Unbekannt'}
+                </p>
+              </div>
+              <dl className="grid grid-cols-2 gap-2 border-t border-white/10 pt-3 text-[12px]">
+                <dt className="text-zinc-500">Kontakt</dt>
+                <dd className="text-right text-zinc-200">{beitrag.kontakt || '–'}</dd>
+                <dt className="text-zinc-500">Gesamtdauer</dt>
+                <dd className="text-right font-mono tabular-nums text-zinc-200">{beitrag.dauer.toFixed(1)} s</dd>
+              </dl>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      <ConfirmDialog
+        open={confirmWithdrawOpen}
+        onOpenChange={setConfirmWithdrawOpen}
+        title="Beitrag endgültig zurückziehen?"
+        description="Alle hochgeladenen Medien und Timeline-Daten dieses Beitrags werden unwiderruflich gelöscht."
+        confirmLabel="Endgültig zurückziehen"
+        busy={busy}
+        onConfirm={() => void handleWithdraw()}
+      />
     </main>
   );
 }

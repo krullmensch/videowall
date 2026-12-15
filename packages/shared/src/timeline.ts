@@ -1,4 +1,4 @@
-import type { Asset, Clip, ClipBereich, Timeline } from './types.js';
+import type { Asset, Clip, ClipBereich, ClipProjektion, Timeline } from './types.js';
 
 export const DEFAULT_IMAGE_DURATION_SECONDS = 30;
 const DURATION_TOLERANCE_SECONDS = 0.05;
@@ -9,6 +9,7 @@ export type TimelineValidationCode =
   | 'invalid_start'
   | 'invalid_duration'
   | 'invalid_bereich'
+  | 'invalid_projektion'
   | 'invalid_einpassung'
   | 'invalid_versatz'
   | 'invalid_in_punkt'
@@ -91,6 +92,14 @@ export function validateTimeline(
         code: 'invalid_bereich',
         clipId: clip.id,
         message: `Ungültiger Bereich für Clip "${clip.id}".`,
+      });
+    }
+
+    if (clip.projektion !== undefined && clip.projektion !== 'wand' && clip.projektion !== 'monitor') {
+      errors.push({
+        code: 'invalid_projektion',
+        clipId: clip.id,
+        message: `Ungültige Projektion für Clip "${clip.id}".`,
       });
     }
 
@@ -191,6 +200,14 @@ export function defaultAssetDuration(asset: Pick<Asset, 'typ' | 'dauer'>): numbe
   return DEFAULT_IMAGE_DURATION_SECONDS;
 }
 
+export function defaultProjektionForAsset(
+  asset: Pick<Asset, 'breite' | 'hoehe'>,
+  bereich: ClipBereich,
+): ClipProjektion {
+  if (bereich === 'alle') return 'wand';
+  return asset.hoehe > asset.breite ? 'monitor' : 'wand';
+}
+
 export function createFullWallClip(
   asset: Pick<Asset, 'id' | 'typ' | 'dauer'>,
   start: number = 0,
@@ -227,6 +244,7 @@ export function createThreeMonitorClips(
       id: makeClipId(),
       assetId: asset.id,
       bereich: monitor,
+      projektion: 'monitor',
       start,
       dauer: duration,
       inPunkt: asset.typ === 'video' ? 0 : undefined,

@@ -5,15 +5,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { TimelineEditor } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 
-function asset(id: string, typ: 'bild' | 'video' = 'bild', dauer?: number): Asset {
+function asset(
+  id: string,
+  typ: 'bild' | 'video' = 'bild',
+  dauer?: number,
+  size: { breite: number; hoehe: number } = { breite: 1080, hoehe: 1920 },
+): Asset {
   return {
     id,
     beitragId: 'b1',
     originalName: `${id}.${typ === 'bild' ? 'png' : 'mp4'}`,
     typ,
     mimeType: typ === 'bild' ? 'image/png' : 'video/mp4',
-    breite: 1080,
-    hoehe: 1920,
+    breite: size.breite,
+    hoehe: size.hoehe,
     dauer,
     groesseBytes: 1000,
     pfad: `/x/${id}`,
@@ -24,17 +29,33 @@ function asset(id: string, typ: 'bild' | 'video' = 'bild', dauer?: number): Asse
 const empty: Timeline = { version: 1, clips: [] };
 
 describe('TimelineEditor', () => {
-  it('zeigt alle vier Spuren', () => {
+  it('zeigt genau drei Monitor-Spuren und keine separate Ganze-Wand-Spur', () => {
     render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
-    for (const label of ['Ganze Wand', 'Monitor 1', 'Monitor 2', 'Monitor 3']) {
+    expect(screen.queryByText('Ganze Wand')).toBeNull();
+    for (const label of ['Monitor 1', 'Monitor 2', 'Monitor 3']) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
+    expect(screen.getByTestId('track-1')).toBeInTheDocument();
+    expect(screen.getByTestId('track-2')).toBeInTheDocument();
+    expect(screen.getByTestId('track-3')).toBeInTheDocument();
   });
 
-  it('verteilt ein Bild über die ganze Wand', async () => {
+  it('rendert genau einen einheitlichen vertikalen Playhead und hat keine Canvas-Abspielleiste', () => {
+    const { container } = render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    const playheads = screen.getAllByTestId('timeline-playhead');
+    expect(playheads).toHaveLength(1);
+    expect(playheads[0]).toHaveStyle({ left: '0%' });
+    expect(container.querySelector('.wall-preview .playback')).toBeNull();
+  });
+
+  it('verteilt ein Bild über die ganze Wand via Vorlagen-Menü und spannt alle drei Zeilen', async () => {
+    const user = userEvent.setup();
     const onChange = vi.fn();
     render(<TimelineEditor timeline={empty} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Querformat über alle drei verteilen' }));
+
+    await user.click(screen.getByRole('button', { name: 'Vorlagen' }));
+    await user.click(await screen.findByRole('menuitem', { name: /Querformat über alle drei verteilen/i }));
+
     expect(onChange).toHaveBeenCalledTimes(1);
     const next: Timeline = onChange.mock.calls[0][0];
     expect(next.clips).toHaveLength(1);
@@ -44,26 +65,61 @@ describe('TimelineEditor', () => {
       dauer: 30,
       assetId: 'a1',
     });
+
+    render(<TimelineEditor timeline={next} assets={[asset('a1')]} bezelPx={99} />);
+    const clipEl = screen.getByRole('button', { name: /a1\.png, Monitor 1–3/i });
+    expect(clipEl).toHaveStyle({ top: '4px', height: 'calc(100% - 8px)' });
   });
 
-  it('legt drei Hochformate mit gleicher Mindestdauer an', async () => {
+  it('legt drei Hochformate mit gleicher Mindestdauer und projektion=monitor an', async () => {
+    const user = userEvent.setup();
     const onChange = vi.fn();
     const assets = [asset('a1', 'video', 12), asset('a2'), asset('a3', 'video', 20)];
     render(<TimelineEditor timeline={empty} assets={assets} bezelPx={99} onChange={onChange} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Drei Hochformate nebeneinander' }));
+
+    await user.click(screen.getByRole('button', { name: 'Vorlagen' }));
+    await user.click(await screen.findByRole('menuitem', { name: /Drei Hochformate nebeneinander/i }));
+
     const next: Timeline = onChange.mock.calls[0][0];
     expect(next.clips.map((c) => c.bereich)).toEqual([1, 2, 3]);
+    expect(next.clips.every((c) => c.projektion === 'monitor')).toBe(true);
     expect(new Set(next.clips.map((c) => c.dauer))).toEqual(new Set([12]));
     expect(next.clips.every((c) => c.start === 0)).toBe(true);
   });
 
+  it('setzt für Querformat auf Einzelmonitor projektion=wand und für Hochformat monitor-Fallback mit Undo', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const landscape = asset('land', 'bild', undefined, { breite: 1920, hoehe: 1080 });
+    const { rerender } = render(
+      <TimelineEditor timeline={empty} assets={[landscape]} bezelPx={99} onChange={onChange} />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 1“ hinzufügen' }));
+    expect(onChange.mock.calls[0][0].clips[0].projektion).toBe('wand');
+
+    onChange.mockClear();
+    const portrait = asset('port', 'bild', undefined, { breite: 1080, hoehe: 1920 });
+    rerender(<TimelineEditor timeline={empty} assets={[portrait]} bezelPx={99} onChange={onChange} />);
+    await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 2“ hinzufügen' }));
+
+    const created: Timeline = onChange.mock.calls[0][0];
+    expect(created.clips[0].projektion).toBe('monitor');
+    expect(screen.getByRole('status')).toHaveTextContent('Monitor 2');
+
+    rerender(<TimelineEditor timeline={created} assets={[portrait]} bezelPx={99} onChange={onChange} />);
+    await user.click(screen.getByRole('button', { name: 'Als Wand-Ausschnitt' }));
+    expect(onChange.mock.calls[1][0].clips[0].projektion).toBe('wand');
+  });
+
   it('lehnt Änderungen mit Überschneidung ab und zeigt eine Konfliktmeldung', async () => {
+    const user = userEvent.setup();
     const onChange = vi.fn();
     const timeline: Timeline = {
       version: 1,
       clips: [
-        { id: 'c1', assetId: 'a1', bereich: 1, start: 0, dauer: 10, einpassung: 'füllen' },
-        { id: 'c2', assetId: 'a2', bereich: 2, start: 0, dauer: 10, einpassung: 'füllen' },
+        { id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen' },
+        { id: 'c2', assetId: 'a2', bereich: 2, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen' },
       ],
     };
     render(
@@ -74,13 +130,14 @@ describe('TimelineEditor', () => {
         onChange={onChange}
       />,
     );
-    await userEvent.click(screen.getByText('a1.png'));
+    await user.click(screen.getByText('a1.png'));
 
-    // Wechsel auf „Ganze Wand“ kollidiert mit Monitor 2
-    fireEvent.change(screen.getByLabelText('Bereich'), { target: { value: 'alle' } });
+    // Wechsel auf „Alle“ (Ganze Wand) kollidiert mit Monitor 2
+    const bereichGroup = screen.getByRole('group', { name: 'Bereich' });
+    await user.click(within(bereichGroup).getByRole('button', { name: 'Alle' }));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Konflikt: Clips dürfen sich auf demselben Bereich oder mit „Ganze Wand“ nicht überschneiden.',
+      'Konflikt: Clips dürfen sich auf demselben Monitor oder mit „Ganze Wand“ nicht überschneiden.',
     );
 
     // Gültige Änderung geht durch
@@ -90,24 +147,17 @@ describe('TimelineEditor', () => {
   });
 
   it('blendet im Lesemodus Bearbeitungselemente aus', async () => {
+    const user = userEvent.setup();
     const timeline: Timeline = {
       version: 1,
-      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, start: 0, dauer: 10, einpassung: 'füllen' }],
+      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen' }],
     };
     render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} readOnly />);
-    expect(screen.queryByRole('button', { name: /Querformat über alle drei/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Drei Hochformate/ })).toBeNull();
-    await userEvent.click(screen.getByText('a1.png'));
+    expect(screen.queryByRole('button', { name: 'Vorlagen' })).toBeNull();
+    await user.click(screen.getByText('a1.png'));
     expect(screen.queryByRole('button', { name: 'Clip entfernen' })).toBeNull();
     expect(screen.queryByLabelText('Startzeit (Sekunden)')).toBeNull();
-    expect(within(screen.getByLabelText('Zeitleiste')).queryAllByText('+')).toHaveLength(0);
-  });
-
-  it('rendert den vertikalen Playhead in jeder Spur', () => {
-    const { container } = render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
-    const playheads = container.querySelectorAll('.track-lane .playhead');
-    expect(playheads).toHaveLength(4);
-    expect(playheads[0]).toHaveStyle({ left: '0%' });
+    expect(within(screen.getByLabelText('Zeitleiste')).queryAllByRole('button', { name: /hinzufügen/ })).toHaveLength(0);
   });
 
   it('pausiert gecachte Videos im WallPreviewCanvas, wenn kein aktiver Clip das Asset nutzt', () => {
@@ -124,6 +174,9 @@ describe('TimelineEditor', () => {
       scale: vi.fn(),
       beginPath: vi.fn(),
       rect: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
       clip: vi.fn(),
       drawImage: vi.fn(),
       strokeRect: vi.fn(),
@@ -131,6 +184,7 @@ describe('TimelineEditor', () => {
       fillStyle: '',
       strokeStyle: '',
       lineWidth: 1,
+      globalAlpha: 1,
       font: '',
       textAlign: 'left',
       textBaseline: 'top',
@@ -154,7 +208,7 @@ describe('TimelineEditor', () => {
       const videoAsset = asset('v1', 'video', 15);
       const timeline: Timeline = {
         version: 1,
-        clips: [{ id: 'c1', assetId: 'v1', bereich: 1, start: 0, dauer: 5, einpassung: 'füllen' }],
+        clips: [{ id: 'c1', assetId: 'v1', bereich: 1, projektion: 'monitor', start: 0, dauer: 5, einpassung: 'füllen' }],
       };
       const { rerender } = render(
         <WallPreviewCanvas
@@ -163,8 +217,6 @@ describe('TimelineEditor', () => {
           assets={[videoAsset]}
           currentTime={1}
           playing
-          onTimeChange={vi.fn()}
-          onTogglePlay={vi.fn()}
         />,
       );
       expect(createdVideos).toHaveLength(1);
@@ -177,8 +229,6 @@ describe('TimelineEditor', () => {
           assets={[videoAsset]}
           currentTime={6}
           playing
-          onTimeChange={vi.fn()}
-          onTogglePlay={vi.fn()}
         />,
       );
       expect(createdVideos[0]!.pause).toHaveBeenCalledTimes(1);
