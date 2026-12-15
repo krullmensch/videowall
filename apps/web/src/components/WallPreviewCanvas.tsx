@@ -1,13 +1,27 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import {
   canvasSize,
   monitorRects,
+  normalizeDrehung,
+  pointInRotatedRect,
   resolveClipLayout,
   type Asset,
+  type Clip,
   type ClipBereich,
+  type ClipLayout,
+  type Rect,
   type Timeline,
 } from '@videowand/shared';
-import { Eye, ViewGrid } from 'iconoir-react';
+import { Eye } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
 import { cn, ui } from '../lib/ui';
 
@@ -20,9 +34,78 @@ export interface WallPreviewCanvasProps {
   selectedClipId?: string | null;
   readOnly?: boolean;
   onDropAssetOnMonitor?: (assetId: string, bereich: ClipBereich) => void;
+  /** Selects a clip by clicking it on the canvas (null = click on empty area). */
+  onSelectClip?: (clipId: string | null) => void;
+  /** Live update while moving/rotating a clip directly on the canvas. */
+  onUpdateClip?: (next: Clip) => unknown;
+  /** Extra controls rendered at the start of the canvas toolbar (e.g. layout templates). */
+  toolbarStart?: ReactNode;
 }
 
 const INTERNAL_WIDTH = 1920;
+
+/** Converts a client point into wall pixel coordinates for an element showing the whole wall. */
+export function clientToWall(
+  clientX: number,
+  clientY: number,
+  bounds: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,
+  wall: { width: number; height: number },
+): { x: number; y: number } {
+  const w = bounds.width > 0 ? bounds.width : 1;
+  const h = bounds.height > 0 ? bounds.height : 1;
+  return {
+    x: ((clientX - bounds.left) / w) * wall.width,
+    y: ((clientY - bounds.top) / h) * wall.height,
+  };
+}
+
+/**
+ * Drop-zone layout while dragging media onto the wall: left/right third = that monitor,
+ * middle third upper half = all three screens, lower half = middle monitor only.
+ */
+export function dropZoneAt(xRatio: number, yRatio: number): ClipBereich {
+  if (xRatio < 1 / 3) return 1;
+  if (xRatio >= 2 / 3) return 3;
+  return yRatio < 0.5 ? 'alle' : 2;
+}
+
+/** Angle in degrees (clockwise, screen coordinates) of point p around center c. */
+export function angleAround(c: { x: number; y: number }, p: { x: number; y: number }): number {
+  return (Math.atan2(p.y - c.y, p.x - c.x) * 180) / Math.PI;
+}
+
+/** New rotation for a rotate-handle drag; Shift snaps to 15° steps. */
+export function rotationFromDrag(startDrehung: number, startAngle: number, currentAngle: number, snap = false): number {
+  let next = startDrehung + (currentAngle - startAngle);
+  if (snap) next = Math.round(next / 15) * 15;
+  return Math.round(normalizeDrehung(next) * 10) / 10;
+}
+
+function hitClip(layout: ClipLayout, clip: Clip, p: { x: number; y: number }, allowGhost: boolean): boolean {
+  const inClip =
+    clip.bereich === 'alle' ||
+    allowGhost ||
+    (p.x >= layout.clipRect.x &&
+      p.x <= layout.clipRect.x + layout.clipRect.width &&
+      p.y >= layout.clipRect.y &&
+      p.y <= layout.clipRect.y + layout.clipRect.height);
+  return inClip && pointInRotatedRect(p.x, p.y, layout.destRect, layout.drehung);
+}
+
+function drawPlaced(ctx: CanvasRenderingContext2D, src: CanvasImageSource, rect: Rect, drehung: number) {
+  if (drehung === 0) {
+    ctx.drawImage(src, rect.x, rect.y, rect.width, rect.height);
+    return;
+  }
+  ctx.translate(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  ctx.rotate((drehung * Math.PI) / 180);
+  ctx.drawImage(src, -rect.width / 2, -rect.height / 2, rect.width, rect.height);
+}
+
+interface CanvasEdit {
+  clipId: string;
+  mode: 'move' | 'rotate';
+}
 
 type Media = HTMLImageElement | HTMLVideoElement;
 type VideoPreviewStatus = 'loading' | 'processing' | 'ready' | 'error';
@@ -43,6 +126,9 @@ export function WallPreviewCanvas({
   selectedClipId = null,
   readOnly = false,
   onDropAssetOnMonitor,
+  onSelectClip,
+  onUpdateClip,
+  toolbarStart,
 }: WallPreviewCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoHostRef = useRef<HTMLDivElement>(null);
@@ -55,8 +141,9 @@ export function WallPreviewCanvas({
   const [mediaTick, setMediaTick] = useState(0);
   const [videoStatuses, setVideoStatuses] = useState<Record<string, VideoPreviewStatus>>({});
   const [showGhost, setShowGhost] = useState(true);
-  const [showGrid, setShowGrid] = useState(false);
   const [dropZone, setDropZone] = useState<ClipBereich | null>(null);
+  const [canvasEdit, setCanvasEdit] = useState<CanvasEdit | null>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
 
   const wall = canvasSize(bezelPx);
   const scale = INTERNAL_WIDTH / wall.width;
@@ -308,7 +395,7 @@ export function WallPreviewCanvas({
         ctx.save();
         ctx.globalAlpha = 0.16;
         try {
-          ctx.drawImage(drawSource, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
+          drawPlaced(ctx, drawSource, layout.destRect, layout.drehung);
         } catch {
           /* Medium noch nicht bereit */
         }
@@ -322,23 +409,10 @@ export function WallPreviewCanvas({
         ctx.clip();
       }
       try {
-        ctx.drawImage(drawSource, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
+        drawPlaced(ctx, drawSource, layout.destRect, layout.drehung);
       } catch {
         /* Medium noch nicht bereit */
       }
-      ctx.restore();
-    }
-
-    if (showGrid) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(wall.width / 2, 0);
-      ctx.lineTo(wall.width / 2, wall.height);
-      ctx.moveTo(0, wall.height / 2);
-      ctx.lineTo(wall.width, wall.height / 2);
-      ctx.stroke();
       ctx.restore();
     }
 
@@ -372,7 +446,6 @@ export function WallPreviewCanvas({
     mediaTick,
     selectedClipId,
     showGhost,
-    showGrid,
     readOnly,
   ]);
 
@@ -388,10 +461,96 @@ export function WallPreviewCanvas({
     if (e.shiftKey) return 'alle';
     const r = e.currentTarget.getBoundingClientRect();
     const xRatio = r.width > 0 ? (e.clientX - r.left) / r.width : 0.5;
-    if (xRatio < 1 / 3) return 1;
-    if (xRatio < 2 / 3) return 2;
-    return 3;
+    const yRatio = r.height > 0 ? (e.clientY - r.top) / r.height : 1;
+    return dropZoneAt(xRatio, yRatio);
   };
+
+  // --- Direktes Verschieben / Drehen von Clips auf der Leinwand ---
+  const interactive = !readOnly && Boolean(onUpdateClip);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+  const onUpdateRef = useRef(onUpdateClip);
+  onUpdateRef.current = onUpdateClip;
+
+  const assetLookup = new Map(assets.map((a) => [a.id, a]));
+  const layoutFor = (clip: Clip): ClipLayout => {
+    const a = assetLookup.get(clip.assetId);
+    return resolveClipLayout(clip, { width: a?.breite || 1, height: a?.hoehe || 1 }, bezelPx);
+  };
+  const activeClips = timeline.clips.filter(
+    (c) => currentTime >= c.start && currentTime < c.start + c.dauer && assetLookup.has(c.assetId),
+  );
+  const selectedActive = activeClips.find((c) => c.id === selectedClipId) ?? null;
+  const selectedLayout = selectedActive ? layoutFor(selectedActive) : null;
+
+  const beginEdit = (e: ReactPointerEvent, clip: Clip, mode: CanvasEdit['mode']) => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const bounds = frame.getBoundingClientRect();
+    const startPt = clientToWall(e.clientX, e.clientY, bounds, wall);
+    const layout = layoutFor(clip);
+    const center = {
+      x: layout.destRect.x + layout.destRect.width / 2,
+      y: layout.destRect.y + layout.destRect.height / 2,
+    };
+    const startShift = { x: clip.verschiebung?.x ?? 0, y: clip.verschiebung?.y ?? 0 };
+    const startDrehung = layout.drehung;
+    const startAngle = angleAround(center, startPt);
+    setCanvasEdit({ clipId: clip.id, mode });
+
+    const onMove = (ev: PointerEvent) => {
+      const pt = clientToWall(ev.clientX, ev.clientY, frame.getBoundingClientRect(), wall);
+      const current = timelineRef.current.clips.find((c) => c.id === clip.id);
+      if (!current) return;
+      if (mode === 'move') {
+        const x = Math.round(startShift.x + (pt.x - startPt.x));
+        const y = Math.round(startShift.y + (pt.y - startPt.y));
+        if (x === (current.verschiebung?.x ?? 0) && y === (current.verschiebung?.y ?? 0)) return;
+        onUpdateRef.current?.({ ...current, verschiebung: { x, y } });
+      } else {
+        const drehung = rotationFromDrag(startDrehung, startAngle, angleAround(center, pt), ev.shiftKey);
+        if (drehung === normalizeDrehung(current.drehung)) return;
+        onUpdateRef.current?.({ ...current, drehung });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setCanvasEdit(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleStagePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!interactive || e.button !== 0) return;
+    const pt = clientToWall(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect(), wall);
+    // Ausgewählter Clip hat Vorrang (auch im Ghost-Bereich), sonst oberster sichtbarer Clip
+    let hit: Clip | null = null;
+    if (selectedActive && hitClip(layoutFor(selectedActive), selectedActive, pt, showGhost)) {
+      hit = selectedActive;
+    } else {
+      for (let i = activeClips.length - 1; i >= 0; i--) {
+        const c = activeClips[i]!;
+        if (hitClip(layoutFor(c), c, pt, false)) {
+          hit = c;
+          break;
+        }
+      }
+    }
+    if (!hit) {
+      onSelectClip?.(null);
+      return;
+    }
+    if (hit.id !== selectedClipId) onSelectClip?.(hit.id);
+    beginEdit(e, hit, 'move');
+  };
+
+  const pct = (value: number, total: number) => `${(value / total) * 100}%`;
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     if (readOnly || !onDropAssetOnMonitor) return;
@@ -447,6 +606,7 @@ export function WallPreviewCanvas({
       {!readOnly && (
         <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 md:px-5 md:pt-3">
           <div className="flex flex-wrap items-center gap-1.5">
+            {toolbarStart}
             <button
               type="button"
               className={cn(ui.chip, showGhost && ui.chipActive)}
@@ -456,16 +616,6 @@ export function WallPreviewCanvas({
             >
               <Eye className="size-4" aria-hidden="true" />
               <span>Ghost</span>
-            </button>
-            <button
-              type="button"
-              className={cn(ui.chip, showGrid && ui.chipActive)}
-              aria-pressed={showGrid}
-              title="Mittelachsen einblenden"
-              onClick={() => setShowGrid((g) => !g)}
-            >
-              <ViewGrid className="size-4" aria-hidden="true" />
-              <span>Raster</span>
             </button>
             {statusPill}
           </div>
@@ -481,6 +631,7 @@ export function WallPreviewCanvas({
           style={{ '--wall-aspect': String(wall.width / wall.height) } as CSSProperties}
         >
           <div
+            ref={frameRef}
             className="wall-stage-frame relative shrink-0"
             onDragOver={handleDragOver}
             onDragLeave={() => setDropZone(null)}
@@ -499,21 +650,90 @@ export function WallPreviewCanvas({
               <div className="pointer-events-none absolute bottom-3 left-3 z-10">{statusPill}</div>
             )}
 
-            {dropZone !== null && (
-              <div className="pointer-events-none absolute inset-0 grid grid-cols-3 gap-2 rounded-md bg-black/40 p-1">
-                {([1, 2, 3] as const).map((m) => (
+            {interactive && (
+              <div
+                data-testid="wall-interaction-layer"
+                className={cn(
+                  'absolute inset-0 touch-none overflow-hidden rounded-md',
+                  canvasEdit?.mode === 'move' ? 'cursor-grabbing' : 'cursor-default',
+                )}
+                onPointerDown={handleStagePointerDown}
+              >
+                {selectedActive && selectedLayout && (
                   <div
-                    key={m}
-                    className={cn(
-                      'flex items-center justify-center rounded border border-dashed text-[12px] font-medium transition-colors',
-                      dropZone === 'alle' || dropZone === m
-                        ? 'border-white/70 bg-white/10 text-white'
-                        : 'border-white/15 text-zinc-500',
-                    )}
+                    data-testid="wall-selection"
+                    className="pointer-events-none absolute border-2 border-white/80 shadow-[0_0_0_1px_rgba(0,0,0,0.6)]"
+                    style={{
+                      left: pct(selectedLayout.destRect.x, wall.width),
+                      top: pct(selectedLayout.destRect.y, wall.height),
+                      width: pct(selectedLayout.destRect.width, wall.width),
+                      height: pct(selectedLayout.destRect.height, wall.height),
+                      transform: `rotate(${selectedLayout.drehung}deg)`,
+                    }}
                   >
-                    {dropZone === 'alle' ? 'Ganze Wand' : `Monitor ${m}`}
+                    {(() => {
+                      // Griff oberhalb der Mitte, Abstand begrenzt, damit er auch bei sehr großen/verschobenen Clips sichtbar bleibt
+                      const h = Math.max(1, selectedLayout.destRect.height);
+                      const dist = Math.max(0, Math.min(h / 2 - 40, wall.height * 0.3));
+                      const topPct = (0.5 - dist / h) * 100;
+                      return (
+                        <>
+                          <span
+                            className="absolute left-1/2 w-px bg-white/70"
+                            style={{ top: `${topPct}%`, height: `${(dist / h) * 100}%` }}
+                            aria-hidden="true"
+                          />
+                          <span className="absolute left-1/2 top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80" aria-hidden="true" />
+                          <button
+                            type="button"
+                            aria-label="Clip drehen"
+                            title="Ziehen zum Drehen (Shift: 15°-Schritte)"
+                            className="pointer-events-auto absolute left-1/2 size-5 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border-2 border-white bg-black/80 shadow active:cursor-grabbing"
+                            style={{ top: `${topPct}%` }}
+                            onPointerDown={(e) => beginEdit(e, selectedActive, 'rotate')}
+                          />
+                        </>
+                      );
+                    })()}
                   </div>
-                ))}
+                )}
+              </div>
+            )}
+
+            {dropZone !== null && (
+              <div
+                data-testid="wall-drop-zones"
+                className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-2 gap-1.5 rounded-md bg-black/45 p-1"
+              >
+                {(
+                  [
+                    { zone: 1, label: 'Nur Monitor 1', className: 'row-span-2' },
+                    { zone: 'alle', label: 'Alle 3 Screens', className: '' },
+                    { zone: 3, label: 'Nur Monitor 3', className: 'row-span-2 col-start-3 row-start-1' },
+                    { zone: 2, label: 'Nur Monitor 2', className: 'col-start-2 row-start-2' },
+                  ] as const
+                ).map(({ zone, label, className }) => {
+                  const active = dropZone === zone;
+                  const included = dropZone === 'alle' && zone !== 2;
+                  return (
+                    <div
+                      key={String(zone)}
+                      data-drop-zone={String(zone)}
+                      data-active={active ? 'true' : undefined}
+                      className={cn(
+                        'flex items-center justify-center rounded border border-dashed px-1 text-center text-[12px] font-medium transition-colors',
+                        className,
+                        active
+                          ? 'border-white bg-white/20 text-white'
+                          : included
+                            ? 'border-white/50 bg-white/10 text-zinc-200'
+                            : 'border-white/20 text-zinc-400',
+                      )}
+                    >
+                      {label}
+                    </div>
+                  );
+                })}
               </div>
             )}
 

@@ -126,3 +126,34 @@ describe('quick actions', () => {
     expect(res.errors.some((e) => e.code === 'invalid_projektion')).toBe(true);
   });
 });
+
+describe('free placement fields', () => {
+  const base = { id: 'c1', assetId: 'img-a', bereich: 1 as const, start: 0, dauer: 5, einpassung: 'füllen' as const };
+
+  it('accepts legacy clips without verschiebung/drehung and valid new values', () => {
+    expect(validateTimeline({ version: 1, clips: [base] }, [imgA]).valid).toBe(true);
+    const placed: Timeline = {
+      version: 1,
+      clips: [{ ...base, verschiebung: { x: -250.5, y: 120 }, drehung: -180 }],
+    };
+    expect(validateTimeline(placed, [imgA]).valid).toBe(true);
+    expect(validateTimeline({ version: 1, clips: [{ ...base, drehung: 180 }] }, [imgA]).valid).toBe(true);
+  });
+
+  it('rejects out-of-range or non-finite drehung and verschiebung', () => {
+    for (const drehung of [181, -200, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = validateTimeline({ version: 1, clips: [{ ...base, drehung }] }, [imgA]);
+      expect(res.errors.map((e) => e.code)).toContain('invalid_drehung');
+    }
+    const badShift = validateTimeline(
+      { version: 1, clips: [{ ...base, verschiebung: { x: 20000, y: 0 } }] },
+      [imgA],
+    );
+    expect(badShift.errors.map((e) => e.code)).toContain('invalid_verschiebung');
+    const nanShift = validateTimeline(
+      { version: 1, clips: [{ ...base, verschiebung: { x: Number.NaN, y: 0 } }] },
+      [imgA],
+    );
+    expect(nanShift.errors.map((e) => e.code)).toContain('invalid_verschiebung');
+  });
+});
