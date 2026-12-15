@@ -15,12 +15,12 @@ export function App() {
   return (
     <HeaderSlotContext.Provider value={headerSlot}>
       <div className="flex min-h-dvh flex-col bg-black text-zinc-50 md:h-dvh md:overflow-hidden">
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-black px-4 sm:gap-3">
+        <header className="flex h-14 shrink-0 items-center gap-1.5 border-b border-white/10 bg-black px-3 sm:gap-3 sm:px-4">
           <Link
             to="/"
             aria-label="Videowand HSBI"
             title="Videowand HSBI"
-            className="flex h-8 min-w-8 shrink-0 items-center gap-2.5 text-[13px] font-semibold tracking-tight text-zinc-50"
+            className="flex h-9 min-w-8 shrink-0 items-center gap-2.5 text-[14px] font-semibold tracking-tight text-zinc-50"
           >
             <span className="size-2.5 rounded-[3px] bg-white" aria-hidden="true" />
             <span className="hidden lg:inline">Videowand HSBI</span>
@@ -36,7 +36,7 @@ export function App() {
                 !isAdmin && pathname === '/' && 'bg-white/[0.08] text-white',
               )}
             >
-              <Upload className="size-3.5" aria-hidden="true" />
+              <Upload className="size-4" aria-hidden="true" />
               <span className="hidden lg:inline">Beitrag einreichen</span>
             </Link>
             <Link
@@ -48,7 +48,7 @@ export function App() {
                 isAdmin && 'bg-white/[0.08] text-white',
               )}
             >
-              <ShieldCheck className="size-3.5" aria-hidden="true" />
+              <ShieldCheck className="size-4" aria-hidden="true" />
               <span className="hidden lg:inline">Admin</span>
             </Link>
           </nav>

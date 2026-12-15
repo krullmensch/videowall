@@ -209,7 +209,7 @@ export function UploadPage() {
           title="Entwurf speichern"
           className={ui.secondary}
         >
-          <FloppyDisk className="size-3.5" aria-hidden="true" />
+          <FloppyDisk className="size-4" aria-hidden="true" />
           <span className={ui.srLabel}>Entwurf speichern</span>
         </button>
         <button
@@ -228,7 +228,7 @@ export function UploadPage() {
           }
           className={ui.primary}
         >
-          <SendDiagonal className="size-3.5" aria-hidden="true" />
+          <SendDiagonal className="size-4" aria-hidden="true" />
           <span className={ui.srLabel}>{busy ? 'Wird eingereicht…' : 'Beitrag einreichen'}</span>
         </button>
       </HeaderActions>
@@ -261,7 +261,7 @@ export function UploadPage() {
       {/* 3-Spalten Studio-Workbench */}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* Linke Spalte: Medien */}
-        <aside className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-64 md:overflow-y-auto md:border-r md:border-t-0">
+        <aside className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-52 md:overflow-y-auto md:border-r md:border-t-0 lg:w-64 xl:w-72">
           <MediaLibrary
             beitragId={beitragId}
             ensureBeitrag={ensureBeitrag}
@@ -291,15 +291,15 @@ export function UploadPage() {
         </section>
 
         {/* Rechte Spalte: Tabbed Inspector (Beitrag | Clip) */}
-        <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-80 md:border-b-0 md:border-l">
-          <div className="flex h-12 shrink-0 items-center border-b border-white/10 px-2 sm:h-10" role="tablist">
+        <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-64 md:border-b-0 md:border-l lg:w-80">
+          <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/10 px-2" role="tablist">
             <button
               type="button"
               role="tab"
               aria-selected={rightTab === 'beitrag'}
               onClick={() => setRightTab('beitrag')}
               className={cn(
-                'min-h-9 flex-1 rounded px-2 py-1 text-[12px] sm:min-h-0 font-medium transition-colors cursor-pointer',
+                'h-9 flex-1 rounded px-2 text-[13px] font-medium transition-colors cursor-pointer',
                 rightTab === 'beitrag' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
               )}
             >
@@ -311,7 +311,7 @@ export function UploadPage() {
               aria-selected={rightTab === 'clip'}
               onClick={() => setRightTab('clip')}
               className={cn(
-                'min-h-9 flex-1 rounded px-2 py-1 text-[12px] sm:min-h-0 font-medium transition-colors cursor-pointer',
+                'h-9 flex-1 rounded px-2 text-[13px] font-medium transition-colors cursor-pointer',
                 rightTab === 'clip' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
               )}
             >

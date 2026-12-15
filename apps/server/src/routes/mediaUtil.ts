@@ -47,23 +47,36 @@ export function parseRange(header: string, size: number): { start: number; end: 
   return { start, end };
 }
 
+export function streamFileWithRange(
+  resolved: string,
+  mimeType: string,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options?: { cacheControl?: string },
+): FastifyReply {
+  const notFound = (): FastifyReply => reply.code(404).send({ error: 'Datei nicht gefunden.' });
+  if (!existsSync(resolved)) return notFound();
+  const size = statSync(resolved).size;
+  reply.header('Accept-Ranges', 'bytes').header('Content-Type', mimeType);
+  if (options?.cacheControl) reply.header('Cache-Control', options.cacheControl);
+  const rangeHeader = request.headers.range;
+  if (rangeHeader) {
+    const range = parseRange(rangeHeader, size);
+    if (!range) return reply.code(416).header('Content-Range', `bytes */${size}`).send();
+    return reply
+      .code(206)
+      .header('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
+      .header('Content-Length', range.end - range.start + 1)
+      .send(createReadStream(resolved, { start: range.start, end: range.end }));
+  }
+  return reply.code(200).header('Content-Length', size).send(createReadStream(resolved));
+}
+
 export function streamAsset(ctx: AppContext, assetId: string, request: FastifyRequest, reply: FastifyReply): FastifyReply {
   const notFound = (): FastifyReply => reply.code(404).send({ error: 'Datei nicht gefunden.' });
   const asset = ctx.beitraege.findAssetById(assetId);
   if (!asset) return notFound();
   let resolved: string;
   try { resolved = ctx.storage.resolveAssetPath(asset.pfad); } catch { return notFound(); }
-  if (!existsSync(resolved)) return notFound();
-  const size = statSync(resolved).size;
-  reply.header('Accept-Ranges', 'bytes').header('Content-Type', asset.mimeType);
-  const rangeHeader = request.headers.range;
-  if (rangeHeader) {
-    const range = parseRange(rangeHeader, size);
-    if (!range) return reply.code(416).header('Content-Range', `bytes */${size}`).send();
-    return reply.code(206)
-      .header('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
-      .header('Content-Length', range.end - range.start + 1)
-      .send(createReadStream(resolved, { start: range.start, end: range.end }));
-  }
-  return reply.code(200).header('Content-Length', size).send(createReadStream(resolved));
+  return streamFileWithRange(resolved, asset.mimeType, request, reply);
 }

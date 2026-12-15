@@ -1,8 +1,18 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { Asset } from '@videowand/shared';
 import { MediaImage, Movie, Trash, Upload } from 'iconoir-react';
 import { ApiError, uploadAssetWithTus } from '../api/client';
 import { cn, ui } from '../lib/ui';
+
+const ASSET_MIME = 'application/x-videowand-asset';
+
+function isExternalFileDrag(dt: DataTransfer | null | undefined): boolean {
+  if (!dt) return false;
+  const types = Array.from(dt.types ?? []);
+  if (types.includes(ASSET_MIME)) return false;
+  return types.includes('Files') || (dt.files?.length ?? 0) > 0;
+}
 
 export interface MediaLibraryProps {
   beitragId: string | null;
@@ -39,6 +49,8 @@ export function MediaLibrary({
   const [uploads, setUploads] = useState<ActiveUpload[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [pageDragActive, setPageDragActive] = useState(false);
+  const dragDepthRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const uploadFiles = async (files: File[]) => {
@@ -71,10 +83,76 @@ export function MediaLibrary({
     }
   };
 
+  const uploadFilesRef = useRef(uploadFiles);
+  uploadFilesRef.current = uploadFiles;
+
+  useEffect(() => {
+    if (readOnly) {
+      dragDepthRef.current = 0;
+      setPageDragActive(false);
+      return;
+    }
+
+    const hasOpenDialog = () => Boolean(document.querySelector("[role='dialog'], [role='alertdialog']"));
+
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setPageDragActive(false);
+      setDragActive(false);
+    };
+
+    const onWindowDragEnter = (e: globalThis.DragEvent) => {
+      if (hasOpenDialog() || !isExternalFileDrag(e.dataTransfer)) return;
+      dragDepthRef.current += 1;
+      setPageDragActive(true);
+    };
+
+    const onWindowDragOver = (e: globalThis.DragEvent) => {
+      if (hasOpenDialog() || !isExternalFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      setPageDragActive(true);
+    };
+
+    const onWindowDragLeave = (e: globalThis.DragEvent) => {
+      if (dragDepthRef.current > 0) dragDepthRef.current -= 1;
+      if (dragDepthRef.current === 0 || !e.relatedTarget) resetDrag();
+    };
+
+    const onWindowDrop = (e: globalThis.DragEvent) => {
+      const external = isExternalFileDrag(e.dataTransfer);
+      resetDrag();
+      if (!external || e.defaultPrevented || hasOpenDialog()) return;
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length > 0) void uploadFilesRef.current(files);
+    };
+
+    window.addEventListener('dragenter', onWindowDragEnter);
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('dragleave', onWindowDragLeave);
+    window.addEventListener('drop', onWindowDrop);
+    window.addEventListener('dragend', resetDrag);
+    window.addEventListener('blur', resetDrag);
+    return () => {
+      window.removeEventListener('dragenter', onWindowDragEnter);
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('dragleave', onWindowDragLeave);
+      window.removeEventListener('drop', onWindowDrop);
+      window.removeEventListener('dragend', resetDrag);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, [readOnly]);
+
   const onDrop = (e: DragEvent) => {
+    if (!isExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
     setDragActive(false);
-    void uploadFiles(Array.from(e.dataTransfer.files));
+    setPageDragActive(false);
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 0) void uploadFiles(files);
   };
 
   return (
@@ -93,16 +171,17 @@ export function MediaLibrary({
               : 'border-white/15 bg-black/50 text-zinc-400',
           )}
           onDragOver={(e) => {
+            if (!isExternalFileDrag(e.dataTransfer)) return;
             e.preventDefault();
             setDragActive(true);
           }}
           onDragLeave={() => setDragActive(false)}
           onDrop={onDrop}
         >
-          <Upload className="size-4 text-zinc-500" aria-hidden="true" />
-          <p className="text-[12px] text-zinc-400">Videos oder Bilder hierher ziehen</p>
-          <button type="button" onClick={() => inputRef.current?.click()} className={cn(ui.secondary, 'h-9 text-[12px] sm:h-7')}>
-            <Upload className="size-3.5" aria-hidden="true" />
+          <Upload className="size-5 text-zinc-500" aria-hidden="true" />
+          <p className="text-[12px] text-zinc-400">Videos oder Bilder überall auf der Seite ablegen</p>
+          <button type="button" onClick={() => inputRef.current?.click()} className={ui.secondary}>
+            <Upload className="size-4" aria-hidden="true" />
             Dateien auswählen
           </button>
           <input
@@ -162,7 +241,7 @@ export function MediaLibrary({
                 )}
                 draggable={!readOnly}
                 onDragStart={(e) => {
-                  e.dataTransfer.setData('application/x-videowand-asset', asset.id);
+                  e.dataTransfer.setData(ASSET_MIME, asset.id);
                   e.dataTransfer.effectAllowed = 'copy';
                 }}
               >
@@ -202,9 +281,9 @@ export function MediaLibrary({
                         setError(e instanceof Error ? e.message : 'Löschen fehlgeschlagen.'),
                       );
                     }}
-                    className={cn(ui.icon, 'size-8 text-zinc-500 hover:text-red-400 sm:size-6')}
+                    className={cn(ui.icon, 'text-zinc-500 hover:text-red-400')}
                   >
-                    <Trash className="size-3.5" aria-hidden="true" />
+                    <Trash className="size-4" aria-hidden="true" />
                   </button>
                 )}
               </li>
@@ -212,6 +291,26 @@ export function MediaLibrary({
           })}
         </ul>
       )}
+
+      {pageDragActive &&
+        !readOnly &&
+        createPortal(
+          <div
+            data-testid="page-drop-overlay"
+            className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-[2px]"
+          >
+            <div className="flex max-w-md flex-col items-center gap-3 rounded-xl border-2 border-dashed border-white/50 bg-[#09090b]/95 px-10 py-8 text-center shadow-2xl shadow-black/80">
+              <span className="flex size-12 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-white">
+                <Upload className="size-6" aria-hidden="true" />
+              </span>
+              <p className="text-[16px] font-semibold text-zinc-50">Dateien hier ablegen</p>
+              <p className="text-[13px] text-zinc-400 text-pretty">
+                Bilder oder Videos werden direkt in deine Medienbibliothek hochgeladen.
+              </p>
+            </div>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }

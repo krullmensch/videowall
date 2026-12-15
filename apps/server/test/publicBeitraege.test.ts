@@ -122,6 +122,10 @@ describe('public beitraege routes', () => {
     expect(full.statusCode).toBe(200);
     expect(full.body).toBe('hello world');
     expect(full.headers['accept-ranges']).toBe('bytes');
+    const head = await t.app.inject({ method: 'HEAD', url: `/api/assets/${a.id}/file` });
+    expect(head.statusCode).toBe(200);
+    expect(head.headers['content-length']).toBe('11');
+    expect(head.body).toBe('');
     const part = await t.app.inject({ url: `/api/assets/${a.id}/file`, headers: { range: 'bytes=0-4' } });
     expect(part.statusCode).toBe(206);
     expect(part.body).toBe('hello');

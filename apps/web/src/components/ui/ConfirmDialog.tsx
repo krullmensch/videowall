@@ -49,7 +49,7 @@ export function ConfirmDialog({
               disabled={busy}
               onClick={onConfirm}
               className={cn(
-                'inline-flex h-9 sm:h-8 items-center justify-center rounded-md px-3 whitespace-nowrap text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2',
+                'inline-flex h-10 sm:h-9 items-center justify-center rounded-md px-3 sm:px-3.5 whitespace-nowrap text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2',
                 destructive
                   ? 'bg-red-500 text-white hover:bg-red-400 focus-visible:ring-red-400/50'
                   : ui.primary,

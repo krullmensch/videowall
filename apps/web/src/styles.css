@@ -23,9 +23,12 @@ body,
   background: #000000;
   color: #fafafa;
   font-family: var(--font-sans);
-  font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-size: 14px;
 }
 
 * {
@@ -63,5 +66,26 @@ input[type="number"] {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@layer components {
+  .wall-stage-frame {
+    aspect-ratio: var(--wall-aspect);
+    width: 100%;
+    max-width: calc(52vh * var(--wall-aspect));
+  }
+
+  @media (min-width: 48rem) {
+    .wall-stage {
+      container-type: size;
+    }
+
+    .wall-stage-frame {
+      aspect-ratio: auto;
+      max-width: none;
+      width: min(100cqw, calc(100cqh * var(--wall-aspect)));
+      height: min(100cqh, calc(100cqw / var(--wall-aspect)));
+    }
   }
 }

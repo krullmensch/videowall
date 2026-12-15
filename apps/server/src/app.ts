@@ -13,6 +13,7 @@ import { PlayerStatusRepo } from './db/playerStatusRepo.js';
 import { SessionRepo } from './db/sessionRepo.js';
 import { InstagramRepo } from './db/instagramRepo.js';
 import { MediaStorage } from './media/storage.js';
+import { VideoPreviewService } from './media/videoPreview.js';
 import { runCleanup } from './media/cleanupService.js';
 import type { InstagramServerConfig } from './config.js';
 import { MetaInstagramProvider, type InstagramStoryProvider } from './instagram/provider.js';
@@ -68,6 +69,7 @@ export interface AppContext {
   playerStatus: PlayerStatusRepo;
   sessions: SessionRepo;
   storage: MediaStorage;
+  videoPreviews: VideoPreviewService;
   now: () => Date;
   mediaProber: MediaProber;
   instagram: InstagramRepo;
@@ -101,6 +103,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     // a throw-away key keeps their dependency non-null.
     const serviceCrypto = instagramTokenCrypto ?? new TokenCrypto(randomBytes(32));
     const log = (message: string): void => { app.log.warn(message); };
+    const videoPreviews = new VideoPreviewService({ storage, log });
     const ctx: AppContext = {
       db,
       beitraege: new BeitraegeRepo(db, now),
@@ -109,6 +112,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
       playerStatus: new PlayerStatusRepo(db, now),
       sessions: new SessionRepo(db, () => now().getTime()),
       storage,
+      videoPreviews,
       now,
       mediaProber,
       instagram,
@@ -129,6 +133,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     const stopSchedulers: Array<() => void> = [];
     app.addHook('onClose', async () => {
       for (const stop of stopSchedulers) stop();
+      videoPreviews.shutdown();
       db.close();
     });
     app.get('/api/health', async () => ({ ok: true }));

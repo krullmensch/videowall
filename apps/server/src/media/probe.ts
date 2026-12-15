@@ -13,6 +13,10 @@ export interface ProbeResult {
   hoehe: number;
   dauer?: number;
   mimeType: string;
+  codecName?: string;
+  pixFmt?: string;
+  rotation?: number;
+  formatName?: string;
 }
 
 export interface MediaProber {
@@ -22,6 +26,7 @@ export interface MediaProber {
 interface FfStream {
   codec_type?: string;
   codec_name?: string;
+  pix_fmt?: string;
   width?: number;
   height?: number;
   nb_frames?: string;
@@ -102,7 +107,17 @@ export function createFfprobeProber(ffprobeBin = 'ffprobe'): MediaProber {
         return { typ: 'bild', breite, hoehe, dauer: undefined, mimeType: imageMime(v.codec_name, ext) };
       }
       if (duration === undefined) throw new UnsupportedMediaError(MSG);
-      return { typ: 'video', breite, hoehe, dauer: duration, mimeType: videoMime(formatName, ext) };
+      return {
+        typ: 'video',
+        breite,
+        hoehe,
+        dauer: duration,
+        mimeType: videoMime(formatName, ext),
+        codecName: v.codec_name,
+        pixFmt: v.pix_fmt,
+        rotation: rot,
+        formatName,
+      };
     },
   };
 }

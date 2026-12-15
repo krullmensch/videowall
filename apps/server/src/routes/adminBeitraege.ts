@@ -143,7 +143,10 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     const existing = ctx.beitraege.findById(id);
     if (!existing) return reply.code(404).send(NOT_FOUND);
     detach(id);
-    for (const a of existing.assets) removeFile(ctx, a.pfad);
+    for (const a of existing.assets) {
+      removeFile(ctx, a.pfad);
+      ctx.videoPreviews.cancelAndDelete(a.id);
+    }
     const preview = ctx.storage.findPreview(id);
     if (preview) removeFile(ctx, preview.path);
     const renderedPath = ctx.beitraege.getRenderedPath(id);

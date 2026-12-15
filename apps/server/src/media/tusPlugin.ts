@@ -69,6 +69,7 @@ export function registerTusUploads(app: FastifyInstance, ctx: AppContext, mediaP
         groesseBytes: size,
         pfad: destPath,
       });
+      ctx.videoPreviews.registerProbed(asset, probed);
       return { headers: { 'X-Asset-Id': asset.id } };
     },
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import type { Asset, Beitrag } from '@videowand/shared';
@@ -186,5 +186,95 @@ describe('UploadPage & StatusPage', () => {
     expect(status).toHaveTextContent('Entwurf gespeichert.');
     expect(status).toHaveTextContent('/beitrag/b-1');
     expect(screen.getByRole('link', { name: /\/beitrag\/b-1$/ })).toHaveAttribute('href', '/beitrag/b-1');
+  });
+
+  it('uploads files dropped anywhere on UploadPage (including on the canvas)', async () => {
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    vi.mocked(api.uploadAssetWithTus).mockReturnValue({
+      promise: Promise.resolve(SAMPLE_ASSET.id),
+      abort: vi.fn(),
+    });
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    fireEvent.dragEnter(window, { dataTransfer: { types: ['Files'], files: [] } });
+    expect(screen.getByTestId('page-drop-overlay')).toBeInTheDocument();
+
+    const file = new File(['pngdata'], 'plakat.png', { type: 'image/png' });
+    const canvas = screen.getByRole('img', { name: /Vorschau der Videowand/i });
+    fireEvent.drop(canvas, { dataTransfer: { types: ['Files'], files: [file] } });
+
+    expect(screen.queryByTestId('page-drop-overlay')).not.toBeInTheDocument();
+    await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1));
+    expect(api.uploadAssetWithTus).toHaveBeenCalledWith(expect.objectContaining({ beitragId: 'b-1', file }));
+    expect(await screen.findByText('plakat.png')).toBeInTheDocument();
+  });
+
+  it('does not double-upload when dropping directly on the local MediaLibrary dropzone', async () => {
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    vi.mocked(api.uploadAssetWithTus).mockReturnValue({
+      promise: Promise.resolve(SAMPLE_ASSET.id),
+      abort: vi.fn(),
+    });
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const dropzone = screen.getByText(/überall auf der Seite ablegen/i).closest('div')!;
+    const file = new File(['pngdata'], 'plakat.png', { type: 'image/png' });
+    fireEvent.drop(dropzone, { dataTransfer: { types: ['Files'], files: [file] } });
+
+    await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('plakat.png')).toBeInTheDocument();
+  });
+
+  it('does not trigger page drop overlay for internal asset drags', () => {
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    fireEvent.dragEnter(window, { dataTransfer: { types: ['application/x-videowand-asset'] } });
+    expect(screen.queryByTestId('page-drop-overlay')).not.toBeInTheDocument();
+  });
+
+  it('ignores external file drops on read-only StatusPage', async () => {
+    const approvedBeitrag: Beitrag = {
+      ...DRAFT_BEITRAG,
+      titel: 'Freigegebenes Werk',
+      einreicherName: 'Timo Test',
+      status: 'freigegeben',
+      renderStatus: 'fertig',
+      dauer: 30,
+      timeline: { version: 1, clips: [] },
+    };
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: approvedBeitrag, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.'),
+    ).toBeInTheDocument();
+
+    const file = new File(['pngdata'], 'plakat.png', { type: 'image/png' });
+    fireEvent.dragEnter(window, { dataTransfer: { types: ['Files'], files: [] } });
+    expect(screen.queryByTestId('page-drop-overlay')).not.toBeInTheDocument();
+
+    fireEvent.drop(window, { dataTransfer: { types: ['Files'], files: [file] } });
+    expect(api.uploadAssetWithTus).not.toHaveBeenCalled();
   });
 });

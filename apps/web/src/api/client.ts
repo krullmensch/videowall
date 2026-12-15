@@ -97,6 +97,12 @@ export const deleteAsset = (beitragId: string, assetId: string) =>
 export function assetFileUrl(assetId: string): string {
   return `/api/assets/${enc(assetId)}/file`;
 }
+export function assetVideoPreviewUrl(assetId: string): string {
+  return `/api/assets/${enc(assetId)}/preview`;
+}
+export function assetVideoPosterUrl(assetId: string): string {
+  return `/api/assets/${enc(assetId)}/poster`;
+}
 export function beitragPreviewUrl(id: string): string {
   return `/api/beitraege/${enc(id)}/preview`;
 }
