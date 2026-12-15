@@ -129,13 +129,29 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     if (!existsSync(resolved)) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
     const state = await ctx.videoPreviews.resolvePreview(asset);
     if (state.status === 'processing') {
-      return reply.code(202).header('Cache-Control', 'no-store').send(request.method === 'HEAD' ? undefined : { status: 'processing' });
+      const progress = ctx.videoPreviews.getProgress(asset.id);
+      if (progress !== undefined) reply.header('X-Preview-Progress', String(progress));
+      return reply
+        .code(202)
+        .header('Cache-Control', 'no-store')
+        .send(request.method === 'HEAD' ? undefined : { status: 'processing', ...(progress !== undefined ? { progress } : {}) });
     }
     const path = state.status === 'failed' ? state.fallbackPath : state.path;
     const mimeType = state.status === 'failed' ? state.fallbackMimeType : state.mimeType;
     return streamFileWithRange(path, mimeType, request, reply, {
       cacheControl: state.status === 'failed' ? 'no-store' : 'private, max-age=3600',
     });
+  });
+
+  app.get('/api/assets/:assetId/preview/status', async (request, reply) => {
+    const { assetId } = request.params as { assetId: string };
+    const asset = ctx.beitraege.findAssetById(assetId);
+    if (!asset) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    let resolved: string;
+    try { resolved = ctx.storage.resolveAssetPath(asset.pfad); } catch { return reply.code(404).send({ error: 'Datei nicht gefunden.' }); }
+    if (!existsSync(resolved)) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    const info = await ctx.videoPreviews.resolveStatus(asset);
+    return reply.code(200).header('Cache-Control', 'no-store').send(info);
   });
 
   app.get('/api/assets/:assetId/poster', async (request, reply) => {

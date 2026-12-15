@@ -24,6 +24,8 @@ import {
 import { Eye } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
 import { cn, ui } from '../lib/ui';
+import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
+import { PreviewProgressBar } from './PreviewProgressBar';
 
 export interface WallPreviewCanvasProps {
   bezelPx: number;
@@ -110,6 +112,48 @@ interface CanvasEdit {
 type Media = HTMLImageElement | HTMLVideoElement;
 type VideoPreviewStatus = 'loading' | 'processing' | 'ready' | 'error';
 
+/**
+ * Großes Overlay über dem Bereich eines Clips, dessen Browser-Vorschau noch erstellt wird. Aktive Clips nutzen den
+ * HEAD-Polling-Status der Leinwand; Clips außerhalb des Playheads fragen `/preview/status` selbst ab.
+ */
+function ProcessingOverlay({
+  asset,
+  rect,
+  active,
+  canvasProcessing,
+  canvasProgress,
+}: {
+  asset: Asset;
+  rect: CSSProperties;
+  active: boolean;
+  canvasProcessing: boolean;
+  canvasProgress?: number;
+}) {
+  const polled = useVideoPreviewStatus(asset.id, { enabled: !active });
+  const processing = active ? canvasProcessing : polled.status === 'processing';
+  if (!processing) return null;
+  const progress = active ? canvasProgress : polled.progress;
+  return (
+    <div
+      data-testid="video-preview-processing-overlay"
+      className="pointer-events-none absolute z-10 flex items-center justify-center p-2"
+      style={rect}
+    >
+      <div className="flex w-full max-w-[17rem] flex-col items-center gap-2 rounded-lg border border-white/15 bg-black/80 px-4 py-3 text-center shadow-2xl shadow-black/60 backdrop-blur-sm">
+        <span className="size-6 animate-spin rounded-full border-2 border-white/15 border-t-sky-400" aria-hidden="true" />
+        <p className="text-[13px] font-semibold text-zinc-50">Vorschau wird erstellt…</p>
+        <p className="w-full truncate text-[11px] text-zinc-400" title={asset.originalName}>
+          {asset.originalName}
+        </p>
+        <PreviewProgressBar progress={progress} label={`Vorschau für ${asset.originalName} wird erstellt`} className="w-full" />
+        {typeof progress === 'number' && (
+          <span className="font-mono text-[12px] text-zinc-300 tabular-nums">{Math.round(progress)} %</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function formatTime(seconds: number): string {
   const safe = Math.max(0, seconds);
   const m = Math.floor(safe / 60);
@@ -140,6 +184,7 @@ export function WallPreviewCanvas({
   const unmountedRef = useRef(false);
   const [mediaTick, setMediaTick] = useState(0);
   const [videoStatuses, setVideoStatuses] = useState<Record<string, VideoPreviewStatus>>({});
+  const [videoProgress, setVideoProgress] = useState<Record<string, number | undefined>>({});
   const [showGhost, setShowGhost] = useState(true);
   const [dropZone, setDropZone] = useState<ClipBereich | null>(null);
   const [canvasEdit, setCanvasEdit] = useState<CanvasEdit | null>(null);
@@ -184,6 +229,9 @@ export function WallPreviewCanvas({
         if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
 
         if (res.status === 202) {
+          const rawProgress = Number(res.headers?.get?.('X-Preview-Progress') ?? Number.NaN);
+          const progress = Number.isFinite(rawProgress) ? Math.max(0, Math.min(100, rawProgress)) : undefined;
+          setVideoProgress((prev) => (prev[assetId] === progress ? prev : { ...prev, [assetId]: progress }));
           setVideoStatus(assetId, 'processing');
           ensurePoster(assetId);
           if (attempt < 90) {
@@ -581,6 +629,20 @@ export function WallPreviewCanvas({
   const hasProcessingVideo = timelineVideoIds.some((id) => videoStatuses[id] === 'processing');
   const hasErrorVideo = !hasProcessingVideo && timelineVideoIds.some((id) => videoStatuses[id] === 'error');
 
+  // Ein Overlay pro Video der Timeline über dem Bereich seines (bevorzugt aktiven) Clips; sichtbar nur während der Proxy-Erstellung.
+  const pct = (v: number, total: number) => `${(v / total) * 100}%`;
+  const overlayRects = monitorRects(bezelPx);
+  const isActiveClip = (c: { start: number; dauer: number }) => currentTime >= c.start && currentTime < c.start + c.dauer;
+  const processingOverlays = timelineVideoIds.map((assetId) => {
+    const clips = timeline.clips.filter((c) => c.assetId === assetId);
+    const clip = clips.find(isActiveClip) ?? clips[0]!;
+    const r = clip.bereich === 'alle' ? null : overlayRects[clip.bereich - 1];
+    const rect: CSSProperties = r
+      ? { left: pct(r.x, wall.width), top: pct(r.y, wall.height), width: pct(r.width, wall.width), height: pct(r.height, wall.height) }
+      : { inset: 0 };
+    return { key: assetId, asset: assetById.get(assetId)!, rect, active: isActiveClip(clip) };
+  });
+
   const statusPill = hasProcessingVideo ? (
     <span data-testid="video-preview-processing" className={cn(ui.badge, 'border-white/15 text-zinc-200')}>
       <span className="size-1.5 animate-pulse rounded-full bg-sky-400" aria-hidden="true" />
@@ -649,6 +711,17 @@ export function WallPreviewCanvas({
             {readOnly && statusPill && (
               <div className="pointer-events-none absolute bottom-3 left-3 z-10">{statusPill}</div>
             )}
+
+            {processingOverlays.map(({ key, rect, asset, active }) => (
+              <ProcessingOverlay
+                key={key}
+                asset={asset}
+                rect={rect}
+                active={active}
+                canvasProcessing={videoStatuses[asset.id] === 'processing'}
+                canvasProgress={videoProgress[asset.id]}
+              />
+            ))}
 
             {interactive && (
               <div

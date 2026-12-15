@@ -89,3 +89,16 @@ input[type="number"] {
     }
   }
 }
+
+@keyframes preview-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.preview-indeterminate {
+  animation: preview-indeterminate 1.4s ease-in-out infinite;
+}
