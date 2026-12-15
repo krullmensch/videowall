@@ -7,6 +7,7 @@ import {
   computeFitRect,
   monitorRects,
   outputSize,
+  resolveClipLayout,
 } from '../src/wallGeometry.js';
 
 describe('wallGeometry', () => {
@@ -54,5 +55,51 @@ describe('wallGeometry', () => {
     // Values beyond [-1, 1] are clamped.
     const clamped = computeFitRect({ width: 3840, height: 2160 }, target, 'füllen', { x: 5, y: 5 });
     expect(clamped).toEqual(bottom);
+  });
+
+  it('resolveClipLayout defaults legacy single-monitor clips without projektion to monitor', () => {
+    const layout = resolveClipLayout(
+      { bereich: 1, einpassung: 'füllen' },
+      { width: 1080, height: 1920 },
+      99,
+    );
+    expect(layout.effectiveProjektion).toBe('monitor');
+    expect(layout.fitRect).toEqual({ x: 0, y: 0, width: 1080, height: 1920 });
+    expect(layout.visibleRect).toEqual({ x: 0, y: 0, width: 1080, height: 1920 });
+  });
+
+  it('resolveClipLayout places single-monitor wand clips across full 3-monitor canvas and clips per monitor', () => {
+    const rects = monitorRects(99);
+    const layouts = ([1, 2, 3] as const).map((bereich) =>
+      resolveClipLayout(
+        { bereich, projektion: 'wand', einpassung: 'füllen' },
+        { width: 1920, height: 1080 },
+        99,
+      ),
+    );
+
+    // All three monitors share identical full-wall destination framing
+    expect(layouts[0].destRect).toEqual(layouts[1].destRect);
+    expect(layouts[1].destRect).toEqual(layouts[2].destRect);
+    expect(layouts[0].destRect.width).toBeCloseTo(3438, 3);
+    expect(layouts[0].effectiveProjektion).toBe('wand');
+
+    // Visibility is strictly masked to each monitor rect
+    for (let i = 0; i < 3; i++) {
+      const { x, y, width, height } = rects[i];
+      expect(layouts[i].clipRect).toEqual({ x, y, width, height });
+      expect(layouts[i].visibleRect).toEqual({ x, y, width, height });
+    }
+  });
+
+  it('resolveClipLayout returns null visibleRect when portrait contain clip on wand sits outside monitor 1', () => {
+    const layout = resolveClipLayout(
+      { bereich: 1, projektion: 'wand', einpassung: 'einpassen' },
+      { width: 1080, height: 1920 },
+      99,
+    );
+    // Centered on monitor 2 [1179..2259], outside monitor 1 [0..1080]
+    expect(layout.destRect).toEqual({ x: 1179, y: 0, width: 1080, height: 1920 });
+    expect(layout.visibleRect).toBeNull();
   });
 });

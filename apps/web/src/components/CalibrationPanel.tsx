@@ -6,6 +6,8 @@ import {
   monitorRects,
   type MonitorRotation,
 } from '@videowand/shared';
+import { ControlSlider } from 'iconoir-react';
+import { cn, ui } from '../lib/ui';
 
 export interface CalibrationPanelProps {
   bezelPx: number;
@@ -139,38 +141,49 @@ export function CalibrationPanel({
   }, [safeBezel, rotations, scale, wall.width, wall.height]);
 
   return (
-    <div className="calibration-panel">
-      <div className="subcard-head">
+    <section className={cn(ui.card, 'flex flex-col gap-3 p-4')}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3>Kalibrierung &amp; Steg-Testbild</h3>
-          <p className="muted small-text">
+          <h3 className="flex items-center gap-2 text-[14px] font-semibold text-zinc-100">
+            <ControlSlider className="size-4 text-zinc-400" aria-hidden="true" />
+            <span>Kalibrierung &amp; Steg-Testbild</span>
+          </h3>
+          <p className="mt-0.5 font-mono text-[11px] text-zinc-400 tabular-nums">
             Virtuelle Fläche: {wall.width} × {wall.height} px · Steg: {safeBezel} px
           </p>
         </div>
-        <div className="badge-row">
-          {active && <span className="badge status-warn">Testbild aktiv</span>}
-        </div>
+        {active && (
+          <span className={cn(ui.badge, 'border-amber-400/30 bg-amber-400/10 text-amber-200')}>
+            <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+            Testbild aktiv
+          </span>
+        )}
       </div>
 
       <canvas
         ref={canvasRef}
-        className="calibration-canvas"
+        className="h-auto w-full rounded-md border border-white/10 bg-[#050507]"
         width={INTERNAL_WIDTH}
         height={height}
         role="img"
         aria-label="Kalibrierungs-Testbild der Videowand"
       />
 
-      <div className="action-row">
+      <div className="flex flex-wrap items-center justify-end">
         <button
           type="button"
-          className={active ? 'danger' : 'primary'}
+          className={cn(
+            active
+              ? 'inline-flex h-9 items-center justify-center rounded-md bg-red-500 px-3 text-[13px] font-medium whitespace-nowrap text-white hover:bg-red-400 cursor-pointer disabled:opacity-40 sm:h-8'
+              : ui.primary,
+            'w-full sm:w-auto',
+          )}
           disabled={busy}
           onClick={() => onToggle(!active)}
         >
           {active ? 'Testbild beenden' : 'Testbild auf der Wand anzeigen'}
         </button>
       </div>
-    </div>
+    </section>
   );
 }

@@ -1,12 +1,11 @@
 import {
   canvasSize,
-  computeFitRect,
   computeTimelineDuration,
   monitorRects,
+  resolveClipLayout,
   type Asset,
   type Clip,
   type DeviceBeitragRenderJob,
-  type Rect,
 } from '@videowand/shared';
 import type { PresetFilterPlan } from './presets/types.js';
 
@@ -21,17 +20,6 @@ function buildClipInput(clip: Clip, asset: Asset, path: string, fps: number): st
   }
   const inPunkt = Math.max(0, clip.inPunkt ?? 0);
   return ['-ss', inPunkt.toFixed(3), '-t', clip.dauer.toFixed(3), '-i', path];
-}
-
-function resolveTargetRect(clip: Clip, wall: { width: number; height: number }, rects: Rect[]): Rect {
-  if (clip.bereich === 'alle') {
-    return { x: 0, y: 0, width: wall.width, height: wall.height };
-  }
-  const rect = rects[clip.bereich - 1];
-  if (!rect) {
-    throw new Error(`Ungültiger Clip-Bereich "${String(clip.bereich)}" für Clip "${clip.id}".`);
-  }
-  return rect;
 }
 
 /**
@@ -53,8 +41,10 @@ export function buildBeitragFilterPlan(
     `color=c=black:s=${wall.width}x${wall.height}:r=${job.fps}:d=${durationSec.toFixed(3)},format=yuv420p[base0]`,
   ];
 
-  for (let i = 0; i < clips.length; i++) {
-    const clip = clips[i]!;
+  let inputIdx = 0;
+  let stageIdx = 0;
+
+  for (const clip of clips) {
     const asset = assetsById.get(clip.assetId);
     if (!asset) {
       throw new Error(`Asset "${clip.assetId}" fehlt im Render-Job für Clip "${clip.id}".`);
@@ -64,46 +54,52 @@ export function buildBeitragFilterPlan(
       throw new Error(`Lokaler Dateipfad für Asset "${clip.assetId}" (Clip "${clip.id}") fehlt.`);
     }
 
-    inputs.push(buildClipInput(clip, asset, path, job.fps));
-
-    const targetRect = resolveTargetRect(clip, wall, rects);
     const sourceSize = {
       width: asset.breite > 0 ? asset.breite : 1,
       height: asset.hoehe > 0 ? asset.hoehe : 1,
     };
-    const dest = computeFitRect(sourceSize, targetRect, clip.einpassung, clip.versatz);
-    const scaledW = Math.max(2, Math.round(dest.width));
-    const scaledH = Math.max(2, Math.round(dest.height));
+    const layout = resolveClipLayout(clip, sourceSize, job.bezelPx);
+    const scaledW = Math.max(2, Math.round(layout.destRect.width));
+    const scaledH = Math.max(2, Math.round(layout.destRect.height));
+    const destLeft = Math.round(layout.destRect.x);
+    const destTop = Math.round(layout.destRect.y);
 
+    const ox = Math.max(layout.clipRect.x, destLeft);
+    const oy = Math.max(layout.clipRect.y, destTop);
+    const visRight = Math.min(layout.clipRect.x + layout.clipRect.width, destLeft + scaledW);
+    const visBottom = Math.min(layout.clipRect.y + layout.clipRect.height, destTop + scaledH);
+    const visW = visRight - ox;
+    const visH = visBottom - oy;
+    if (visW <= 0 || visH <= 0) {
+      // Clip lies completely outside the selected monitor; omit input & filter so ffmpeg never receives crop=0.
+      continue;
+    }
+
+    inputs.push(buildClipInput(clip, asset, path, job.fps));
+
+    const cropX = ox - destLeft;
+    const cropY = oy - destTop;
     // Convert clip to rgba right after scale so odd dimensions / crop offsets never trigger yuv420p alignment errors.
-    const filters = [`[${i}:v]scale=${scaledW}:${scaledH}`, 'format=rgba'];
-    let ox: number;
-    let oy: number;
-    if (clip.einpassung === 'füllen') {
-      const cropW = Math.min(scaledW, targetRect.width);
-      const cropH = Math.min(scaledH, targetRect.height);
-      const cropX = Math.max(0, Math.min(scaledW - cropW, Math.round(targetRect.x - dest.x)));
-      const cropY = Math.max(0, Math.min(scaledH - cropH, Math.round(targetRect.y - dest.y)));
-      filters.push(`crop=${cropW}:${cropH}:${cropX}:${cropY}`);
-      ox = targetRect.x;
-      oy = targetRect.y;
-    } else {
-      ox = Math.round(dest.x);
-      oy = Math.round(dest.y);
+    const filters = [`[${inputIdx}:v]scale=${scaledW}:${scaledH}`, 'format=rgba'];
+    if (cropX > 0 || cropY > 0 || visW < scaledW || visH < scaledH) {
+      filters.push(`crop=${visW}:${visH}:${cropX}:${cropY}`);
     }
 
     const start = Math.max(0, clip.start);
     const end = start + clip.dauer;
     const endOp = end >= durationSec ? 'lte' : 'lt';
 
-    filters.push(`fps=${job.fps}`, `setsar=1`, `setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[clip${i}]`);
+    filters.push(`fps=${job.fps}`, `setsar=1`, `setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[clip${inputIdx}]`);
     chains.push(filters.join(','));
     chains.push(
-      `[base${i}][clip${i}]overlay=x=${ox}:y=${oy}:eof_action=pass:enable='gte(t,${start.toFixed(3)})*${endOp}(t,${end.toFixed(3)})'[base${i + 1}]`,
+      `[base${stageIdx}][clip${inputIdx}]overlay=x=${ox}:y=${oy}:eof_action=pass:enable='gte(t,${start.toFixed(3)})*${endOp}(t,${end.toFixed(3)})'[base${stageIdx + 1}]`,
     );
+
+    inputIdx += 1;
+    stageIdx += 1;
   }
 
-  const finalBase = `base${clips.length}`;
+  const finalBase = `base${stageIdx}`;
   if (job.bezelPx > 0) {
     chains.push(`[${finalBase}]split=3[m0][m1][m2]`);
     for (let k = 0; k < 3; k++) {

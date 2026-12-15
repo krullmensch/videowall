@@ -154,11 +154,14 @@ describe('InstagramStoriesTab', () => {
   });
 
   it('rendert Kanal-Karten mit Verbindungsstatus und OAuth-Aktionen', async () => {
+    const user = userEvent.setup();
     setup();
     const digital = await channelCard('digital_hsbi');
     expect(digital.getByText('Verbunden (54 Tage)')).toBeInTheDocument();
-    expect(digital.getByRole('button', { name: 'Verbindung trennen' })).toBeInTheDocument();
     expect(digital.getByText(/Letzter Abruf/)).toBeInTheDocument();
+    await user.click(digital.getByRole('button', { name: 'Aktionen für @digital_hsbi' }));
+    expect(await screen.findByRole('menuitem', { name: 'Verbindung trennen' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     const design = await channelCard('design_hsbi');
     expect(design.getByText('Nicht verbunden')).toBeInTheDocument();
@@ -166,7 +169,10 @@ describe('InstagramStoriesTab', () => {
       'href',
       '/api/admin/instagram/channels/ch-design/oauth/start',
     );
-    expect(design.queryByRole('button', { name: 'Verbindung trennen' })).not.toBeInTheDocument();
+    await user.click(design.getByRole('button', { name: 'Aktionen für @design_hsbi' }));
+    await screen.findByRole('menuitem', { name: 'Kanal entfernen' });
+    expect(screen.queryByRole('menuitem', { name: 'Verbindung trennen' })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     const fashion = await channelCard('fashion_hsbi');
     expect(fashion.getByText('Läuft bald ab (6 Tage)')).toBeInTheDocument();
@@ -357,14 +363,19 @@ describe('InstagramStoriesTab', () => {
       channel: makeChannel({ enabled: false, connectionStatus: 'disconnected', tokenDaysRemaining: null }),
     });
     vi.mocked(api.deleteInstagramChannel).mockResolvedValue({ ok: true });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     const digital = await channelCard('digital_hsbi');
-    await user.click(digital.getByRole('button', { name: 'Verbindung trennen' }));
+    await user.click(digital.getByRole('button', { name: 'Aktionen für @digital_hsbi' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Verbindung trennen' }));
+    const disconnectDialog = await screen.findByRole('alertdialog');
+    await user.click(within(disconnectDialog).getByRole('button', { name: 'Verbindung trennen' }));
     await waitFor(() => expect(api.disconnectInstagramChannel).toHaveBeenCalledWith('ch-digital'));
     expect(await digital.findByText('Nicht verbunden')).toBeInTheDocument();
 
-    await user.click(digital.getByRole('button', { name: 'Kanal entfernen' }));
+    await user.click(digital.getByRole('button', { name: 'Aktionen für @digital_hsbi' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Kanal entfernen' }));
+    const deleteDialog = await screen.findByRole('alertdialog');
+    await user.click(within(deleteDialog).getByRole('button', { name: 'Kanal entfernen' }));
     await waitFor(() => expect(api.deleteInstagramChannel).toHaveBeenCalledWith('ch-digital'));
     await waitFor(() =>
       expect(screen.queryByRole('article', { name: 'Kanal @digital_hsbi' })).not.toBeInTheDocument(),

@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
 import {
   canvasSize,
-  computeFitRect,
-  computeTimelineDuration,
   monitorRects,
+  resolveClipLayout,
   type Asset,
+  type ClipBereich,
   type Timeline,
 } from '@videowand/shared';
+import { Eye, ViewGrid } from 'iconoir-react';
 import { assetFileUrl } from '../api/client';
+import { cn, ui } from '../lib/ui';
 
 export interface WallPreviewCanvasProps {
   bezelPx: number;
@@ -15,8 +17,9 @@ export interface WallPreviewCanvasProps {
   assets: Asset[];
   currentTime: number;
   playing: boolean;
-  onTimeChange: (t: number) => void;
-  onTogglePlay: () => void;
+  selectedClipId?: string | null;
+  readOnly?: boolean;
+  onDropAssetOnMonitor?: (assetId: string, bereich: ClipBereich) => void;
 }
 
 const INTERNAL_WIDTH = 960;
@@ -36,20 +39,20 @@ export function WallPreviewCanvas({
   assets,
   currentTime,
   playing,
-  onTimeChange,
-  onTogglePlay,
+  selectedClipId = null,
+  readOnly = false,
+  onDropAssetOnMonitor,
 }: WallPreviewCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const mediaRef = useRef<Map<string, Media>>(new Map());
   const [mediaTick, setMediaTick] = useState(0);
+  const [showGhost, setShowGhost] = useState(true);
+  const [showGrid, setShowGrid] = useState(false);
+  const [dropZone, setDropZone] = useState<ClipBereich | null>(null);
 
   const wall = canvasSize(bezelPx);
   const scale = INTERNAL_WIDTH / wall.width;
   const height = Math.round(wall.height * scale);
-  const total = computeTimelineDuration(timeline);
-
-  const timeRef = useRef(currentTime);
-  timeRef.current = currentTime;
 
   const getMedia = useCallback((asset: Asset): Media | null => {
     const cache = mediaRef.current;
@@ -95,7 +98,7 @@ export function WallPreviewCanvas({
     };
   }, []);
 
-  // Zeichnen
+  // Zeichnen der vereinten 3-Monitor-Leinwand
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext?.('2d') ?? null;
@@ -105,18 +108,18 @@ export function WallPreviewCanvas({
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Rahmen / Blende
-    ctx.fillStyle = '#2a2d33';
+    // Dunkler Studio-Rahmen / Steg
+    ctx.fillStyle = '#09090b';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     ctx.scale(scale, scale);
 
-    // Monitore (schwarz) + Clips, beschnitten auf die Monitorflächen
+    // Clipping auf die drei physischen Monitorflächen
     ctx.save();
     ctx.beginPath();
     for (const r of rects) ctx.rect(r.x, r.y, r.width, r.height);
     ctx.clip();
-    ctx.fillStyle = '#000';
+    ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, wall.width, wall.height);
 
     const assetMap = new Map(assets.map((a) => [a.id, a]));
@@ -145,7 +148,7 @@ export function WallPreviewCanvas({
       if (!el) continue;
 
       if (el instanceof HTMLVideoElement) {
-        const target = (currentTime - clip.start) + (clip.inPunkt ?? 0);
+        const target = currentTime - clip.start + (clip.inPunkt ?? 0);
         if (el.readyState < 2) continue;
         if (playing) {
           if (Math.abs(el.currentTime - target) > 0.4) el.currentTime = target;
@@ -159,43 +162,86 @@ export function WallPreviewCanvas({
       }
 
       const source = { width: asset.breite || 1, height: asset.hoehe || 1 };
-      const targetRect =
-        clip.bereich === 'alle'
-          ? { x: 0, y: 0, width: wall.width, height: wall.height }
-          : rects[clip.bereich - 1];
+      const layout = resolveClipLayout(clip, source, bezelPx);
+
+      // Ghost-Vorschau im Editor: zeigt bei gewähltem Einzelmonitor-Ausschnitt (wand) den ausgeblendeten Rest dezent über alle Monitore
+      if (
+        !readOnly &&
+        showGhost &&
+        selectedClipId === clip.id &&
+        clip.bereich !== 'alle' &&
+        layout.effectiveProjektion === 'wand'
+      ) {
+        ctx.save();
+        ctx.globalAlpha = 0.16;
+        try {
+          ctx.drawImage(el, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
+        } catch {
+          /* Medium noch nicht bereit */
+        }
+        ctx.restore();
+      }
 
       ctx.save();
       if (clip.bereich !== 'alle') {
         ctx.beginPath();
-        ctx.rect(targetRect.x, targetRect.y, targetRect.width, targetRect.height);
+        ctx.rect(layout.clipRect.x, layout.clipRect.y, layout.clipRect.width, layout.clipRect.height);
         ctx.clip();
       }
-      const dest = computeFitRect(source, targetRect, clip.einpassung, clip.versatz);
       try {
-        ctx.drawImage(el, dest.x, dest.y, dest.width, dest.height);
+        ctx.drawImage(el, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
       } catch {
         /* Medium noch nicht bereit */
       }
       ctx.restore();
     }
+
+    if (showGrid) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(wall.width / 2, 0);
+      ctx.lineTo(wall.width / 2, wall.height);
+      ctx.moveTo(0, wall.height / 2);
+      ctx.lineTo(wall.width, wall.height / 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.restore();
 
-    // Monitorbeschriftung
-    ctx.font = '600 56px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
+    // Dezente Monitorkennung + Haarlinien-Rahmen
+    ctx.font = '600 40px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     for (const r of rects) {
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      ctx.fillRect(r.x + 24, r.y + 24, 84, 84);
-      ctx.fillStyle = 'rgba(255,255,255,0.85)';
-      ctx.fillText(String(r.monitor), r.x + 24 + 28, r.y + 24 + 12);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+      ctx.fillRect(r.x + 22, r.y + 22, 62, 62);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.fillText(String(r.monitor), r.x + 22 + 31, r.y + 22 + 33);
     }
-    // Monitorumrandung
-    ctx.strokeStyle = '#555b66';
-    ctx.lineWidth = 6;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 4;
     for (const r of rects) ctx.strokeRect(r.x, r.y, r.width, r.height);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-  }, [bezelPx, timeline, assets, currentTime, playing, scale, wall.width, wall.height, getMedia, mediaTick]);
+  }, [
+    bezelPx,
+    timeline,
+    assets,
+    currentTime,
+    playing,
+    scale,
+    wall.width,
+    wall.height,
+    getMedia,
+    mediaTick,
+    selectedClipId,
+    showGhost,
+    showGrid,
+    readOnly,
+  ]);
 
   // Pausieren, wenn nicht abgespielt wird
   useEffect(() => {
@@ -205,60 +251,101 @@ export function WallPreviewCanvas({
     });
   }, [playing]);
 
-  // Wiedergabeschleife
-  useEffect(() => {
-    if (!playing) return;
-    let raf = 0;
-    let last: number | null = null;
-    const tick = (now: number) => {
-      if (last === null) last = now;
-      const dt = (now - last) / 1000;
-      last = now;
-      const next = timeRef.current + dt;
-      if (next >= total) {
-        onTimeChange(total);
-        onTogglePlay();
-        return;
-      }
-      timeRef.current = next;
-      onTimeChange(next);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, total]);
+  const zoneFromEvent = (e: DragEvent<HTMLDivElement>): ClipBereich => {
+    if (e.shiftKey) return 'alle';
+    const r = e.currentTarget.getBoundingClientRect();
+    const xRatio = r.width > 0 ? (e.clientX - r.left) / r.width : 0.5;
+    if (xRatio < 1 / 3) return 1;
+    if (xRatio < 2 / 3) return 2;
+    return 3;
+  };
 
-  const handleToggle = () => {
-    if (!playing && total > 0 && currentTime >= total) onTimeChange(0);
-    onTogglePlay();
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (readOnly || !onDropAssetOnMonitor) return;
+    if (!e.dataTransfer.types.includes('application/x-videowand-asset')) return;
+    e.preventDefault();
+    setDropZone(zoneFromEvent(e));
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (readOnly || !onDropAssetOnMonitor) return;
+    e.preventDefault();
+    const assetId = e.dataTransfer.getData('application/x-videowand-asset');
+    const zone = zoneFromEvent(e);
+    setDropZone(null);
+    if (assetId) onDropAssetOnMonitor(assetId, zone);
   };
 
   return (
-    <div className="wall-preview">
-      <canvas
-        ref={canvasRef}
-        width={INTERNAL_WIDTH}
-        height={height}
-        role="img"
-        aria-label="Vorschau der Videowand mit drei Monitoren"
-      />
-      <div className="playback">
-        <button type="button" className="primary" onClick={handleToggle}>
-          {playing ? 'Pause' : 'Abspielen'}
-        </button>
-        <input
-          type="range"
-          aria-label="Zeitposition"
-          min={0}
-          max={total}
-          step={0.1}
-          value={Math.min(currentTime, total)}
-          onChange={(e) => onTimeChange(Number(e.target.value))}
+    <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center bg-[#050507] p-3 md:p-5">
+      {!readOnly && (
+        <div className="absolute left-3 top-3 z-10 flex items-center gap-1.5">
+          <button
+            type="button"
+            className={cn(ui.chip, showGhost && ui.chipActive)}
+            aria-pressed={showGhost}
+            title="Ausgeblendeten Wand-Bereich bei Einzelmonitor-Clips durchscheinend zeigen"
+            onClick={() => setShowGhost((g) => !g)}
+          >
+            <Eye className="size-3.5" aria-hidden="true" />
+            <span>Ghost</span>
+          </button>
+          <button
+            type="button"
+            className={cn(ui.chip, showGrid && ui.chipActive)}
+            aria-pressed={showGrid}
+            title="Mittelachsen einblenden"
+            onClick={() => setShowGrid((g) => !g)}
+          >
+            <ViewGrid className="size-3.5" aria-hidden="true" />
+            <span>Raster</span>
+          </button>
+        </div>
+      )}
+
+      <div
+        className="relative flex max-h-full w-full max-w-4xl items-center justify-center"
+        onDragOver={handleDragOver}
+        onDragLeave={() => setDropZone(null)}
+        onDrop={handleDrop}
+      >
+        <canvas
+          ref={canvasRef}
+          width={INTERNAL_WIDTH}
+          height={height}
+          className="max-h-[46vh] w-full rounded-md border border-white/10 bg-black object-contain md:max-h-full"
+          role="img"
+          aria-label="Vorschau der Videowand mit drei Monitoren"
         />
-        <span className="time">
-          {formatTime(currentTime)} / {formatTime(total)}
-        </span>
+
+        {dropZone !== null && (
+          <div className="pointer-events-none absolute inset-0 grid grid-cols-3 gap-2 rounded-md bg-black/40 p-1">
+            {([1, 2, 3] as const).map((m) => (
+              <div
+                key={m}
+                className={cn(
+                  'flex items-center justify-center rounded border border-dashed text-[12px] font-medium transition-colors',
+                  dropZone === 'alle' || dropZone === m
+                    ? 'border-white/70 bg-white/10 text-white'
+                    : 'border-white/15 text-zinc-500',
+                )}
+              >
+                {dropZone === 'alle' ? 'Ganze Wand' : `Monitor ${m}`}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!readOnly && timeline.clips.length === 0 && dropZone === null && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-6 text-center">
+            <p className="text-[13px] font-medium text-zinc-300">
+              3-Monitor-Leinwand ({wall.width} × {wall.height} px)
+            </p>
+            <p className="max-w-md text-[12px] text-zinc-500 text-pretty">
+              1. Medien links hochladen · 2. Auf Monitor, Zeitleiste oder Vorlage legen · 3. Rechts prüfen &amp; einreichen
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

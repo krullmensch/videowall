@@ -5,6 +5,7 @@ import {
   computeTimelineDuration,
   createFullWallClip,
   createThreeMonitorClips,
+  defaultProjektionForAsset,
   validateTimeline,
 } from '../src/timeline.js';
 import type { Asset, Timeline } from '../src/types.js';
@@ -94,10 +95,34 @@ describe('quick actions', () => {
     expect(cVid.dauer).toBe(12.5);
   });
 
-  it('createThreeMonitorClips assigns monitors 1..3 with common minimum duration', () => {
+  it('createThreeMonitorClips assigns monitors 1..3 with common minimum duration and monitor projection', () => {
     const clips = createThreeMonitorClips([imgA, vidA, imgB], 5);
     expect(clips).toHaveLength(3);
     expect(clips.map((c) => c.bereich)).toEqual([1, 2, 3]);
-    expect(clips.every((c) => c.start === 5 && c.dauer === 12.5)).toBe(true);
+    expect(clips.every((c) => c.start === 5 && c.dauer === 12.5 && c.projektion === 'monitor')).toBe(true);
+  });
+
+  it('validates projektion and picks portrait fallback defaults', () => {
+    expect(defaultProjektionForAsset({ breite: 1920, hoehe: 1080 }, 1)).toBe('wand');
+    expect(defaultProjektionForAsset({ breite: 1080, hoehe: 1920 }, 1)).toBe('monitor');
+    expect(defaultProjektionForAsset({ breite: 1080, hoehe: 1920 }, 'alle')).toBe('wand');
+
+    const bad = {
+      version: 1 as const,
+      clips: [
+        {
+          id: 'c1',
+          assetId: 'img-a',
+          bereich: 1 as const,
+          projektion: 'invalid' as 'wand',
+          start: 0,
+          dauer: 5,
+          einpassung: 'füllen' as const,
+        },
+      ],
+    };
+    const res = validateTimeline(bad, [imgA]);
+    expect(res.valid).toBe(false);
+    expect(res.errors.some((e) => e.code === 'invalid_projektion')).toBe(true);
   });
 });

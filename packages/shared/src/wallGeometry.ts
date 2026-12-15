@@ -1,4 +1,4 @@
-import type { ClipEinpassung, Versatz } from './types.js';
+import type { Clip, ClipEinpassung, ClipProjektion, Versatz } from './types.js';
 
 export const MONITOR_WIDTH = 1080;
 export const MONITOR_HEIGHT = 1920;
@@ -91,4 +91,50 @@ export function computeFitRect(
   const y = target.y - ((vy + 1) / 2) * overhangY;
 
   return { x, y, width, height };
+}
+
+export interface ClipLayout {
+  wallRect: Rect;
+  clipRect: Rect;
+  fitRect: Rect;
+  destRect: Rect;
+  visibleRect: Rect | null;
+  effectiveProjektion: ClipProjektion;
+}
+
+/**
+ * Resolves the wall-aware placement and monitor-clipped visibility rectangle for a clip
+ * so canvas preview and ffmpeg worker share identical geometry.
+ */
+export function resolveClipLayout(
+  clip: Pick<Clip, 'bereich' | 'einpassung' | 'versatz' | 'projektion'>,
+  source: Size,
+  bezelPx: number = DEFAULT_BEZEL_PX,
+): ClipLayout {
+  const wall = canvasSize(bezelPx);
+  const wallRect: Rect = { x: 0, y: 0, width: wall.width, height: wall.height };
+  const rects = monitorRects(bezelPx);
+  const mon = clip.bereich === 'alle' ? null : rects[clip.bereich - 1];
+  const clipRect: Rect = mon ? { x: mon.x, y: mon.y, width: mon.width, height: mon.height } : wallRect;
+  // Missing projektion defaults to 'monitor' so legacy timelines retain exact original framing.
+  const effectiveProjektion: ClipProjektion =
+    clip.bereich === 'alle' ? 'wand' : (clip.projektion ?? 'monitor');
+  const fitRect = effectiveProjektion === 'wand' ? wallRect : clipRect;
+  const destRect = computeFitRect(source, fitRect, clip.einpassung, clip.versatz);
+
+  const left = Math.max(clipRect.x, destRect.x);
+  const top = Math.max(clipRect.y, destRect.y);
+  const right = Math.min(clipRect.x + clipRect.width, destRect.x + destRect.width);
+  const bottom = Math.min(clipRect.y + clipRect.height, destRect.y + destRect.height);
+  const width = right - left;
+  const height = bottom - top;
+
+  return {
+    wallRect,
+    clipRect,
+    fitRect,
+    destRect,
+    visibleRect: width > 0 && height > 0 ? { x: left, y: top, width, height } : null,
+    effectiveProjektion,
+  };
 }

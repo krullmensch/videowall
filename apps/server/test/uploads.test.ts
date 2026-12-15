@@ -94,4 +94,20 @@ describe('tus uploads', () => {
     const res = await create(id, 'a.mp4', 10);
     expect(res.status).toBe(409);
   });
+
+  it('uses X-Forwarded-Proto and X-Forwarded-Host for Location behind proxy', async () => {
+    const id = draft();
+    const res = await fetch(`${base}/api/uploads`, {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': '1.0.0',
+        'Upload-Length': '10',
+        'Upload-Metadata': `beitragId ${b64(id)},filename ${b64('a.mp4')}`,
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': 'wall.example.org',
+      },
+    });
+    expect(res.status).toBe(201);
+    expect(res.headers.get('location')).toMatch(/^https:\/\/wall\.example\.org\/api\/uploads\//);
+  });
 });

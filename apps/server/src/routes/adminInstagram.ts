@@ -221,6 +221,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
         clientSecret: config.appSecret,
         redirectUri,
         code,
+        expectedHandle: channel.handle,
       });
       // The login must belong to the channel it was started for; otherwise the wrong account would feed the wall.
       if (normalizeInstagramHandle(result.username) !== channel.handle) return finish('handle_mismatch');

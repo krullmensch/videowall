@@ -1,17 +1,53 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   clipsOverlap,
   computeTimelineDuration,
   createFullWallClip,
   createThreeMonitorClips,
   defaultAssetDuration,
+  defaultProjektionForAsset,
   domainsCollide,
+  resolveClipLayout,
   type Asset,
   type Clip,
   type ClipBereich,
+  type ClipProjektion,
   type Timeline,
 } from '@videowand/shared';
-import { WallPreviewCanvas } from './WallPreviewCanvas';
+import {
+  ControlSlider,
+  Crop,
+  MagicWand,
+  MediaImage,
+  Movie,
+  MultiplePages,
+  NavArrowDown,
+  NavArrowUp,
+  PauseSolid,
+  PlaySolid,
+  Plus,
+  SkipPrev,
+  Trash,
+  Undo,
+  ViewColumns3,
+  WarningTriangle,
+  ZoomIn,
+  ZoomOut,
+} from 'iconoir-react';
+import { usePlayback } from '../hooks/usePlayback';
+import { cn, ui } from '../lib/ui';
+import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu';
+import { PopoverPanel } from './ui/PopoverPanel';
+import { WallPreviewCanvas, formatTime } from './WallPreviewCanvas';
 
 export interface TimelineEditorProps {
   timeline: Timeline;
@@ -19,42 +55,418 @@ export interface TimelineEditorProps {
   bezelPx: number;
   readOnly?: boolean;
   selectedAssetIds?: string[];
+  selectedClipId?: string | null;
+  onSelectClip?: (clipId: string | null) => void;
+  renderInspectorExternally?: boolean;
+  externalConflict?: string | null;
+  onClearExternalConflict?: () => void;
+  compactMobile?: boolean;
   onChange?: (next: Timeline) => void;
 }
 
-const CONFLICT_MESSAGE =
-  'Konflikt: Clips dürfen sich auf demselben Bereich oder mit „Ganze Wand“ nicht überschneiden.';
+export const CONFLICT_MESSAGE =
+  'Konflikt: Clips dürfen sich auf demselben Monitor oder mit „Ganze Wand“ nicht überschneiden.';
 const MIN_DAUER = 0.1;
+const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
 
-const TRACKS: { bereich: ClipBereich; label: string }[] = [
-  { bereich: 'alle', label: 'Ganze Wand' },
-  { bereich: 1, label: 'Monitor 1' },
-  { bereich: 2, label: 'Monitor 2' },
-  { bereich: 3, label: 'Monitor 3' },
-];
+export function hasClipConflict(candidate: Clip, clips: readonly Clip[]): boolean {
+  return clips.some((c) => c.id !== candidate.id && clipsOverlap(candidate, c));
+}
 
 const round = (n: number) => Math.round(n * 100) / 100;
-
-function parseBereich(value: string | null | undefined): ClipBereich | null {
-  if (value === 'alle') return 'alle';
-  if (value === '1') return 1;
-  if (value === '2') return 2;
-  if (value === '3') return 3;
-  return null;
-}
-
-interface DragState {
-  clipId: string;
-  mode: 'move' | 'trim';
-  start: number;
-  dauer: number;
-  bereich: ClipBereich;
-}
 
 let idCounter = 0;
 function newClipId(): string {
   idCounter += 1;
   return `clip-${Date.now().toString(36)}-${idCounter.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function buildDefaultClip(asset: Asset, bereich: ClipBereich, start: number): Clip {
+  return {
+    id: newClipId(),
+    assetId: asset.id,
+    bereich,
+    projektion: defaultProjektionForAsset(asset, bereich),
+    start: round(Math.max(0, start)),
+    dauer: defaultAssetDuration(asset),
+    inPunkt: asset.typ === 'video' ? 0 : undefined,
+    einpassung: 'füllen',
+    versatz: { x: 0, y: 0 },
+  };
+}
+
+interface DragState {
+  clipId: string;
+  mode: 'move' | 'trim-left' | 'trim-right';
+  start: number;
+  dauer: number;
+  inPunkt: number;
+  bereich: ClipBereich;
+  conflict: boolean;
+}
+
+interface PortraitFallbackHint {
+  clipId: string;
+  monitor: 1 | 2 | 3;
+}
+
+function buildTicks(duration: number): number[] {
+  const step = duration > 60 ? 10 : duration > 30 ? 5 : duration > 15 ? 2 : duration > 5 ? 1 : 0.5;
+  const out: number[] = [];
+  for (let t = 0; t <= duration + 1e-6; t += step) {
+    out.push(Math.round(t * 100) / 100);
+  }
+  return out;
+}
+
+function ProjectionMiniDiagram({ mode }: { mode: ClipProjektion }) {
+  return (
+    <svg width="26" height="14" viewBox="0 0 26 14" aria-hidden="true" className="shrink-0">
+      {mode === 'wand' ? (
+        <>
+          <rect x="0.5" y="0.5" width="7" height="13" rx="1" fill="currentColor" fillOpacity="0.85" />
+          <rect x="9.5" y="0.5" width="7" height="13" rx="1" stroke="currentColor" strokeOpacity="0.45" fill="none" strokeDasharray="1.5 1" />
+          <rect x="18.5" y="0.5" width="7" height="13" rx="1" stroke="currentColor" strokeOpacity="0.45" fill="none" strokeDasharray="1.5 1" />
+        </>
+      ) : (
+        <>
+          <rect x="0.5" y="0.5" width="7" height="13" rx="1" fill="currentColor" fillOpacity="0.95" />
+          <rect x="9.5" y="0.5" width="7" height="13" rx="1" fill="currentColor" fillOpacity="0.18" />
+          <rect x="18.5" y="0.5" width="7" height="13" rx="1" fill="currentColor" fillOpacity="0.18" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+export interface ClipInspectorProps {
+  clip: Clip | null;
+  asset: Asset | undefined;
+  bezelPx: number;
+  readOnly?: boolean;
+  onUpdate: (next: Clip) => boolean;
+  onRemove: () => void;
+}
+
+/** Studio inspector for the selected clip, usable inside the right sidebar or standalone below the timeline. */
+export function ClipInspector({
+  clip,
+  asset,
+  bezelPx,
+  readOnly = false,
+  onUpdate,
+  onRemove,
+}: ClipInspectorProps) {
+  if (!clip) {
+    return (
+      <div className="flex flex-col gap-2 p-4 text-[12px] text-zinc-500">
+        <p className="font-medium text-zinc-300">Kein Clip ausgewählt</p>
+        <p className="text-pretty">
+          Wähle einen Clip in der Zeitleiste aus, um Bereich, Projektion, Startzeit, Dauer oder Einpassung anzupassen.
+        </p>
+      </div>
+    );
+  }
+
+  const maxDauer =
+    asset?.typ === 'video' && typeof asset.dauer === 'number'
+      ? Math.max(MIN_DAUER, asset.dauer - (clip.inPunkt ?? 0))
+      : Infinity;
+
+  const source = { width: asset?.breite || 1, height: asset?.hoehe || 1 };
+  const layout = resolveClipLayout(clip, source, bezelPx);
+  const isInvisibleOnMonitor = clip.bereich !== 'alle' && layout.visibleRect === null;
+
+  const numberEdit = (field: 'start' | 'dauer' | 'inPunkt', raw: string) => {
+    const value = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(value)) return;
+    const next: Clip = { ...clip };
+    if (field === 'start') {
+      if (value < 0) return;
+      next.start = round(value);
+    } else if (field === 'dauer') {
+      if (value < MIN_DAUER) return;
+      next.dauer = round(Math.min(value, maxDauer));
+    } else {
+      const maxIn =
+        asset?.typ === 'video' && typeof asset.dauer === 'number'
+          ? Math.max(0, asset.dauer - clip.dauer)
+          : Infinity;
+      if (value < 0 || value > maxIn) return;
+      next.inPunkt = round(value);
+    }
+    onUpdate(next);
+  };
+
+  const setBereich = (bereich: ClipBereich) => {
+    if (bereich === 'alle') {
+      onUpdate({ ...clip, bereich: 'alle', projektion: undefined });
+      return;
+    }
+    const nextProj: ClipProjektion =
+      clip.bereich === 'alle'
+        ? (asset ? defaultProjektionForAsset(asset, bereich) : 'wand')
+        : layout.effectiveProjektion;
+    onUpdate({ ...clip, bereich, projektion: nextProj });
+  };
+
+  const versatzX = clip.versatz?.x ?? 0;
+  const versatzY = clip.versatz?.y ?? 0;
+
+  return (
+    <div className="flex flex-col divide-y divide-white/[0.08]" aria-label="Clip-Einstellungen">
+      <div className="flex items-start gap-2.5 p-3">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded border border-white/10 bg-[#111114] text-zinc-400">
+          {asset?.typ === 'video' ? (
+            <Movie className="size-4" aria-hidden="true" />
+          ) : (
+            <MediaImage className="size-4" aria-hidden="true" />
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-medium text-zinc-100" title={asset?.originalName}>
+            {asset?.originalName ?? 'Unbekanntes Medium'}
+          </p>
+          {asset && (
+            <p className="font-mono text-[11px] text-zinc-500 tabular-nums">
+              {asset.breite}×{asset.hoehe}
+              {asset.typ === 'video' && typeof asset.dauer === 'number' ? ` · ${asset.dauer.toFixed(1)}s` : ''}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Bereich */}
+      <div className="flex flex-col gap-2 p-3">
+        <span className={ui.label}>Bereich</span>
+        <div className="grid grid-cols-4 gap-1" role="group" aria-label="Bereich">
+          {(
+            [
+              { value: 'alle', label: 'Alle' },
+              { value: 1, label: 'M1' },
+              { value: 2, label: 'M2' },
+              { value: 3, label: 'M3' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={String(opt.value)}
+              type="button"
+              disabled={readOnly}
+              aria-pressed={clip.bereich === opt.value}
+              onClick={() => setBereich(opt.value)}
+              className={cn(ui.chip, 'w-full px-1.5 font-mono', clip.bereich === opt.value && ui.chipActive)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Projektion (nur bei Einzelmonitor) */}
+      {clip.bereich !== 'alle' && (
+        <div className="flex flex-col gap-2 p-3">
+          <span className={ui.label}>Projektion</span>
+          <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Projektion">
+            <button
+              type="button"
+              disabled={readOnly}
+              aria-pressed={layout.effectiveProjektion === 'wand'}
+              onClick={() => onUpdate({ ...clip, projektion: 'wand' })}
+              className={cn(
+                ui.chip,
+                'h-8 justify-start px-2 text-[12px] sm:h-8',
+                layout.effectiveProjektion === 'wand' && ui.chipActive,
+              )}
+            >
+              <ProjectionMiniDiagram mode="wand" />
+              <span className="truncate">Wand-Ausschnitt</span>
+            </button>
+            <button
+              type="button"
+              disabled={readOnly}
+              aria-pressed={layout.effectiveProjektion === 'monitor'}
+              onClick={() => onUpdate({ ...clip, projektion: 'monitor' })}
+              className={cn(
+                ui.chip,
+                'h-8 justify-start px-2 text-[12px] sm:h-8',
+                layout.effectiveProjektion === 'monitor' && ui.chipActive,
+              )}
+            >
+              <ProjectionMiniDiagram mode="monitor" />
+              <span className="truncate">Monitor füllen</span>
+            </button>
+          </div>
+
+          {isInvisibleOnMonitor && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <WarningTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                Im Ausschnitt nichts sichtbar
+              </span>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ ...clip, projektion: 'monitor' })}
+                  className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded bg-white px-2 text-[11px] font-medium text-black hover:bg-zinc-200 sm:h-6"
+                >
+                  Monitor füllen
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Zeit */}
+      <div className="flex flex-col gap-2 p-3">
+        <span className={ui.label}>Zeit (Sekunden)</span>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+            Startzeit (Sekunden)
+            <input
+              type="number"
+              min={0}
+              step={0.1}
+              disabled={readOnly}
+              value={clip.start}
+              onChange={(e) => numberEdit('start', e.target.value)}
+              className={ui.inputSm}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+            Dauer (Sekunden)
+            <input
+              type="number"
+              min={MIN_DAUER}
+              step={0.1}
+              disabled={readOnly}
+              value={clip.dauer}
+              onChange={(e) => numberEdit('dauer', e.target.value)}
+              className={ui.inputSm}
+            />
+          </label>
+          {asset?.typ === 'video' && (
+            <label className="col-span-2 flex flex-col gap-1 text-[11px] text-zinc-400">
+              In-Punkt (Sekunden)
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                disabled={readOnly}
+                value={clip.inPunkt ?? 0}
+                onChange={(e) => numberEdit('inPunkt', e.target.value)}
+                className={ui.inputSm}
+              />
+            </label>
+          )}
+        </div>
+      </div>
+
+      {/* Bildausschnitt & Versatz */}
+      <div className="flex flex-col gap-2 p-3">
+        <span className={ui.label}>Bildausschnitt</span>
+        <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Einpassung">
+          <button
+            type="button"
+            disabled={readOnly}
+            aria-pressed={clip.einpassung === 'füllen'}
+            onClick={() => onUpdate({ ...clip, einpassung: 'füllen' })}
+            className={cn(ui.chip, clip.einpassung === 'füllen' && ui.chipActive)}
+          >
+            Füllen
+          </button>
+          <button
+            type="button"
+            disabled={readOnly}
+            aria-pressed={clip.einpassung === 'einpassen'}
+            onClick={() => onUpdate({ ...clip, einpassung: 'einpassen' })}
+            className={cn(ui.chip, clip.einpassung === 'einpassen' && ui.chipActive)}
+          >
+            Einpassen
+          </button>
+        </div>
+
+        <PopoverPanel
+          disabled={readOnly || clip.einpassung !== 'füllen'}
+          triggerClassName={cn(ui.secondary, 'h-8 w-full justify-between px-2.5 text-[12px] sm:h-7')}
+          trigger={
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <ControlSlider className="size-3.5 text-zinc-400" aria-hidden="true" />
+                Versatz anpassen
+              </span>
+              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                {versatzX.toFixed(1)}, {versatzY.toFixed(1)}
+              </span>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <span className={ui.label}>Versatz</span>
+              <button
+                type="button"
+                onClick={() => onUpdate({ ...clip, versatz: { x: 0, y: 0 } })}
+                className={cn(ui.ghost, 'h-8 px-1.5 text-[11px] sm:h-6')}
+              >
+                <Undo className="size-3.5" aria-hidden="true" />
+                Zentrieren
+              </button>
+            </div>
+            <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+              <span className="flex justify-between font-mono tabular-nums">
+                <span>Versatz X</span>
+                <span>{versatzX.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={-1}
+                max={1}
+                step={0.05}
+                value={versatzX}
+                onChange={(e) =>
+                  onUpdate({
+                    ...clip,
+                    versatz: { x: Number(e.target.value), y: versatzY },
+                  })
+                }
+                className="accent-white"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+              <span className="flex justify-between font-mono tabular-nums">
+                <span>Versatz Y</span>
+                <span>{versatzY.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={-1}
+                max={1}
+                step={0.05}
+                value={versatzY}
+                onChange={(e) =>
+                  onUpdate({
+                    ...clip,
+                    versatz: { x: versatzX, y: Number(e.target.value) },
+                  })
+                }
+                className="accent-white"
+              />
+            </label>
+          </div>
+        </PopoverPanel>
+      </div>
+
+      {!readOnly && (
+        <div className="p-3">
+          <button type="button" onClick={onRemove} className={cn(ui.dangerGhost, 'w-full justify-start')}>
+            <Trash className="size-3.5" aria-hidden="true" />
+            Clip entfernen
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function TimelineEditor({
@@ -63,13 +475,29 @@ export function TimelineEditor({
   bezelPx,
   readOnly = false,
   selectedAssetIds = [],
+  selectedClipId: controlledSelectedId,
+  onSelectClip,
+  renderInspectorExternally = false,
+  externalConflict = null,
+  onClearExternalConflict,
+  compactMobile = false,
   onChange,
 }: TimelineEditorProps) {
-  const [currentTime, setCurrentTime] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [uncontrolledSelectedId, setUncontrolledSelectedId] = useState<string | null>(null);
+  const selectedClipId = controlledSelectedId !== undefined ? controlledSelectedId : uncontrolledSelectedId;
+  const setSelectedClipId = useCallback(
+    (id: string | null) => {
+      if (controlledSelectedId === undefined) setUncontrolledSelectedId(id);
+      onSelectClip?.(id);
+    },
+    [controlledSelectedId, onSelectClip],
+  );
+
+  const [collapsed, setCollapsed] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
   const [conflict, setConflict] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
+  const [portraitHint, setPortraitHint] = useState<PortraitFallbackHint | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<ClipBereich | null>(null);
 
@@ -78,11 +506,15 @@ export function TimelineEditor({
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const dragRef = useRef<DragState | null>(null);
+  const tracksColRef = useRef<HTMLDivElement>(null);
+  const rulerRef = useRef<HTMLDivElement>(null);
 
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
   const total = computeTimelineDuration(timeline);
   const viewDuration = Math.max(30, total + 10);
-  const playheadPercent = Math.min(100, Math.max(0, (currentTime / viewDuration) * 100));
+  const playback = usePlayback(total);
+  const playheadPercent = Math.min(100, Math.max(0, (playback.currentTime / viewDuration) * 100));
+  const ticks = useMemo(() => buildTicks(viewDuration), [viewDuration]);
 
   const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
 
@@ -90,34 +522,44 @@ export function TimelineEditor({
     if (selectedClipId && !timeline.clips.some((c) => c.id === selectedClipId)) {
       setSelectedClipId(null);
     }
-  }, [timeline, selectedClipId]);
+  }, [timeline, selectedClipId, setSelectedClipId]);
 
-  const hasConflict = (candidate: Clip, clips: Clip[]) =>
-    clips.some((c) => c.id !== candidate.id && clipsOverlap(candidate, c));
+  const hasConflict = useCallback(
+    (candidate: Clip, clips: Clip[]) => hasClipConflict(candidate, clips),
+    [],
+  );
 
-  const maxDauerFor = (clip: Pick<Clip, 'assetId' | 'inPunkt'>): number => {
-    const asset = assetMap.get(clip.assetId);
-    if (asset?.typ === 'video' && typeof asset.dauer === 'number') {
-      return Math.max(MIN_DAUER, asset.dauer - (clip.inPunkt ?? 0));
-    }
-    return Infinity;
-  };
+  const maxDauerFor = useCallback(
+    (clip: Pick<Clip, 'assetId' | 'inPunkt'>): number => {
+      const asset = assetMap.get(clip.assetId);
+      if (asset?.typ === 'video' && typeof asset.dauer === 'number') {
+        return Math.max(MIN_DAUER, asset.dauer - (clip.inPunkt ?? 0));
+      }
+      return Infinity;
+    },
+    [assetMap],
+  );
 
-  const emit = (clips: Clip[]) => onChangeRef.current?.({ ...timelineRef.current, clips });
+  const emit = useCallback((clips: Clip[]) => {
+    onChangeRef.current?.({ ...timelineRef.current, clips });
+  }, []);
 
-  /** Ersetzt einen Clip; lehnt bei Überschneidung ab. */
-  const updateClip = (next: Clip): boolean => {
-    const clips = timelineRef.current.clips;
-    if (hasConflict(next, clips)) {
-      setConflict(CONFLICT_MESSAGE);
-      return false;
-    }
-    setConflict(null);
-    emit(clips.map((c) => (c.id === next.id ? next : c)));
-    return true;
-  };
+  const updateClip = useCallback(
+    (next: Clip): boolean => {
+      const clips = timelineRef.current.clips;
+      if (hasConflict(next, clips)) {
+        setConflict(CONFLICT_MESSAGE);
+        return false;
+      }
+      setConflict(null);
+      onClearExternalConflict?.();
+      emit(clips.map((c) => (c.id === next.id ? next : c)));
+      return true;
+    },
+    [emit, hasConflict, onClearExternalConflict],
+  );
 
-  const earliestFreeStart = (bereich: ClipBereich, dauer: number): number => {
+  const earliestFreeStart = useCallback((bereich: ClipBereich, dauer: number): number => {
     let start = 0;
     const relevant = timelineRef.current.clips
       .filter((c) => domainsCollide(c.bereich, bereich))
@@ -126,49 +568,41 @@ export function TimelineEditor({
       if (clipsOverlap({ bereich, start, dauer }, c)) start = c.start + c.dauer;
     }
     return round(start);
-  };
+  }, []);
 
-  const makeClip = (asset: Asset, bereich: ClipBereich, start: number): Clip => ({
-    id: newClipId(),
-    assetId: asset.id,
-    bereich,
-    start: round(Math.max(0, start)),
-    dauer: defaultAssetDuration(asset),
-    inPunkt: asset.typ === 'video' ? 0 : undefined,
-    einpassung: 'füllen',
-    versatz: { x: 0, y: 0 },
-  });
+  const addClip = useCallback(
+    (clip: Clip, asset?: Asset): boolean => {
+      if (hasConflict(clip, timelineRef.current.clips)) {
+        setConflict(CONFLICT_MESSAGE);
+        return false;
+      }
+      setConflict(null);
+      setHint(null);
+      if (asset && clip.bereich !== 'alle' && asset.hoehe > asset.breite && clip.projektion === 'monitor') {
+        setPortraitHint({ clipId: clip.id, monitor: clip.bereich });
+      } else {
+        setPortraitHint(null);
+      }
+      emit([...timelineRef.current.clips, clip]);
+      setSelectedClipId(clip.id);
+      return true;
+    },
+    [emit, hasConflict, setSelectedClipId],
+  );
 
-  const addClip = (clip: Clip): boolean => {
-    if (hasConflict(clip, timelineRef.current.clips)) {
-      setConflict(CONFLICT_MESSAGE);
-      return false;
-    }
-    setConflict(null);
-    setHint(null);
-    emit([...timelineRef.current.clips, clip]);
-    setSelectedClipId(clip.id);
-    return true;
-  };
+  const pickSelected = useCallback(
+    (): Asset[] =>
+      selectedAssetIds.map((id) => assetMap.get(id)).filter((a): a is Asset => Boolean(a)),
+    [selectedAssetIds, assetMap],
+  );
 
-  // --- Schnellaktionen ---
   const insertStartFor = (candidates: Clip[]): number =>
-    candidates.some((cand) =>
-      timelineRef.current.clips.some((c) => clipsOverlap(cand, c)),
-    )
+    candidates.some((cand) => timelineRef.current.clips.some((c) => clipsOverlap(cand, c)))
       ? computeTimelineDuration(timelineRef.current)
       : 0;
 
-  const pickSelected = (): Asset[] => {
-    const sel = selectedAssetIds
-      .map((id) => assetMap.get(id))
-      .filter((a): a is Asset => Boolean(a));
-    return sel;
-  };
-
   const quickFullWall = () => {
-    const sel = pickSelected();
-    const asset = sel[0] ?? assets[0];
+    const asset = pickSelected()[0] ?? assets[0];
     if (!asset) {
       setHint('Bitte zuerst ein Bild oder Video hochladen.');
       return;
@@ -178,6 +612,7 @@ export function TimelineEditor({
     const clip = start === 0 ? probe : createFullWallClip(asset, start);
     setHint(null);
     setConflict(null);
+    setPortraitHint(null);
     emit([...timelineRef.current.clips, clip]);
     setSelectedClipId(clip.id);
   };
@@ -197,6 +632,7 @@ export function TimelineEditor({
     const clips = start === 0 ? probe : createThreeMonitorClips(tuple, start);
     setHint(null);
     setConflict(null);
+    setPortraitHint(null);
     emit([...timelineRef.current.clips, ...clips]);
     setSelectedClipId(clips[0].id);
   };
@@ -208,73 +644,169 @@ export function TimelineEditor({
       return;
     }
     const dauer = defaultAssetDuration(asset);
-    addClip(makeClip(asset, bereich, earliestFreeStart(bereich, dauer)));
+    addClip(buildDefaultClip(asset, bereich, earliestFreeStart(bereich, dauer)), asset);
   };
 
-  // --- Drag & Drop aus der Medienbibliothek ---
-  const onLaneDragOver = (e: DragEvent, bereich: ClipBereich) => {
-    if (readOnly) return;
-    e.preventDefault();
-    setDropTarget(bereich);
-  };
-
-  const onLaneDrop = (e: DragEvent<HTMLDivElement>, bereich: ClipBereich) => {
-    if (readOnly) return;
-    e.preventDefault();
-    setDropTarget(null);
-    const assetId = e.dataTransfer.getData('application/x-videowand-asset');
+  const dropAssetAt = (assetId: string, bereich: ClipBereich, startSec?: number) => {
     const asset = assetMap.get(assetId);
     if (!asset) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0;
-    const t = Math.max(0, ratio * viewDuration);
-    addClip(makeClip(asset, bereich, t));
+    const dauer = defaultAssetDuration(asset);
+    const start = startSec !== undefined ? startSec : earliestFreeStart(bereich, dauer);
+    addClip(buildDefaultClip(asset, bereich, start), asset);
   };
 
-  // --- Clips ziehen / kürzen ---
+  const removeSelected = useCallback(() => {
+    if (!selectedClip) return;
+    setConflict(null);
+    setPortraitHint(null);
+    emit(timelineRef.current.clips.filter((c) => c.id !== selectedClip.id));
+    setSelectedClipId(null);
+  }, [emit, selectedClip, setSelectedClipId]);
+
+  // --- Ruler scrubbing ---
+  const scrubbingRef = useRef(false);
+  const timeFromClientX = useCallback(
+    (clientX: number, el: HTMLElement | null): number => {
+      if (!el) return 0;
+      const r = el.getBoundingClientRect();
+      return Math.max(0, Math.min(viewDuration, ((clientX - r.left) / Math.max(1, r.width)) * viewDuration));
+    },
+    [viewDuration],
+  );
+
+  const onRulerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    playback.pause();
+    scrubbingRef.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    playback.seek(round(timeFromClientX(e.clientX, e.currentTarget)));
+  };
+  const onRulerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!scrubbingRef.current) return;
+    playback.seek(round(timeFromClientX(e.clientX, e.currentTarget)));
+  };
+  const onRulerUp = () => {
+    scrubbingRef.current = false;
+  };
+  const onRulerKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Home') {
+      e.preventDefault();
+      playback.seek(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      playback.seek(total);
+    }
+  };
+
+  // --- Drag & Drop aus MediaLibrary auf 3 Monitor-Zeilen oder Ruler ('alle') ---
+  const onTargetDragOver = (e: DragEvent, bereich: ClipBereich) => {
+    if (readOnly) return;
+    e.preventDefault();
+    setDropTarget(e.shiftKey ? 'alle' : bereich);
+  };
+
+  const onTargetDrop = (e: DragEvent<HTMLDivElement>, bereich: ClipBereich) => {
+    if (readOnly) return;
+    e.preventDefault();
+    const targetBereich = e.shiftKey ? 'alle' : bereich;
+    setDropTarget(null);
+    const assetId = e.dataTransfer.getData('application/x-videowand-asset');
+    if (!assetId) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0;
+    const startSec = Math.max(0, round(ratio * viewDuration));
+    dropAssetAt(assetId, targetBereich, startSec);
+  };
+
+  // --- Clips ziehen / trimmen (geometrische Zeilenberechnung ohne elementFromPoint) ---
   const startPointerEdit = (
     e: ReactPointerEvent,
     clip: Clip,
-    mode: 'move' | 'trim',
-    laneEl: HTMLElement | null,
+    mode: 'move' | 'trim-left' | 'trim-right',
   ) => {
     if (readOnly) return;
     e.stopPropagation();
     setSelectedClipId(clip.id);
-    const laneWidth = laneEl?.getBoundingClientRect().width ?? 0;
+    const container = tracksColRef.current;
+    const laneWidth = container?.getBoundingClientRect().width ?? 0;
     if (laneWidth <= 0) return;
+
     const secPerPx = viewDuration / laneWidth;
     const startX = e.clientX;
+    const origIn = clip.inPunkt ?? 0;
+    const asset = assetMap.get(clip.assetId);
+
     const initial: DragState = {
       clipId: clip.id,
       mode,
       start: clip.start,
       dauer: clip.dauer,
+      inPunkt: origIn,
       bereich: clip.bereich,
+      conflict: false,
     };
     dragRef.current = initial;
     let moved = false;
+
+    const monitorFromY = (clientY: number): 1 | 2 | 3 => {
+      const r = tracksColRef.current?.getBoundingClientRect();
+      if (!r || r.height <= 0) return typeof clip.bereich === 'number' ? clip.bereich : 1;
+      const rel = (clientY - r.top) / r.height;
+      if (rel < 1 / 3) return 1;
+      if (rel < 2 / 3) return 2;
+      return 3;
+    };
 
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) * secPerPx;
       const cur = dragRef.current;
       if (!cur) return;
-      if (Math.abs(ev.clientX - startX) > 2) moved = true;
-      let next: DragState;
+      if (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - e.clientY) > 4) moved = true;
+
+      let nextStart = clip.start;
+      let nextDauer = clip.dauer;
+      let nextIn = origIn;
+      let nextBereich: ClipBereich = clip.bereich;
+
       if (mode === 'move') {
-        let bereich = cur.bereich;
-        const el =
-          typeof document.elementFromPoint === 'function'
-            ? document.elementFromPoint(ev.clientX, ev.clientY)
-            : null;
-        const lane = el?.closest?.('[data-bereich]') as HTMLElement | null;
-        const parsed = parseBereich(lane?.dataset.bereich);
-        if (parsed !== null) bereich = parsed;
-        next = { ...cur, bereich, start: round(Math.max(0, clip.start + dx)) };
+        nextStart = round(Math.max(0, clip.start + dx));
+        if (clip.bereich === 'alle') {
+          // Alle-Clips bleiben horizontal gesperrt, ausser Alt wird gezielt gehalten
+          nextBereich = ev.altKey ? monitorFromY(ev.clientY) : 'alle';
+        } else {
+          nextBereich = ev.shiftKey ? 'alle' : monitorFromY(ev.clientY);
+        }
+      } else if (mode === 'trim-right') {
+        const max = maxDauerFor({ assetId: clip.assetId, inPunkt: origIn });
+        nextDauer = round(Math.min(max, Math.max(MIN_DAUER, clip.dauer + dx)));
       } else {
-        const max = maxDauerFor(clip);
-        next = { ...cur, dauer: round(Math.min(max, Math.max(MIN_DAUER, clip.dauer + dx))) };
+        // Linker Trim verschiebt Start und In-Punkt gemeinsam, Ende bleibt fix
+        const end = clip.start + clip.dauer;
+        const minDelta = Math.max(-clip.start, asset?.typ === 'video' ? -origIn : -Infinity);
+        const maxDelta = clip.dauer - MIN_DAUER;
+        const clampedDx = Math.max(minDelta, Math.min(maxDelta, dx));
+        nextStart = round(clip.start + clampedDx);
+        nextDauer = round(end - nextStart);
+        if (asset?.typ === 'video') nextIn = round(origIn + clampedDx);
       }
+
+      const candidate: Clip = {
+        ...clip,
+        start: nextStart,
+        dauer: nextDauer,
+        inPunkt: asset?.typ === 'video' ? nextIn : undefined,
+        bereich: nextBereich,
+      };
+      const hasColl = hasConflict(candidate, timelineRef.current.clips);
+      const next: DragState = {
+        clipId: clip.id,
+        mode,
+        start: nextStart,
+        dauer: nextDauer,
+        inPunkt: nextIn,
+        bereich: nextBereich,
+        conflict: hasColl,
+      };
       dragRef.current = next;
       setDrag(next);
     };
@@ -287,7 +819,24 @@ export function TimelineEditor({
       dragRef.current = null;
       setDrag(null);
       if (!fin || !moved) return;
-      updateClip({ ...clip, start: fin.start, dauer: fin.dauer, bereich: fin.bereich });
+      if (fin.conflict) {
+        setConflict(CONFLICT_MESSAGE);
+        return;
+      }
+      const projektion: ClipProjektion | undefined =
+        fin.bereich === 'alle'
+          ? undefined
+          : clip.bereich === 'alle'
+            ? (asset ? defaultProjektionForAsset(asset, fin.bereich) : 'wand')
+            : clip.projektion;
+      updateClip({
+        ...clip,
+        start: fin.start,
+        dauer: fin.dauer,
+        inPunkt: asset?.typ === 'video' ? fin.inPunkt : undefined,
+        bereich: fin.bereich,
+        projektion,
+      });
     };
 
     window.addEventListener('pointermove', onMove);
@@ -295,261 +844,542 @@ export function TimelineEditor({
     window.addEventListener('pointercancel', onUp);
   };
 
-  // --- Inspector ---
-  const numberEdit = (field: 'start' | 'dauer' | 'inPunkt', raw: string) => {
-    if (!selectedClip) return;
-    const value = Number(raw);
-    if (raw.trim() === '' || !Number.isFinite(value)) return;
-    const next: Clip = { ...selectedClip };
-    if (field === 'start') {
-      if (value < 0) return;
-      next.start = round(value);
-    } else if (field === 'dauer') {
-      if (value < MIN_DAUER) return;
-      next.dauer = round(Math.min(value, maxDauerFor(selectedClip)));
-    } else {
-      const asset = assetMap.get(selectedClip.assetId);
-      const maxIn = asset?.typ === 'video' && asset.dauer ? Math.max(0, asset.dauer - selectedClip.dauer) : Infinity;
-      if (value < 0 || value > maxIn) return;
-      next.inPunkt = round(value);
-    }
-    updateClip(next);
-  };
+  // --- Global Keyboard Shortcuts ---
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.isContentEditable ||
+          active.matches("input, textarea, select, [role='combobox'], [role='option'], [role='menuitem']"))
+      ) {
+        return;
+      }
+      if (document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu']")) return;
 
-  const removeSelected = () => {
-    if (!selectedClip) return;
-    setConflict(null);
-    emit(timelineRef.current.clips.filter((c) => c.id !== selectedClip.id));
-    setSelectedClipId(null);
-  };
+      switch (e.key) {
+        case ' ':
+          e.preventDefault();
+          playback.togglePlay();
+          break;
+        case 'ArrowLeft':
+        case 'ArrowRight': {
+          e.preventDefault();
+          const delta = (e.shiftKey ? 1 : 0.1) * (e.key === 'ArrowRight' ? 1 : -1);
+          playback.pause();
+          playback.seek(round(playback.currentTime + delta));
+          break;
+        }
+        case 'Home':
+          e.preventDefault();
+          playback.seek(0);
+          break;
+        case 'End':
+          e.preventDefault();
+          playback.seek(total);
+          break;
+        case 'Delete':
+        case 'Backspace':
+          if (!readOnly && selectedClip) {
+            e.preventDefault();
+            removeSelected();
+          }
+          break;
+        case 'a':
+        case 'A':
+          if (!readOnly && selectedClip) {
+            e.preventDefault();
+            updateClip({ ...selectedClip, bereich: 'alle', projektion: undefined });
+          }
+          break;
+        case '1':
+        case '2':
+        case '3':
+          if (!readOnly && selectedClip) {
+            e.preventDefault();
+            const m = Number(e.key) as 1 | 2 | 3;
+            const asset = assetMap.get(selectedClip.assetId);
+            const proj =
+              selectedClip.bereich === 'alle'
+                ? (asset ? defaultProjektionForAsset(asset, m) : 'wand')
+                : selectedClip.projektion;
+            updateClip({ ...selectedClip, bereich: m, projektion: proj });
+          }
+          break;
+        case 'Escape':
+          setSelectedClipId(null);
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [assetMap, playback, readOnly, removeSelected, selectedClip, setSelectedClipId, total, updateClip]);
 
-  const selectedAsset = selectedClip ? assetMap.get(selectedClip.assetId) : undefined;
+  const templateItems: ActionMenuItem[] = [
+    {
+      id: 'full-wall',
+      label: 'Querformat über alle drei verteilen',
+      hint: 'Erzeugt einen Wand-Clip über Monitor 1–3',
+      icon: <ViewColumns3 className="size-3.5" aria-hidden="true" />,
+      onSelect: quickFullWall,
+    },
+    {
+      id: 'three-monitors',
+      label: 'Drei Hochformate nebeneinander',
+      hint: 'Jeweils 1 Medium pro Monitor',
+      icon: <MultiplePages className="size-3.5" aria-hidden="true" />,
+      onSelect: quickThree,
+    },
+  ];
+
+  const displayedClips = useMemo(
+    () =>
+      timeline.clips.map((c) =>
+        drag && drag.clipId === c.id
+          ? {
+              ...c,
+              start: drag.start,
+              dauer: drag.dauer,
+              inPunkt: drag.inPunkt,
+              bereich: drag.bereich,
+            }
+          : c,
+      ),
+    [timeline.clips, drag],
+  );
 
   return (
-    <div className="editor">
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Zentrale Bühne */}
       <WallPreviewCanvas
         bezelPx={bezelPx}
         timeline={timeline}
         assets={assets}
-        currentTime={currentTime}
-        playing={playing}
-        onTimeChange={setCurrentTime}
-        onTogglePlay={() => setPlaying((p) => !p)}
+        currentTime={playback.currentTime}
+        playing={playback.playing}
+        selectedClipId={selectedClipId}
+        readOnly={readOnly}
+        onDropAssetOnMonitor={readOnly ? undefined : (assetId, bereich) => dropAssetAt(assetId, bereich)}
       />
 
-      {!readOnly && (
-        <div className="quick-actions">
-          <button type="button" onClick={quickFullWall}>
-            Querformat über alle drei verteilen
-          </button>
-          <button type="button" onClick={quickThree}>
-            Drei Hochformate nebeneinander
-          </button>
+      {/* Vereinfachte Mobil-Steuerung ab < md wenn compactMobile aktiv */}
+      {compactMobile && !readOnly && (
+        <div className="flex flex-col gap-2 border-t border-white/10 bg-[#09090b] p-3 md:hidden">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={quickFullWall}
+              aria-label="Querformat über alle drei verteilen"
+              title="Querformat über alle drei verteilen"
+              className={cn(ui.secondary, 'min-w-0 px-2.5')}
+            >
+              <ViewColumns3 className="size-3.5" aria-hidden="true" />
+              <span className="truncate">Über alle drei</span>
+            </button>
+            <button
+              type="button"
+              onClick={quickThree}
+              aria-label="Drei Hochformate nebeneinander"
+              title="Drei Hochformate nebeneinander"
+              className={cn(ui.secondary, 'min-w-0 px-2.5')}
+            >
+              <MultiplePages className="size-3.5" aria-hidden="true" />
+              <span className="truncate">Drei Hochformate</span>
+            </button>
+          </div>
+          <p className="text-[11px] text-zinc-500">Feinbearbeitung der Zeitleiste ab Tablet/Desktop.</p>
         </div>
       )}
 
+      {/* Konflikt & Portrait-Hinweise */}
       {hint && (
-        <div className="banner hint" role="status">
+        <div className="border-t border-amber-400/20 bg-amber-400/10 px-4 py-1.5 text-[12px] text-amber-200" role="status">
           {hint}
         </div>
       )}
-      {conflict && (
-        <div className="banner error" role="alert">
-          {conflict}
+      {portraitHint && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#09090b] px-4 py-1.5 text-[12px] text-zinc-300"
+          role="status"
+        >
+          <span>
+            Hochformat-Medium wurde automatisch passend auf Monitor {portraitHint.monitor} gelegt.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const target = timelineRef.current.clips.find((c) => c.id === portraitHint.clipId);
+              if (target) updateClip({ ...target, projektion: 'wand' });
+              setPortraitHint(null);
+            }}
+            className={cn(ui.ghost, 'h-8 px-2 text-white sm:h-6')}
+          >
+            Als Wand-Ausschnitt
+          </button>
+        </div>
+      )}
+      {(conflict || externalConflict) && (
+        <div
+          className="border-t border-red-500/30 bg-red-500/10 px-4 py-1.5 text-[12px] text-red-300"
+          role="alert"
+          aria-live="assertive"
+        >
+          {conflict ?? externalConflict}
         </div>
       )}
 
-      <div className="tracks" aria-label="Zeitleiste">
-        {TRACKS.map(({ bereich, label }) => (
-          <div className="track" key={String(bereich)}>
-            <div className="track-label">
-              <span>{label}</span>
-              {!readOnly && (
-                <button
-                  type="button"
-                  aria-label={`Clip zu „${label}“ hinzufügen`}
-                  title="Medium hinzufügen"
-                  onClick={() => addViaButton(bereich)}
-                >
-                  +
-                </button>
-              )}
-            </div>
-            <div
-              className={`track-lane${dropTarget === bereich ? ' drop' : ''}`}
-              data-bereich={String(bereich)}
-              data-testid={`track-${bereich}`}
-              onDragOver={(e) => onLaneDragOver(e, bereich)}
-              onDragLeave={() => setDropTarget(null)}
-              onDrop={(e) => onLaneDrop(e, bereich)}
-            >
-              <div
-                className="playhead"
-                style={{ left: `${playheadPercent}%` }}
-                aria-hidden="true"
+      {/* Integriertes 3-Zeilen-Timeline-Dock (Sweetsplat-Stil) */}
+      <section
+        className={cn(
+          'flex shrink-0 flex-col border-t border-white/10 bg-[#09090b]',
+          compactMobile && 'hidden md:flex',
+          collapsed ? 'h-[38px]' : 'h-[208px]',
+        )}
+        aria-label="Zeitleiste"
+      >
+        {/* Transport-Bar */}
+        <div className="flex h-9 shrink-0 items-center gap-1 px-2.5 sm:gap-1.5">
+          <button
+            type="button"
+            className={ui.icon}
+            aria-label="Zum Anfang"
+            title="Zum Anfang (Pos1)"
+            onClick={() => playback.rewind()}
+          >
+            <SkipPrev className="size-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-white sm:size-7 text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40 cursor-pointer"
+            aria-label={playback.playing ? 'Pause' : 'Abspielen'}
+            title={playback.playing ? 'Pause (Leertaste)' : 'Abspielen (Leertaste)'}
+            disabled={total <= 0}
+            onClick={() => playback.togglePlay()}
+          >
+            {playback.playing ? (
+              <PauseSolid className="size-3.5" aria-hidden="true" />
+            ) : (
+              <PlaySolid className="size-3.5" aria-hidden="true" />
+            )}
+          </button>
+          <span className="ml-1 whitespace-nowrap font-mono text-[12px] tabular-nums text-zinc-200">
+            {formatTime(playback.currentTime)}
+            <span className="text-zinc-500"> / {formatTime(total)}</span>
+          </span>
+
+          {!readOnly && (
+            <>
+              <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
+              <ActionMenu
+                triggerLabel="Vorlagen"
+                triggerClassName={cn(ui.ghost, 'w-8 gap-1 px-0 text-[12px] sm:w-auto sm:px-2')}
+                triggerContent={
+                  <>
+                    <MagicWand className="size-3.5" aria-hidden="true" />
+                    <span className={ui.srLabel}>Vorlagen</span>
+                    <NavArrowDown className="hidden size-3 text-zinc-500 sm:block" aria-hidden="true" />
+                  </>
+                }
+                side="top"
+                align="start"
+                items={templateItems}
               />
-              {timeline.clips
-                .map((c) =>
-                  drag && drag.clipId === c.id
-                    ? { ...c, start: drag.start, dauer: drag.dauer, bereich: drag.bereich }
-                    : c,
-                )
-                .filter((c) => c.bereich === bereich)
-                .map((c) => {
+            </>
+          )}
+
+          <div className="flex-1" />
+
+          <div className="hidden items-center gap-0.5 sm:flex">
+            <button
+              type="button"
+              className={ui.icon}
+              aria-label="Herauszoomen"
+              onClick={() => setZoomScale((z) => Math.max(1, round(z - 0.5)))}
+              disabled={zoomScale <= 1}
+            >
+              <ZoomOut className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={cn(ui.ghost, 'px-2 font-mono text-[11px] tabular-nums')}
+              onClick={() => setZoomScale(1)}
+              title="Auf gesamte Timeline zoomen"
+            >
+              {zoomScale === 1 ? 'Fit' : `${zoomScale}×`}
+            </button>
+            <button
+              type="button"
+              className={ui.icon}
+              aria-label="Hineinzoomen"
+              onClick={() => setZoomScale((z) => Math.min(4, round(z + 0.5)))}
+              disabled={zoomScale >= 4}
+            >
+              <ZoomIn className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
+          <button
+            type="button"
+            className={ui.icon}
+            aria-label={collapsed ? 'Timeline ausklappen' : 'Timeline einklappen'}
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((c) => !c)}
+          >
+            {collapsed ? (
+              <NavArrowUp className="size-4" aria-hidden="true" />
+            ) : (
+              <NavArrowDown className="size-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        {/* Scrollbares 3-Monitor-Spann-Raster */}
+        {!collapsed && (
+          <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden border-t border-white/10">
+            <div
+              className="relative grid h-full min-w-full"
+              style={{
+                width: `${zoomScale * 100}%`,
+                gridTemplateColumns: '112px 1fr',
+                gridTemplateRows: '24px repeat(3, minmax(0, 1fr))',
+              }}
+            >
+              {/* Kopfzelle über Monitor-Spalte */}
+              <div className="sticky left-0 z-20 flex items-center justify-between border-b border-r border-white/10 bg-[#09090b] px-2.5 text-[10px] font-medium uppercase text-zinc-500">
+                <span>Monitore</span>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="inline-flex size-[22px] shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer sm:size-5"
+                    aria-label="Clip über alle drei Monitore hinzufügen"
+                    title="Ganze Wand (+)"
+                    onClick={() => addViaButton('alle')}
+                  >
+                    <Plus className="size-3.5 sm:size-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              {/* Interaktives Lineal (Scrubbing + Alle-Dropzone) */}
+              <div
+                ref={rulerRef}
+                role="slider"
+                tabIndex={0}
+                aria-label="Abspielposition"
+                aria-valuemin={0}
+                aria-valuemax={viewDuration}
+                aria-valuenow={round(playback.currentTime)}
+                aria-valuetext={`${playback.currentTime.toFixed(1)} Sekunden`}
+                className={cn(
+                  'relative h-6 cursor-ew-resize select-none border-b border-white/10 bg-[#09090b] outline-none focus-visible:ring-1 focus-visible:ring-white/30',
+                  dropTarget === 'alle' && 'bg-white/[0.08]',
+                )}
+                onPointerDown={onRulerDown}
+                onPointerMove={onRulerMove}
+                onPointerUp={onRulerUp}
+                onPointerCancel={onRulerUp}
+                onKeyDown={onRulerKey}
+                onDragOver={(e) => onTargetDragOver(e, 'alle')}
+                onDragLeave={() => setDropTarget(null)}
+                onDrop={(e) => onTargetDrop(e, 'alle')}
+              >
+                {ticks.map((t) => (
+                  <div
+                    key={t}
+                    className="pointer-events-none absolute bottom-0 flex flex-col items-start"
+                    style={{ left: `${(t / viewDuration) * 100}%` }}
+                  >
+                    <span className="-translate-x-1/2 font-mono text-[10px] text-zinc-500 tabular-nums">
+                      {Number.isInteger(t) ? `${t}s` : `${t.toFixed(1)}s`}
+                    </span>
+                    <span className="h-1.5 w-px bg-white/15" />
+                  </div>
+                ))}
+              </div>
+
+              {/* 3 Monitor-Zeilen (Col 1 Labels + Col 2 Lanes) */}
+              {MONITORS.map((m, idx) => (
+                <div key={m} className="contents">
+                  <div
+                    className={cn(
+                      'sticky left-0 z-20 flex items-center justify-between border-r border-white/10 bg-[#09090b] px-2.5 text-[12px] font-medium text-zinc-300',
+                      idx < 2 && 'border-b border-b-white/[0.06]',
+                    )}
+                    style={{ gridColumn: 1, gridRow: idx + 2 }}
+                  >
+                    <span className="truncate font-mono text-[11px] text-zinc-400">Monitor {m}</span>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        aria-label={`Clip zu „Monitor ${m}“ hinzufügen`}
+                        title={`Medium zu Monitor ${m} hinzufügen`}
+                        onClick={() => addViaButton(m)}
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer sm:size-5"
+                      >
+                        <Plus className="size-3.5 sm:size-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    data-bereich={String(m)}
+                    data-testid={`track-${m}`}
+                    onDragOver={(e) => onTargetDragOver(e, m)}
+                    onDragLeave={() => setDropTarget(null)}
+                    onDrop={(e) => onTargetDrop(e, m)}
+                    onClick={() => setSelectedClipId(null)}
+                    className={cn(
+                      'relative bg-black/40',
+                      idx < 2 && 'border-b border-white/[0.06]',
+                      (dropTarget === m || dropTarget === 'alle') && 'bg-white/[0.06]',
+                    )}
+                    style={{ gridColumn: 2, gridRow: idx + 2 }}
+                  />
+                </div>
+              ))}
+
+              {/* Spanning Clips Overlay (Col 2, Zeilen 1..3) */}
+              <div
+                ref={tracksColRef}
+                className="pointer-events-none relative z-10"
+                style={{ gridColumn: 2, gridRow: '2 / 5' }}
+              >
+                {displayedClips.map((c) => {
                   const asset = assetMap.get(c.assetId);
                   const selected = c.id === selectedClipId;
+                  const isDraggingThis = drag?.clipId === c.id;
+                  const isConflict = isDraggingThis && drag.conflict;
+                  const isAll = c.bereich === 'alle';
+                  const layout = resolveClipLayout(
+                    c,
+                    { width: asset?.breite || 1, height: asset?.hoehe || 1 },
+                    bezelPx,
+                  );
+                  const isInvisible = !isAll && layout.visibleRect === null;
+                  const topStyle = isAll ? '4px' : `calc(${((c.bereich as number) - 1) * 33.333}% + 4px)`;
+                  const heightStyle = isAll ? 'calc(100% - 8px)' : 'calc(33.333% - 8px)';
+
                   return (
                     <div
                       key={c.id}
                       role="button"
                       tabIndex={0}
-                      className={`clip${selected ? ' selected' : ''}`}
+                      data-clip-id={c.id}
+                      data-bereich={String(c.bereich)}
+                      aria-label={`${asset?.originalName ?? 'Unbekanntes Medium'}, ${
+                        isAll ? 'Monitor 1–3' : `Monitor ${c.bereich}`
+                      }, ${c.start.toFixed(1)}–${(c.start + c.dauer).toFixed(1)} s`}
+                      aria-pressed={selected}
                       style={{
                         left: `${(c.start / viewDuration) * 100}%`,
                         width: `${(c.dauer / viewDuration) * 100}%`,
+                        top: topStyle,
+                        height: heightStyle,
                       }}
                       title={`${asset?.originalName ?? 'Unbekanntes Medium'} · ${c.start.toFixed(1)} s – ${(c.start + c.dauer).toFixed(1)} s`}
-                      onClick={() => setSelectedClipId(c.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') setSelectedClipId(c.id);
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedClipId(c.id);
                       }}
-                      onPointerDown={(e) =>
-                        startPointerEdit(
-                          e,
-                          timeline.clips.find((x) => x.id === c.id) ?? c,
-                          'move',
-                          e.currentTarget.parentElement,
-                        )
-                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedClipId(c.id);
+                        }
+                      }}
+                      onPointerDown={(e) => {
+                        const rawClip = timeline.clips.find((x) => x.id === c.id) ?? c;
+                        startPointerEdit(e, rawClip, 'move');
+                      }}
+                      className={cn(
+                        'group pointer-events-auto absolute flex min-w-[20px] cursor-grab select-none items-center gap-1.5 overflow-hidden rounded-[4px] border px-2 text-[12px] transition-colors active:cursor-grabbing outline-none focus-visible:ring-2 focus-visible:ring-white/40',
+                        isConflict
+                          ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
+                          : selected
+                            ? 'border-white bg-white/[0.14] text-white ring-1 ring-white/40'
+                            : 'border-white/15 bg-[#111114] text-zinc-200 hover:border-white/30 hover:bg-[#18181d]',
+                      )}
                     >
-                      {asset?.originalName ?? 'Unbekanntes Medium'}
                       {!readOnly && (
                         <span
-                          className="trim"
+                          className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize bg-transparent group-hover:bg-white/25"
                           aria-hidden="true"
-                          onPointerDown={(e) =>
-                            startPointerEdit(
-                              e,
-                              timeline.clips.find((x) => x.id === c.id) ?? c,
-                              'trim',
-                              e.currentTarget.parentElement?.parentElement ?? null,
-                            )
-                          }
+                          onPointerDown={(e) => {
+                            const rawClip = timeline.clips.find((x) => x.id === c.id) ?? c;
+                            startPointerEdit(e, rawClip, 'trim-left');
+                          }}
+                        />
+                      )}
+
+                      {isAll ? (
+                        <ViewColumns3 className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                      ) : layout.effectiveProjektion === 'wand' ? (
+                        <Crop className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                      ) : null}
+
+                      <span className="min-w-0 flex-1 truncate font-medium">
+                        {asset?.originalName ?? 'Unbekanntes Medium'}
+                      </span>
+
+                      <span className="hidden font-mono text-[10px] text-zinc-400 tabular-nums sm:inline">
+                        {c.dauer.toFixed(1)}s
+                      </span>
+
+                      {isInvisible && (
+                        <span
+                          className="size-1.5 shrink-0 rounded-full bg-amber-400"
+                          title="Im gewählten Monitor ist nichts sichtbar"
+                        />
+                      )}
+
+                      {!readOnly && (
+                        <span
+                          className="trim absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-white/10 opacity-60 transition-opacity group-hover:bg-white/35 group-hover:opacity-100"
+                          aria-hidden="true"
+                          onPointerDown={(e) => {
+                            const rawClip = timeline.clips.find((x) => x.id === c.id) ?? c;
+                            startPointerEdit(e, rawClip, 'trim-right');
+                          }}
                         />
                       )}
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Einheitlicher vertikaler Playhead über Lineal + alle 3 Zeilen */}
+              <div
+                className="pointer-events-none relative z-30"
+                style={{ gridColumn: 2, gridRow: '1 / 5' }}
+              >
+                <div
+                  data-testid="timeline-playhead"
+                  className="playhead absolute inset-y-0 w-[1.5px] -translate-x-1/2 bg-white"
+                  style={{ left: `${playheadPercent}%` }}
+                  aria-hidden="true"
+                >
+                  <span className="absolute -left-[3.5px] top-0 block h-2 w-2 rounded-b-[2px] bg-white" />
+                </div>
+              </div>
             </div>
           </div>
-        ))}
-      </div>
+        )}
+      </section>
 
-      {!readOnly && selectedClip && (
-        <section className="card" aria-label="Clip-Einstellungen">
-          <h3>Clip-Einstellungen: {selectedAsset?.originalName ?? 'Unbekanntes Medium'}</h3>
-          <div className="inspector">
-            <label>
-              Bereich
-              <select
-                value={String(selectedClip.bereich)}
-                onChange={(e) => {
-                  const b = parseBereich(e.target.value);
-                  if (b !== null) updateClip({ ...selectedClip, bereich: b });
-                }}
-              >
-                <option value="alle">Alle drei (ganze Wand)</option>
-                <option value="1">Nur Monitor 1</option>
-                <option value="2">Nur Monitor 2</option>
-                <option value="3">Nur Monitor 3</option>
-              </select>
-            </label>
-            <label>
-              Startzeit (Sekunden)
-              <input
-                type="number"
-                min={0}
-                step={0.1}
-                value={selectedClip.start}
-                onChange={(e) => numberEdit('start', e.target.value)}
-              />
-            </label>
-            <label>
-              Dauer (Sekunden)
-              <input
-                type="number"
-                min={MIN_DAUER}
-                step={0.1}
-                value={selectedClip.dauer}
-                onChange={(e) => numberEdit('dauer', e.target.value)}
-              />
-            </label>
-            {selectedAsset?.typ === 'video' && (
-              <label>
-                In-Punkt (Sekunden)
-                <input
-                  type="number"
-                  min={0}
-                  step={0.1}
-                  value={selectedClip.inPunkt ?? 0}
-                  onChange={(e) => numberEdit('inPunkt', e.target.value)}
-                />
-              </label>
-            )}
-            <label>
-              Einpassung
-              <select
-                value={selectedClip.einpassung}
-                onChange={(e) =>
-                  updateClip({
-                    ...selectedClip,
-                    einpassung: e.target.value === 'einpassen' ? 'einpassen' : 'füllen',
-                  })
-                }
-              >
-                <option value="füllen">füllen (zuschneiden)</option>
-                <option value="einpassen">einpassen (mit Rändern)</option>
-              </select>
-            </label>
-            <label>
-              Versatz X
-              <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.05}
-                disabled={selectedClip.einpassung !== 'füllen'}
-                value={selectedClip.versatz?.x ?? 0}
-                onChange={(e) =>
-                  updateClip({
-                    ...selectedClip,
-                    versatz: { x: Number(e.target.value), y: selectedClip.versatz?.y ?? 0 },
-                  })
-                }
-              />
-            </label>
-            <label>
-              Versatz Y
-              <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.05}
-                disabled={selectedClip.einpassung !== 'füllen'}
-                value={selectedClip.versatz?.y ?? 0}
-                onChange={(e) =>
-                  updateClip({
-                    ...selectedClip,
-                    versatz: { x: selectedClip.versatz?.x ?? 0, y: Number(e.target.value) },
-                  })
-                }
-              />
-            </label>
-            <button type="button" className="danger" onClick={removeSelected}>
-              Clip entfernen
-            </button>
-          </div>
-        </section>
+      {/* Fallback-Inspector unter dem Dock, falls TimelineEditor standalone eingebettet ist */}
+      {!renderInspectorExternally && !readOnly && selectedClip && (
+        <div className="border-t border-white/10 bg-[#09090b]">
+          <ClipInspector
+            clip={selectedClip}
+            asset={assetMap.get(selectedClip.assetId)}
+            bezelPx={bezelPx}
+            readOnly={readOnly}
+            onUpdate={updateClip}
+            onRemove={removeSelected}
+          />
+        </div>
       )}
     </div>
   );

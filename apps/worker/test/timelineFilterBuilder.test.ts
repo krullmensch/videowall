@@ -176,6 +176,48 @@ describe('buildBeitragFilterPlan', () => {
       buildBeitragFilterPlan(makeJob({ assets: [asset], timeline: { version: 1, clips: [clip] } }), new Map()),
     ).toThrow(/Lokaler Dateipfad für Asset "a1"/);
   });
+
+  it('builds full-wall scale and per-monitor crop for single-monitor clips with projektion=wand', () => {
+    const vid = makeAsset({ id: 'vid1', typ: 'video', breite: 1920, hoehe: 1080, dauer: 10 });
+    const job = makeJob({
+      assets: [vid],
+      bezelPx: 99,
+      fps: 30,
+      timeline: {
+        version: 1,
+        clips: [
+          { id: 'c1', assetId: 'vid1', bereich: 1, projektion: 'wand', start: 0, dauer: 2, einpassung: 'füllen' },
+          { id: 'c2', assetId: 'vid1', bereich: 2, projektion: 'wand', start: 2, dauer: 2, einpassung: 'füllen' },
+          { id: 'c3', assetId: 'vid1', bereich: 3, projektion: 'wand', start: 4, dauer: 2, einpassung: 'füllen' },
+        ],
+      },
+    });
+    const { plan } = buildBeitragFilterPlan(job, new Map([['vid1', '/tmp/vid1.mp4']]));
+    expect(plan.filterComplex).toContain('[0:v]scale=3438:1934,format=rgba,crop=1080:1920:0:7');
+    expect(plan.filterComplex).toContain('[base0][clip0]overlay=x=0:y=0');
+    expect(plan.filterComplex).toContain('[1:v]scale=3438:1934,format=rgba,crop=1080:1920:1179:7');
+    expect(plan.filterComplex).toContain('[base1][clip1]overlay=x=1179:y=0');
+    expect(plan.filterComplex).toContain('[2:v]scale=3438:1934,format=rgba,crop=1080:1920:2358:7');
+    expect(plan.filterComplex).toContain('[base2][clip2]overlay=x=2358:y=0');
+  });
+
+  it('skips input and filter when a wand contain clip is completely outside the target monitor', () => {
+    const portrait = makeAsset({ id: 'p1', typ: 'bild', breite: 1080, hoehe: 1920 });
+    const job = makeJob({
+      assets: [portrait],
+      bezelPx: 99,
+      timeline: {
+        version: 1,
+        clips: [
+          { id: 'c1', assetId: 'p1', bereich: 1, projektion: 'wand', start: 0, dauer: 3, einpassung: 'einpassen' },
+        ],
+      },
+    });
+    const { plan } = buildBeitragFilterPlan(job, new Map([['p1', '/tmp/p1.png']]));
+    expect(plan.inputs).toEqual([]);
+    expect(plan.filterComplex).not.toContain('crop=0');
+    expect(plan.filterComplex).toContain('[base0]split=3[m0][m1][m2]');
+  });
 });
 
 describe.skipIf(!toolsAvailable)('real ffmpeg timeline render', () => {
@@ -288,5 +330,60 @@ describe.skipIf(!toolsAvailable)('real ffmpeg timeline render', () => {
     expect(info.height).toBe(1920);
     expect(info.duration).toBeGreaterThan(0.08);
     expect(info.duration).toBeLessThan(0.25);
+  }, 60_000);
+
+  it('renders single-monitor clip with projektion=wand showing only the monitor 1 slice of a 3-band image', async () => {
+    const wallImg = join(root, 'bands.png');
+    const width = 3438;
+    const height = 1920;
+    const raw = Buffer.alloc(width * height * 3);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const off = (y * width + x) * 3;
+        if (x < 1080) {
+          raw[off] = 240; raw[off + 1] = 20; raw[off + 2] = 20;
+        } else if (x < 2259) {
+          raw[off] = 20; raw[off + 1] = 240; raw[off + 2] = 20;
+        } else {
+          raw[off] = 20; raw[off + 1] = 20; raw[off + 2] = 240;
+        }
+      }
+    }
+    await sharp(raw, { raw: { width, height, channels: 3 } }).png().toFile(wallImg);
+
+    const job = makeJob({
+      bezelPx: 99,
+      fps: 30,
+      assets: [makeAsset({ id: 'bands', typ: 'bild', breite: width, hoehe: height })],
+      timeline: {
+        version: 1,
+        clips: [
+          { id: 'c1', assetId: 'bands', bereich: 1, projektion: 'wand', start: 0, dauer: 0.5, einpassung: 'füllen' },
+        ],
+      },
+    });
+    const { plan, durationSec } = buildBeitragFilterPlan(job, new Map([['bands', wallImg]]));
+    const outPath = join(root, 'wand-m1.mp4');
+    await runFfmpegRender({
+      ffmpegBin: 'ffmpeg',
+      ffprobeBin: 'ffprobe',
+      encoder: 'libx264',
+      threads: 2,
+      useTaskPolicy: false,
+      fps: job.fps,
+      plan,
+      durationSec,
+      outputPath: outPath,
+    });
+
+    const [r1, g1] = samplePixel(outPath, 0.2, 540, 960);
+    expect(r1).toBeGreaterThan(200);
+    expect(g1).toBeLessThan(50);
+
+    const [r2, g2, b2] = samplePixel(outPath, 0.2, 1080 + 540, 960);
+    expect(r2 + g2 + b2).toBeLessThan(20);
+
+    const [r3, g3, b3] = samplePixel(outPath, 0.2, 2160 + 540, 960);
+    expect(r3 + g3 + b3).toBeLessThan(20);
   }, 60_000);
 });

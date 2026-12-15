@@ -1,28 +1,70 @@
-import { Link, Navigate, Route, Routes } from 'react-router-dom';
-import { UploadPage } from './pages/UploadPage';
-import { StatusPage } from './pages/StatusPage';
+import { useState } from 'react';
+import { ShieldCheck, Upload } from 'iconoir-react';
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { HeaderSlotContext } from './components/HeaderSlot';
+import { cn, ui } from './lib/ui';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { StatusPage } from './pages/StatusPage';
+import { UploadPage } from './pages/UploadPage';
 
 export function App() {
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const { pathname } = useLocation();
+  const isAdmin = pathname.startsWith('/admin');
+
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <Link to="/" className="brand">
-            Videowand HSBI
+    <HeaderSlotContext.Provider value={headerSlot}>
+      <div className="flex min-h-dvh flex-col bg-black text-zinc-50 md:h-dvh md:overflow-hidden">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-black px-4 sm:gap-3">
+          <Link
+            to="/"
+            aria-label="Videowand HSBI"
+            title="Videowand HSBI"
+            className="flex h-8 min-w-8 shrink-0 items-center gap-2.5 text-[13px] font-semibold tracking-tight text-zinc-50"
+          >
+            <span className="size-2.5 rounded-[3px] bg-white" aria-hidden="true" />
+            <span className="hidden lg:inline">Videowand HSBI</span>
           </Link>
-          <nav className="topnav" aria-label="Hauptnavigation">
-            <Link to="/">Beitrag einreichen</Link>
-            <Link to="/admin">Admin</Link>
+
+          <nav className="flex shrink-0 items-center gap-1 lg:ml-2" aria-label="Hauptnavigation">
+            <Link
+              to="/"
+              aria-label="Beitrag einreichen"
+              title="Beitrag einreichen"
+              className={cn(
+                ui.ghost,
+                !isAdmin && pathname === '/' && 'bg-white/[0.08] text-white',
+              )}
+            >
+              <Upload className="size-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">Beitrag einreichen</span>
+            </Link>
+            <Link
+              to="/admin"
+              aria-label="Admin"
+              title="Admin"
+              className={cn(
+                ui.ghost,
+                isAdmin && 'bg-white/[0.08] text-white',
+              )}
+            >
+              <ShieldCheck className="size-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">Admin</span>
+            </Link>
           </nav>
+
+          <div ref={setHeaderSlot} className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2" />
+        </header>
+
+        <div className="flex min-h-0 flex-1 flex-col">
+          <Routes>
+            <Route path="/" element={<UploadPage />} />
+            <Route path="/beitrag/:id" element={<StatusPage />} />
+            <Route path="/admin" element={<AdminDashboardPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
         </div>
-      </header>
-      <Routes>
-        <Route path="/" element={<UploadPage />} />
-        <Route path="/beitrag/:id" element={<StatusPage />} />
-        <Route path="/admin" element={<AdminDashboardPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </div>
+      </div>
+    </HeaderSlotContext.Provider>
   );
 }

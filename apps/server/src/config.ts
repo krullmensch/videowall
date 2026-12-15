@@ -6,6 +6,8 @@ export interface InstagramServerConfig {
   appSecret: string;
   encryptionKey: string;
   publicBaseUrl: string;
+  /** Optional Facebook Login for Business configuration ID (enables Meta Unified Login on graph.facebook.com). */
+  configId?: string;
 }
 
 export interface ServerConfig {
@@ -40,7 +42,8 @@ function readInstagramConfig(env: NodeJS.ProcessEnv): InstagramServerConfig | nu
     throw new Error('PUBLIC_BASE_URL must be a valid https URL');
   }
   if (protocol !== 'https:') throw new Error('PUBLIC_BASE_URL must use https');
-  return { appId, appSecret, encryptionKey, publicBaseUrl };
+  const configId = env.IG_CONFIG_ID?.trim() || undefined;
+  return { appId, appSecret, encryptionKey, publicBaseUrl, ...(configId ? { configId } : {}) };
 }
 
 /** Read and validate server configuration from environment variables. */
