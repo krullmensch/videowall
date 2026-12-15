@@ -23,7 +23,6 @@ import {
 } from '@videowand/shared';
 import { Eye } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
-import { canPlayOriginalDirectly } from '../lib/browserPlayback';
 import { cn, ui } from '../lib/ui';
 import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
 import { PreviewProgressBar } from './PreviewProgressBar';
@@ -132,7 +131,7 @@ function ProcessingOverlay({
 }) {
   const polled = useVideoPreviewStatus(asset.id, { enabled: !active });
   const processing =
-    !canPlayOriginalDirectly(asset) && (active ? canvasProcessing : polled.status === 'processing');
+    active ? canvasProcessing : polled.status === 'processing';
   if (!processing) return null;
   const progress = active ? canvasProgress : polled.progress;
   return (
@@ -312,9 +311,7 @@ export function WallPreviewCanvas({
           });
 
           setVideoStatus(asset.id, 'loading');
-          // Kann der Browser das Original (z. B. iPhone-MOV in Safari) selbst abspielen, nicht auf die H.264-Kopie warten.
-          // Schlägt das fehl, greift der error-Listener und fragt die Server-Vorschau ab.
-          v.src = canPlayOriginalDirectly(asset) ? assetFileUrl(asset.id) : assetVideoPreviewUrl(asset.id);
+          v.src = assetVideoPreviewUrl(asset.id);
           el = v;
         } else {
           const img = new Image();
