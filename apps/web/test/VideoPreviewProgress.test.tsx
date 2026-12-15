@@ -61,9 +61,8 @@ describe('MediaLibrary Vorschau-Status', () => {
     expect(screen.getByText('Hochgeladen')).toBeInTheDocument();
     expect(screen.getByText('Vorschau wird konvertiert')).toBeInTheDocument();
     expect(screen.getByText(/Der Upload selbst ist schon fertig/)).toBeInTheDocument();
-    // jsdom kann kein MOV abspielen → einmaliger Hinweis auf Safari
+    // einmaliger Toast: Upload fertig, Konvertierung läuft
     expect(screen.getByText('Upload fertig – Vorschau wird konvertiert')).toBeInTheDocument();
-    expect(screen.getByText(/Safari spielt MOV/)).toBeInTheDocument();
     expect(screen.getByText('42 %')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: /Vorschau für v1.mov/ })).toHaveAttribute('aria-valuenow', '42');
 
@@ -195,22 +194,3 @@ describe('WallPreviewCanvas Vorschau-Overlay', () => {
   });
 });
 
-describe('browserPlayback', () => {
-  it('spielt MOV direkt ab und gibt keinen Browser-Hinweis, wenn der Browser QuickTime kann', async () => {
-    vi.resetModules();
-    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((mime: string) =>
-      mime === 'video/quicktime' ? 'maybe' : '',
-    );
-    const mod = await import('../src/lib/browserPlayback');
-    expect(mod.canPlayOriginalDirectly(videoAsset('s1'))).toBe(true);
-    expect(mod.fasterBrowserHint(videoAsset('s1'))).toBeNull();
-  });
-
-  it('gibt für MP4 keinen Hinweis und nutzt die Server-Vorschau', async () => {
-    vi.resetModules();
-    const mod = await import('../src/lib/browserPlayback');
-    const mp4 = { ...videoAsset('m1'), originalName: 'm1.mp4', mimeType: 'video/mp4' };
-    expect(mod.canPlayOriginalDirectly(mp4)).toBe(false);
-    expect(mod.fasterBrowserHint(mp4)).toBeNull();
-  });
-});
