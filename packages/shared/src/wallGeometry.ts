@@ -97,9 +97,47 @@ export interface ClipLayout {
   wallRect: Rect;
   clipRect: Rect;
   fitRect: Rect;
+  /** Unrotated placement of the scaled media (after `versatz` and `verschiebung`). */
   destRect: Rect;
+  /** Axis-aligned bounding box of `destRect` rotated by `drehung` around its center (equals `destRect` for 0°). */
+  rotatedRect: Rect;
+  /** Normalized rotation in degrees (clockwise, -180..180). */
+  drehung: number;
   visibleRect: Rect | null;
   effectiveProjektion: ClipProjektion;
+}
+
+/** Normalizes an angle in degrees to the half-open range [-180, 180). Non-finite values become 0. */
+export function normalizeDrehung(deg: number | undefined): number {
+  if (deg === undefined || !Number.isFinite(deg)) return 0;
+  const n = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return Object.is(n, -0) ? 0 : n;
+}
+
+/** Axis-aligned bounding box of `rect` rotated by `deg` (clockwise) around its center. */
+export function rotatedBoundingRect(rect: Rect, deg: number): Rect {
+  const d = normalizeDrehung(deg);
+  if (d === 0) return { ...rect };
+  const rad = (d * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const width = rect.width * cos + rect.height * sin;
+  const height = rect.width * sin + rect.height * cos;
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  return { x: cx - width / 2, y: cy - height / 2, width, height };
+}
+
+/** True when wall point (px, py) lies inside `rect` rotated by `deg` around its center. */
+export function pointInRotatedRect(px: number, py: number, rect: Rect, deg: number): boolean {
+  const rad = (-normalizeDrehung(deg) * Math.PI) / 180;
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const dx = px - cx;
+  const dy = py - cy;
+  const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+  const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+  return Math.abs(lx) <= rect.width / 2 && Math.abs(ly) <= rect.height / 2;
 }
 
 /**
@@ -107,7 +145,8 @@ export interface ClipLayout {
  * so canvas preview and ffmpeg worker share identical geometry.
  */
 export function resolveClipLayout(
-  clip: Pick<Clip, 'bereich' | 'einpassung' | 'versatz' | 'projektion'>,
+  clip: Pick<Clip, 'bereich' | 'einpassung' | 'versatz' | 'projektion'> &
+    Partial<Pick<Clip, 'verschiebung' | 'drehung'>>,
   source: Size,
   bezelPx: number = DEFAULT_BEZEL_PX,
 ): ClipLayout {
@@ -120,12 +159,17 @@ export function resolveClipLayout(
   const effectiveProjektion: ClipProjektion =
     clip.bereich === 'alle' ? 'wand' : (clip.projektion ?? 'monitor');
   const fitRect = effectiveProjektion === 'wand' ? wallRect : clipRect;
-  const destRect = computeFitRect(source, fitRect, clip.einpassung, clip.versatz);
+  const fitted = computeFitRect(source, fitRect, clip.einpassung, clip.versatz);
+  const dx = Number.isFinite(clip.verschiebung?.x) ? clip.verschiebung!.x : 0;
+  const dy = Number.isFinite(clip.verschiebung?.y) ? clip.verschiebung!.y : 0;
+  const destRect: Rect = dx === 0 && dy === 0 ? fitted : { ...fitted, x: fitted.x + dx, y: fitted.y + dy };
+  const drehung = normalizeDrehung(clip.drehung);
+  const rotatedRect = rotatedBoundingRect(destRect, drehung);
 
-  const left = Math.max(clipRect.x, destRect.x);
-  const top = Math.max(clipRect.y, destRect.y);
-  const right = Math.min(clipRect.x + clipRect.width, destRect.x + destRect.width);
-  const bottom = Math.min(clipRect.y + clipRect.height, destRect.y + destRect.height);
+  const left = Math.max(clipRect.x, rotatedRect.x);
+  const top = Math.max(clipRect.y, rotatedRect.y);
+  const right = Math.min(clipRect.x + clipRect.width, rotatedRect.x + rotatedRect.width);
+  const bottom = Math.min(clipRect.y + clipRect.height, rotatedRect.y + rotatedRect.height);
   const width = right - left;
   const height = bottom - top;
 
@@ -134,6 +178,8 @@ export function resolveClipLayout(
     clipRect,
     fitRect,
     destRect,
+    rotatedRect,
+    drehung,
     visibleRect: width > 0 && height > 0 ? { x: left, y: top, width, height } : null,
     effectiveProjektion,
   };

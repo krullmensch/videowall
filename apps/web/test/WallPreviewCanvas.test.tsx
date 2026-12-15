@@ -1,0 +1,231 @@
+import { createEvent, fireEvent, render, screen } from '@testing-library/react';
+import type { Asset, Clip, Timeline } from '@videowand/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TimelineEditor } from '../src/components/TimelineEditor';
+import {
+  WallPreviewCanvas,
+  angleAround,
+  clientToWall,
+  dropZoneAt,
+  rotationFromDrag,
+} from '../src/components/WallPreviewCanvas';
+
+function asset(id: string, breite = 1080, hoehe = 1920): Asset {
+  return {
+    id,
+    beitragId: 'b1',
+    originalName: `${id}.png`,
+    typ: 'bild',
+    mimeType: 'image/png',
+    breite,
+    hoehe,
+    groesseBytes: 1000,
+    pfad: `/x/${id}`,
+    erstelltAm: '2026-01-01T00:00:00Z',
+  };
+}
+
+// Wall with bezel 99 = 3438 x 1920; mock the stage at 1/2 scale -> 1719 x 960 client px.
+const STAGE = { left: 0, top: 0, width: 1719, height: 960, right: 1719, bottom: 960, x: 0, y: 0, toJSON: () => ({}) };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+type EventName = 'dragOver' | 'drop' | 'pointerDown' | 'pointerMove' | 'pointerUp';
+
+/** jsdom lacks DragEvent/PointerEvent coordinates, so define them explicitly on the created event. */
+function fire(target: Element | Window, name: EventName, props: Record<string, unknown> = {}) {
+  const event = createEvent[name](target);
+  for (const [key, value] of Object.entries({ button: 0, shiftKey: false, ...props })) {
+    Object.defineProperty(event, key, { configurable: true, value });
+  }
+  fireEvent(target, event);
+}
+
+function mockStageRect() {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(STAGE as DOMRect);
+}
+
+describe('WallPreviewCanvas helpers', () => {
+  it('maps client coordinates to wall pixels', () => {
+    expect(clientToWall(859.5, 480, STAGE, { width: 3438, height: 1920 })).toEqual({ x: 1719, y: 960 });
+  });
+
+  it('splits the middle screen into "alle" (top) and monitor 2 (bottom)', () => {
+    expect(dropZoneAt(0.1, 0.2)).toBe(1);
+    expect(dropZoneAt(0.1, 0.9)).toBe(1);
+    expect(dropZoneAt(0.5, 0.2)).toBe('alle');
+    expect(dropZoneAt(0.5, 0.8)).toBe(2);
+    expect(dropZoneAt(0.9, 0.2)).toBe(3);
+  });
+
+  it('computes clockwise drag rotation with normalization and optional snapping', () => {
+    const c = { x: 0, y: 0 };
+    expect(angleAround(c, { x: 0, y: 10 })).toBeCloseTo(90, 6);
+    expect(rotationFromDrag(0, -90, 0)).toBe(90);
+    expect(rotationFromDrag(170, 0, 30)).toBe(-160);
+    expect(rotationFromDrag(0, 0, 37, true)).toBe(30);
+  });
+});
+
+describe('WallPreviewCanvas interactions', () => {
+  it('no longer offers a "Raster" toggle', () => {
+    render(
+      <WallPreviewCanvas bezelPx={99} timeline={{ version: 1, clips: [] }} assets={[]} currentTime={0} playing={false} />,
+    );
+    expect(screen.queryByRole('button', { name: /Raster/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Ghost/ })).toBeInTheDocument();
+  });
+
+  it('shows labelled drop zones and drops onto all screens from the top of the middle screen', () => {
+    mockStageRect();
+    const onDrop = vi.fn();
+    render(
+      <WallPreviewCanvas
+        bezelPx={99}
+        timeline={{ version: 1, clips: [] }}
+        assets={[asset('a1')]}
+        currentTime={0}
+        playing={false}
+        onDropAssetOnMonitor={onDrop}
+      />,
+    );
+    const stage = screen.getByRole('img', { name: /Vorschau der Videowand/ }).parentElement!;
+    const dataTransfer = {
+      types: ['application/x-videowand-asset'],
+      getData: () => 'a1',
+    };
+
+    fire(stage, 'dragOver', { clientX: 860, clientY: 100, dataTransfer });
+    const zones = screen.getByTestId('wall-drop-zones');
+    expect(zones).toHaveTextContent('Alle 3 Screens');
+    expect(zones).toHaveTextContent('Nur Monitor 2');
+    expect(zones.querySelector('[data-active="true"]')).toHaveAttribute('data-drop-zone', 'alle');
+
+    fire(stage, 'dragOver', { clientX: 860, clientY: 800, dataTransfer });
+    expect(zones.querySelector('[data-active="true"]')).toHaveAttribute('data-drop-zone', '2');
+
+    fire(stage, 'drop', { clientX: 860, clientY: 100, dataTransfer });
+    expect(onDrop).toHaveBeenCalledWith('a1', 'alle');
+    fire(stage, 'drop', { clientX: 860, clientY: 900, dataTransfer });
+    expect(onDrop).toHaveBeenLastCalledWith('a1', 2);
+    fire(stage, 'drop', { clientX: 100, clientY: 100, dataTransfer });
+    expect(onDrop).toHaveBeenLastCalledWith('a1', 1);
+  });
+
+  it('moves the clip under the pointer by updating verschiebung in wall pixels', () => {
+    mockStageRect();
+    const clip: Clip = {
+      id: 'c1',
+      assetId: 'a1',
+      bereich: 1,
+      projektion: 'monitor',
+      start: 0,
+      dauer: 10,
+      einpassung: 'füllen',
+    };
+    const timeline: Timeline = { version: 1, clips: [clip] };
+    const onUpdate = vi.fn();
+    const onSelect = vi.fn();
+    render(
+      <WallPreviewCanvas
+        bezelPx={99}
+        timeline={timeline}
+        assets={[asset('a1')]}
+        currentTime={1}
+        playing={false}
+        onUpdateClip={onUpdate}
+        onSelectClip={onSelect}
+      />,
+    );
+    const layer = screen.getByTestId('wall-interaction-layer');
+    // Monitor 1 spans client x 0..540; press in its centre and drag 50 px right / 20 px down (= 100 / 40 wall px)
+    fire(layer, 'pointerDown', { clientX: 270, clientY: 480, button: 0 });
+    expect(onSelect).toHaveBeenCalledWith('c1');
+    fire(window, 'pointerMove', { clientX: 320, clientY: 500 });
+    fire(window, 'pointerUp');
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...clip, verschiebung: { x: 100, y: 40 } });
+
+    // Click on empty monitor 3 clears the selection
+    fire(layer, 'pointerDown', { clientX: 1500, clientY: 480, button: 0 });
+    expect(onSelect).toHaveBeenLastCalledWith(null);
+  });
+
+  it('rotates the selected clip via the rotate handle', () => {
+    mockStageRect();
+    const clip: Clip = { id: 'c1', assetId: 'a1', bereich: 'alle', start: 0, dauer: 10, einpassung: 'einpassen' };
+    const onUpdate = vi.fn();
+    render(
+      <WallPreviewCanvas
+        bezelPx={99}
+        timeline={{ version: 1, clips: [clip] }}
+        assets={[asset('a1')]}
+        currentTime={0}
+        playing={false}
+        selectedClipId="c1"
+        onUpdateClip={onUpdate}
+      />,
+    );
+    // Clip centre is the wall centre (client 859.5, 480); drag from straight above to straight right = +90°
+    fire(screen.getByRole('button', { name: 'Clip drehen' }), 'pointerDown', { clientX: 859.5, clientY: 0, button: 0 });
+    fire(window, 'pointerMove', { clientX: 1300, clientY: 480 });
+    fire(window, 'pointerUp');
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...clip, drehung: 90 });
+  });
+
+  it('keeps the rotate handle on the wall for an oversized portrait clip filling all screens', () => {
+    const clip: Clip = { id: 'c1', assetId: 'a1', bereich: 'alle', start: 0, dauer: 10, einpassung: 'füllen' };
+    render(
+      <WallPreviewCanvas
+        bezelPx={99}
+        timeline={{ version: 1, clips: [clip] }}
+        assets={[asset('a1')]}
+        currentTime={0}
+        playing={false}
+        selectedClipId="c1"
+        onUpdateClip={vi.fn()}
+      />,
+    );
+    const box = screen.getByTestId('wall-selection');
+    const boxTop = (parseFloat(box.style.top) / 100) * 1920;
+    const boxHeight = (parseFloat(box.style.height) / 100) * 1920;
+    expect(boxTop).toBeLessThan(-2000);
+    const handle = screen.getByRole('button', { name: 'Clip drehen' });
+    const handleY = boxTop + (parseFloat(handle.style.top) / 100) * boxHeight;
+    expect(handleY).toBeGreaterThan(0);
+    expect(handleY).toBeLessThan(1920);
+  });
+
+  it('keeps inspector coordinates and degree input in sync with the clip', () => {
+    const clip: Clip = {
+      id: 'c1',
+      assetId: 'a1',
+      bereich: 1,
+      projektion: 'monitor',
+      start: 0,
+      dauer: 10,
+      einpassung: 'füllen',
+      verschiebung: { x: 120, y: -30 },
+      drehung: 15,
+    };
+    const onChange = vi.fn();
+    render(
+      <TimelineEditor
+        timeline={{ version: 1, clips: [clip] }}
+        assets={[asset('a1')]}
+        bezelPx={99}
+        selectedClipId="c1"
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByLabelText('X (px)')).toHaveValue(120);
+    expect(screen.getByLabelText('Y (px)')).toHaveValue(-30);
+    expect(screen.getByLabelText('Drehung (°)')).toHaveValue(15);
+
+    fireEvent.change(screen.getByLabelText('Drehung (°)'), { target: { value: '200' } });
+    expect(onChange.mock.calls.at(-1)![0].clips[0].drehung).toBe(-160);
+    fireEvent.change(screen.getByLabelText('X (px)'), { target: { value: '-400' } });
+    expect(onChange.mock.calls.at(-1)![0].clips[0].verschiebung).toEqual({ x: -400, y: -30 });
+  });
+});

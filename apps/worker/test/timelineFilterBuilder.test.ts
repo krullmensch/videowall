@@ -201,6 +201,45 @@ describe('buildBeitragFilterPlan', () => {
     expect(plan.filterComplex).toContain('[base2][clip2]overlay=x=2358:y=0');
   });
 
+  it('applies verschiebung as a wall-pixel translation and keeps legacy chains free of rotate', () => {
+    const portrait = makeAsset({ id: 'p1', typ: 'bild', breite: 1080, hoehe: 1920 });
+    const job = makeJob({
+      assets: [portrait],
+      timeline: {
+        version: 1,
+        clips: [
+          { id: 'c1', assetId: 'p1', bereich: 1, projektion: 'monitor', start: 0, dauer: 1, einpassung: 'füllen', verschiebung: { x: 300, y: -200 } },
+          { id: 'c2', assetId: 'p1', bereich: 2, projektion: 'monitor', start: 0, dauer: 1, einpassung: 'füllen', drehung: 0 },
+        ],
+      },
+    });
+    const { plan } = buildBeitragFilterPlan(job, new Map([['p1', '/tmp/p1.png']]));
+    // Shifted right by 300 and up by 200: visible part is 780x1720 taken from (0,200) and placed at (300,0)
+    expect(plan.filterComplex).toContain('[0:v]scale=1080:1920,format=rgba,crop=780:1720:0:200,fps=30');
+    expect(plan.filterComplex).toContain('[base0][clip0]overlay=x=300:y=0');
+    expect(plan.filterComplex).toContain('[1:v]scale=1080:1920,format=rgba,fps=30');
+    expect(plan.filterComplex).not.toContain('rotate=');
+  });
+
+  it('inserts a transparent rotate filter and crops against the rotated bounding box', () => {
+    const land = makeAsset({ id: 'l1', typ: 'bild', breite: 1000, hoehe: 500 });
+    const job = makeJob({
+      assets: [land],
+      timeline: {
+        version: 1,
+        clips: [
+          // einpassen on monitor 2: 1080x540 centered at (1719, 960); rotated 90° -> 540x1080 box at (1449, 420)
+          { id: 'c1', assetId: 'l1', bereich: 2, projektion: 'monitor', start: 0, dauer: 1, einpassung: 'einpassen', drehung: 90 },
+        ],
+      },
+    });
+    const { plan } = buildBeitragFilterPlan(job, new Map([['l1', '/tmp/l1.png']]));
+    expect(plan.filterComplex).toContain(
+      '[0:v]scale=1080:540,format=rgba,rotate=a=1.570796:ow=540:oh=1080:c=black@0,fps=30',
+    );
+    expect(plan.filterComplex).toContain('[base0][clip0]overlay=x=1449:y=420');
+  });
+
   it('skips input and filter when a wand contain clip is completely outside the target monitor', () => {
     const portrait = makeAsset({ id: 'p1', typ: 'bild', breite: 1080, hoehe: 1920 });
     const job = makeJob({
@@ -309,6 +348,70 @@ describe.skipIf(!toolsAvailable)('real ffmpeg timeline render', () => {
     expect(rAll).toBeGreaterThan(200);
     expect(gAll).toBeLessThan(50);
   }, 120_000);
+
+  it('rotates clockwise like the canvas preview and fills uncovered corners with black', async () => {
+    // 1000x500 image: left half red, right half green
+    const halfPng = join(root, 'half.png');
+    const w = 1000;
+    const h = 500;
+    const raw = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 3;
+        if (x < w / 2) {
+          raw[off] = 240; raw[off + 1] = 20; raw[off + 2] = 20;
+        } else {
+          raw[off] = 20; raw[off + 1] = 240; raw[off + 2] = 20;
+        }
+      }
+    }
+    await sharp(raw, { raw: { width: w, height: h, channels: 3 } }).png().toFile(halfPng);
+
+    const job = makeJob({
+      bezelPx: 99,
+      fps: 30,
+      assets: [makeAsset({ id: 'half', typ: 'bild', breite: w, hoehe: h })],
+      timeline: {
+        version: 1,
+        clips: [
+          // Monitor 2, einpassen: 1080x540 centered on monitor 2, rotated 90° clockwise -> red half on top
+          { id: 'c1', assetId: 'half', bereich: 2, projektion: 'monitor', start: 0, dauer: 0.5, einpassung: 'einpassen', drehung: 90 },
+          // Monitor 1, 45°: bounding-box corners must stay black (transparent fill)
+          { id: 'c2', assetId: 'half', bereich: 1, projektion: 'monitor', start: 0, dauer: 0.5, einpassung: 'einpassen', drehung: 45 },
+        ],
+      },
+    });
+    const { plan, durationSec } = buildBeitragFilterPlan(job, new Map([['half', halfPng]]));
+    const outPath = join(root, 'rotated.mp4');
+    await runFfmpegRender({
+      ffmpegBin: 'ffmpeg',
+      ffprobeBin: 'ffprobe',
+      encoder: 'libx264',
+      threads: 2,
+      useTaskPolicy: false,
+      fps: job.fps,
+      plan,
+      durationSec,
+      outputPath: outPath,
+    });
+
+    // Output monitor 2 spans x 1080..2160 (bezels removed); centre column x = 1620
+    const [rTop, gTop] = samplePixel(outPath, 0.2, 1620, 960 - 300);
+    expect(rTop).toBeGreaterThan(200);
+    expect(gTop).toBeLessThan(60);
+    const [rBot, gBot] = samplePixel(outPath, 0.2, 1620, 960 + 300);
+    expect(gBot).toBeGreaterThan(200);
+    expect(rBot).toBeLessThan(60);
+    // Outside the rotated 540 px wide strip stays black
+    const [rOut, gOut, bOut] = samplePixel(outPath, 0.2, 1620 + 400, 960);
+    expect(rOut + gOut + bOut).toBeLessThan(30);
+
+    // Monitor 1 at 45°: box ~1145x1145 centred at (540, 960); its top-left corner region is fill area
+    const [rC, gC, bC] = samplePixel(outPath, 0.2, 540 - 450, 960 - 450);
+    expect(rC + gC + bC).toBeLessThan(30);
+    const [rMid, gMid] = samplePixel(outPath, 0.2, 540, 960);
+    expect(Math.max(rMid, gMid)).toBeGreaterThan(200);
+  }, 60_000);
 
   it('renders an empty timeline with bezelPx=0 to 3240x1920 black video', async () => {
     const job = makeJob({ bezelPx: 0, timeline: { version: 1, clips: [] } });
