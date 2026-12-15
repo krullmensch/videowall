@@ -630,7 +630,6 @@ export function WallPreviewCanvas({
   const hasErrorVideo = !hasProcessingVideo && timelineVideoIds.some((id) => videoStatuses[id] === 'error');
 
   // Ein Overlay pro Video der Timeline über dem Bereich seines (bevorzugt aktiven) Clips; sichtbar nur während der Proxy-Erstellung.
-  const pct = (v: number, total: number) => `${(v / total) * 100}%`;
   const overlayRects = monitorRects(bezelPx);
   const isActiveClip = (c: { start: number; dauer: number }) => currentTime >= c.start && currentTime < c.start + c.dauer;
   const processingOverlays = timelineVideoIds.map((assetId) => {
