@@ -1,32 +1,15 @@
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { computeTimelineDuration, validateTimeline } from '@videowand/shared';
 import type { Beitrag, BeitragDetailResponse, Timeline } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
+import { streamFileWithRange } from './mediaUtil.js';
 
 const toDetail = ({ assets, ...beitrag }: BeitragMitAssets): BeitragDetailResponse => ({ beitrag, assets });
 const isEditable = (status: Beitrag['status']): boolean => status === 'entwurf' || status === 'eingereicht';
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
 const NOT_EDITABLE = { error: 'Beitrag kann nicht mehr bearbeitet werden.' };
-
-function parseRange(header: string, size: number): { start: number; end: number } | null {
-  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!m || (m[1] === '' && m[2] === '')) return null;
-  let start: number;
-  let end: number;
-  if (m[1] === '') {
-    const suffix = Number(m[2]);
-    if (suffix <= 0) return null;
-    start = Math.max(0, size - suffix);
-    end = size - 1;
-  } else {
-    start = Number(m[1]);
-    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
-  }
-  if (start >= size || start > end) return null;
-  return { start, end };
-}
 
 function removeFile(ctx: AppContext, pfad: string): void {
   try { ctx.storage.deleteFile(pfad); } catch { /* already missing */ }
@@ -104,7 +87,10 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     const existing = ctx.beitraege.findById(id);
     if (!existing) return reply.code(404).send(NOT_FOUND);
     if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
-    for (const a of existing.assets) removeFile(ctx, a.pfad);
+    for (const a of existing.assets) {
+      removeFile(ctx, a.pfad);
+      ctx.videoPreviews.cancelAndDelete(a.id);
+    }
     ctx.beitraege.deleteById(id);
     return { ok: true };
   });
@@ -120,6 +106,7 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
       return reply.code(409).send({ error: 'Datei wird noch in der Timeline verwendet.' });
     }
     removeFile(ctx, asset.pfad);
+    ctx.videoPreviews.cancelAndDelete(assetId);
     ctx.beitraege.deleteAsset(assetId);
     return { ok: true };
   });
@@ -130,19 +117,36 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     if (!asset) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
     let resolved: string;
     try { resolved = ctx.storage.resolveAssetPath(asset.pfad); } catch { return reply.code(404).send({ error: 'Datei nicht gefunden.' }); }
+    return streamFileWithRange(resolved, asset.mimeType, request, reply);
+  });
+
+  app.get('/api/assets/:assetId/preview', async (request, reply) => {
+    const { assetId } = request.params as { assetId: string };
+    const asset = ctx.beitraege.findAssetById(assetId);
+    if (!asset) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    let resolved: string;
+    try { resolved = ctx.storage.resolveAssetPath(asset.pfad); } catch { return reply.code(404).send({ error: 'Datei nicht gefunden.' }); }
     if (!existsSync(resolved)) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
-    const size = statSync(resolved).size;
-    reply.header('Accept-Ranges', 'bytes').header('Content-Type', asset.mimeType);
-    const rangeHeader = request.headers.range;
-    if (rangeHeader) {
-      const range = parseRange(rangeHeader, size);
-      if (!range) return reply.code(416).header('Content-Range', `bytes */${size}`).send();
-      return reply.code(206)
-        .header('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
-        .header('Content-Length', range.end - range.start + 1)
-        .send(createReadStream(resolved, { start: range.start, end: range.end }));
+    const state = await ctx.videoPreviews.resolvePreview(asset);
+    if (state.status === 'processing') {
+      return reply.code(202).header('Cache-Control', 'no-store').send(request.method === 'HEAD' ? undefined : { status: 'processing' });
     }
-    return reply.code(200).header('Content-Length', size).send(createReadStream(resolved));
+    const path = state.status === 'failed' ? state.fallbackPath : state.path;
+    const mimeType = state.status === 'failed' ? state.fallbackMimeType : state.mimeType;
+    return streamFileWithRange(path, mimeType, request, reply, {
+      cacheControl: state.status === 'failed' ? 'no-store' : 'private, max-age=3600',
+    });
+  });
+
+  app.get('/api/assets/:assetId/poster', async (request, reply) => {
+    const { assetId } = request.params as { assetId: string };
+    const asset = ctx.beitraege.findAssetById(assetId);
+    if (!asset || asset.typ !== 'video') return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    const posterPath = await ctx.videoPreviews.resolvePoster(asset);
+    if (!posterPath || !existsSync(posterPath)) return reply.code(404).send({ error: 'Vorschau nicht gefunden.' });
+    return streamFileWithRange(posterPath, 'image/jpeg', request, reply, {
+      cacheControl: 'private, max-age=3600',
+    });
   });
 
   app.get('/api/beitraege/:id/preview', async (request, reply) => {

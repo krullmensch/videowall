@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestApp } from './helpers.js';
@@ -109,5 +109,68 @@ describe('tus uploads', () => {
     });
     expect(res.status).toBe(201);
     expect(res.headers.get('location')).toMatch(/^https:\/\/wall\.example\.org\/api\/uploads\//);
+  });
+
+  it('generates an H.264 MP4 preview and JPEG poster for HEVC .mov while keeping original intact', async () => {
+    const mov = join(t.tempDir, 'screen.mov');
+    execFileSync(
+      'ffmpeg',
+      ['-y', '-f', 'lavfi', '-i', 'color=c=green:s=320x240:d=0.5', '-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p', mov],
+      { stdio: 'ignore' },
+    );
+    const buf = readFileSync(mov);
+    const id = draft();
+    const created = await create(id, 'screen.mov', buf.length);
+    expect(created.status).toBe(201);
+    const res = await patch(location(created), 0, buf);
+    expect(res.status).toBe(204);
+    const assetId = res.headers.get('x-asset-id');
+    expect(assetId).toBeTruthy();
+
+    const origRes = await fetch(`${base}/api/assets/${assetId}/file`);
+    expect(origRes.status).toBe(200);
+    expect(origRes.headers.get('content-type')).toBe('video/quicktime');
+    expect(Buffer.from(await origRes.arrayBuffer()).equals(buf)).toBe(true);
+
+    const posterRes = await fetch(`${base}/api/assets/${assetId}/poster`);
+    expect(posterRes.status).toBe(200);
+    expect(posterRes.headers.get('content-type')).toBe('image/jpeg');
+    const posterBuf = Buffer.from(await posterRes.arrayBuffer());
+    expect(posterBuf[0]).toBe(0xff);
+    expect(posterBuf[1]).toBe(0xd8);
+    expect(posterBuf[2]).toBe(0xff);
+
+    let previewRes: Response | null = null;
+    for (let i = 0; i < 40; i++) {
+      previewRes = await fetch(`${base}/api/assets/${assetId}/preview`);
+      if (previewRes.status === 200) break;
+      expect(previewRes.status).toBe(202);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    expect(previewRes?.status).toBe(200);
+    expect(previewRes?.headers.get('content-type')).toBe('video/mp4');
+
+    const proxyOut = join(t.tempDir, 'out.mp4');
+    writeFileSync(proxyOut, Buffer.from(await previewRes!.arrayBuffer()));
+    const probeJson = execFileSync(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'stream=codec_name,pix_fmt', '-of', 'json', proxyOut],
+      { encoding: 'utf8' },
+    );
+    const parsed = JSON.parse(probeJson) as { streams: Array<{ codec_name: string; pix_fmt: string }> };
+    expect(parsed.streams[0]).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p' });
+
+    const assetRecord = t.app.ctx.beitraege.findAssetById(assetId!)!;
+    const proxyPath = t.app.ctx.storage.videoPreviewPath(assetId!);
+    const posterPath = t.app.ctx.storage.videoPosterPath(assetId!);
+    expect(existsSync(assetRecord.pfad)).toBe(true);
+    expect(existsSync(proxyPath)).toBe(true);
+    expect(existsSync(posterPath)).toBe(true);
+
+    const delRes = await fetch(`${base}/api/beitraege/${id}/assets/${assetId}`, { method: 'DELETE' });
+    expect(delRes.status).toBe(200);
+    expect(existsSync(assetRecord.pfad)).toBe(false);
+    expect(existsSync(proxyPath)).toBe(false);
+    expect(existsSync(posterPath)).toBe(false);
   });
 });

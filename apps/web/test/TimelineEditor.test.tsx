@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Asset, Timeline } from '@videowand/shared';
 import { describe, expect, it, vi } from 'vitest';
@@ -262,5 +262,119 @@ describe('TimelineEditor', () => {
     expect(canvas).not.toBeNull();
     expect(canvas).toHaveAttribute('width', '1920');
     expect(container.querySelector('.max-w-4xl')).toBeNull();
+  });
+
+  it('zeigt Poster-Fallback und lädt Vorschau nach bei 202→200 auf /preview', async () => {
+    vi.useFakeTimers();
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origCreateElement = document.createElement.bind(document);
+    const origImage = globalThis.Image;
+    const createdVideos: HTMLVideoElement[] = [];
+    const createdImages: HTMLImageElement[] = [];
+
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      beginPath: vi.fn(),
+      rect: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
+      strokeRect: vi.fn(),
+      fillText: vi.fn(),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'top',
+    };
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tag, options);
+      if (tag === 'video') {
+        createdVideos.push(el as HTMLVideoElement);
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    globalThis.Image = class extends origImage {
+      constructor() {
+        super();
+        createdImages.push(this);
+      }
+    } as typeof Image;
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    try {
+      const videoAsset = asset('v1', 'video', 15);
+      const timeline: Timeline = {
+        version: 1,
+        clips: [{ id: 'c1', assetId: 'v1', bereich: 1, projektion: 'monitor', start: 0, dauer: 5, einpassung: 'füllen' }],
+      };
+      render(
+        <WallPreviewCanvas
+          bezelPx={99}
+          timeline={timeline}
+          assets={[videoAsset]}
+          currentTime={0}
+          playing={false}
+        />,
+      );
+
+      expect(createdVideos).toHaveLength(1);
+      expect(createdVideos[0]!.src).toContain('/api/assets/v1/preview');
+
+      await act(async () => {
+        fireEvent.error(createdVideos[0]!);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenLastCalledWith('/api/assets/v1/preview', { method: 'HEAD', cache: 'no-store' });
+      expect(screen.getByTestId('video-preview-processing')).toBeInTheDocument();
+
+      expect(createdImages).toHaveLength(1);
+      const posterImg = createdImages[0]!;
+      expect(posterImg.src).toContain('/api/assets/v1/poster');
+      Object.defineProperty(posterImg, 'complete', { configurable: true, get: () => true });
+      Object.defineProperty(posterImg, 'naturalWidth', { configurable: true, get: () => 320 });
+
+      await act(async () => {
+        fireEvent.load(posterImg);
+      });
+      expect(mockCtx.drawImage).toHaveBeenCalledWith(posterImg, expect.any(Number), expect.any(Number), expect.any(Number), expect.any(Number));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(createdVideos[0]!.src).toContain('/api/assets/v1/preview?v=');
+
+      await act(async () => {
+        fireEvent(createdVideos[0]!, new Event('loadeddata'));
+      });
+      expect(screen.queryByTestId('video-preview-processing')).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+      createSpy.mockRestore();
+      globalThis.Image = origImage;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      vi.useRealTimers();
+    }
   });
 });

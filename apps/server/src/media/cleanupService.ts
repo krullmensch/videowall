@@ -30,7 +30,12 @@ export function runCleanup(ctx: AppContext): AdminCleanupResult {
 
   const draftCutoffIso = new Date(nowMs - DRAFT_RETENTION_MS).toISOString();
   for (const draft of ctx.beitraege.listOldDrafts(draftCutoffIso)) {
-    for (const asset of draft.assets) removeTrackedFile(asset.pfad);
+    for (const asset of draft.assets) {
+      removeTrackedFile(asset.pfad);
+      removeTrackedFile(ctx.storage.videoPreviewPath(asset.id));
+      removeTrackedFile(ctx.storage.videoPosterPath(asset.id));
+      ctx.videoPreviews.cancelAndDelete(asset.id);
+    }
     const preview = ctx.storage.findPreview(draft.id);
     if (preview) removeTrackedFile(preview.path);
     const rendered = ctx.beitraege.getRenderedPath(draft.id);
@@ -42,7 +47,12 @@ export function runCleanup(ctx: AppContext): AdminCleanupResult {
 
   const rejectedCutoffIso = new Date(nowMs - REJECTED_RETENTION_MS).toISOString();
   for (const item of ctx.beitraege.listOldRejectedWithAssets(rejectedCutoffIso)) {
-    for (const asset of item.assets) removeTrackedFile(asset.pfad);
+    for (const asset of item.assets) {
+      removeTrackedFile(asset.pfad);
+      removeTrackedFile(ctx.storage.videoPreviewPath(asset.id));
+      removeTrackedFile(ctx.storage.videoPosterPath(asset.id));
+      ctx.videoPreviews.cancelAndDelete(asset.id);
+    }
     const preview = ctx.storage.findPreview(item.id);
     if (preview) removeTrackedFile(preview.path);
     const rendered = ctx.beitraege.getRenderedPath(item.id);

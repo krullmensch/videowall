@@ -5,14 +5,18 @@ export class MediaStorage {
   readonly uploadsDir: string;
   readonly assetsDir: string;
   readonly previewsDir: string;
+  readonly videoPreviewsDir: string;
   readonly instagramDir: string;
   readonly renderedDir: string;
 
   constructor(readonly dataDir: string) {
-    for (const name of ['uploads', 'assets', 'previews', 'instagram', 'rendered']) mkdirSync(resolve(dataDir, name), { recursive: true });
+    for (const name of ['uploads', 'assets', 'previews', 'video-previews', 'instagram', 'rendered']) {
+      mkdirSync(resolve(dataDir, name), { recursive: true });
+    }
     this.uploadsDir = realpathSync(resolve(dataDir, 'uploads'));
     this.assetsDir = realpathSync(resolve(dataDir, 'assets'));
     this.previewsDir = realpathSync(resolve(dataDir, 'previews'));
+    this.videoPreviewsDir = realpathSync(resolve(dataDir, 'video-previews'));
     this.instagramDir = realpathSync(resolve(dataDir, 'instagram'));
     this.renderedDir = realpathSync(resolve(dataDir, 'rendered'));
   }
@@ -26,6 +30,8 @@ export class MediaStorage {
 
   uploadPath(name: string): string { return join(this.uploadsDir, this.safeName(name)); }
   assetPath(name: string): string { return join(this.assetsDir, this.safeName(name)); }
+  videoPreviewPath(assetId: string): string { return join(this.videoPreviewsDir, `${this.safeName(assetId)}.mp4`); }
+  videoPosterPath(assetId: string): string { return join(this.videoPreviewsDir, `${this.safeName(assetId)}.jpg`); }
   renderedPath(beitragId: string): string { return join(this.renderedDir, `${this.safeName(beitragId)}.mp4`); }
   previewPath(id: string, mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'): string {
     return join(this.previewsDir, `${this.safeName(id)}.${mimeType === 'image/png' ? 'png' : 'jpg'}`);
@@ -70,7 +76,14 @@ export class MediaStorage {
   }
 
   deleteFile(path: string): void {
-    const target = this.resolveFile(path, [this.uploadsDir, this.assetsDir, this.previewsDir, this.instagramDir, this.renderedDir]);
+    const target = this.resolveFile(path, [
+      this.uploadsDir,
+      this.assetsDir,
+      this.previewsDir,
+      this.videoPreviewsDir,
+      this.instagramDir,
+      this.renderedDir,
+    ]);
     if (existsSync(target)) {
       if (!lstatSync(target).isFile()) throw new Error('Ungültiger Medienpfad.');
       unlinkSync(target);
@@ -110,6 +123,13 @@ export class MediaStorage {
       if (entry.isDirectory()) return total + measure(path);
       return total + (entry.isFile() ? statSync(path).size : 0);
     }, 0);
-    return [this.uploadsDir, this.assetsDir, this.previewsDir, this.instagramDir, this.renderedDir].reduce((total, dir) => total + measure(dir), 0);
+    return [
+      this.uploadsDir,
+      this.assetsDir,
+      this.previewsDir,
+      this.videoPreviewsDir,
+      this.instagramDir,
+      this.renderedDir,
+    ].reduce((total, dir) => total + measure(dir), 0);
   }
 }

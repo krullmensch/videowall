@@ -8,7 +8,7 @@ import {
   type Timeline,
 } from '@videowand/shared';
 import { Eye, ViewGrid } from 'iconoir-react';
-import { assetFileUrl } from '../api/client';
+import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
 import { cn, ui } from '../lib/ui';
 
 export interface WallPreviewCanvasProps {
@@ -25,6 +25,7 @@ export interface WallPreviewCanvasProps {
 const INTERNAL_WIDTH = 1920;
 
 type Media = HTMLImageElement | HTMLVideoElement;
+type VideoPreviewStatus = 'loading' | 'processing' | 'ready' | 'error';
 
 export function formatTime(seconds: number): string {
   const safe = Math.max(0, seconds);
@@ -44,8 +45,15 @@ export function WallPreviewCanvas({
   onDropAssetOnMonitor,
 }: WallPreviewCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const videoHostRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<Map<string, Media>>(new Map());
+  const posterRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const pollTimersRef = useRef<Map<string, number>>(new Map());
+  const pollingActiveRef = useRef<Set<string>>(new Set());
+  const reloadCountRef = useRef<Map<string, number>>(new Map());
+  const unmountedRef = useRef(false);
   const [mediaTick, setMediaTick] = useState(0);
+  const [videoStatuses, setVideoStatuses] = useState<Record<string, VideoPreviewStatus>>({});
   const [showGhost, setShowGhost] = useState(true);
   const [showGrid, setShowGrid] = useState(false);
   const [dropZone, setDropZone] = useState<ClipBereich | null>(null);
@@ -54,36 +62,146 @@ export function WallPreviewCanvas({
   const scale = INTERNAL_WIDTH / wall.width;
   const height = Math.round(wall.height * scale);
 
-  const getMedia = useCallback((asset: Asset): Media | null => {
-    const cache = mediaRef.current;
-    let el = cache.get(asset.id);
-    if (!el) {
-      if (asset.typ === 'video') {
-        const v = document.createElement('video');
-        v.muted = true;
-        v.playsInline = true;
-        v.preload = 'auto';
-        v.crossOrigin = 'anonymous';
-        v.addEventListener('loadeddata', () => setMediaTick((n) => n + 1));
-        v.addEventListener('seeked', () => setMediaTick((n) => n + 1));
-        v.src = assetFileUrl(asset.id);
-        el = v;
-      } else {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.addEventListener('load', () => setMediaTick((n) => n + 1));
-        img.src = assetFileUrl(asset.id);
-        el = img;
-      }
-      cache.set(asset.id, el);
-    }
-    return el;
+  const setVideoStatus = useCallback((assetId: string, status: VideoPreviewStatus) => {
+    if (unmountedRef.current) return;
+    setVideoStatuses((prev) => (prev[assetId] === status ? prev : { ...prev, [assetId]: status }));
   }, []);
+
+  const clearPollTimer = useCallback((assetId: string) => {
+    const id = pollTimersRef.current.get(assetId);
+    if (id !== undefined) {
+      window.clearTimeout(id);
+      pollTimersRef.current.delete(assetId);
+    }
+  }, []);
+
+  const ensurePoster = useCallback((assetId: string) => {
+    if (unmountedRef.current || posterRef.current.has(assetId)) return;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.addEventListener('load', () => {
+      if (!unmountedRef.current) setMediaTick((n) => n + 1);
+    });
+    img.src = assetVideoPosterUrl(assetId);
+    posterRef.current.set(assetId, img);
+  }, []);
+
+  const pollPreviewReady = useCallback(
+    async (assetId: string, video: HTMLVideoElement, attempt: number) => {
+      pollTimersRef.current.delete(assetId);
+      if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
+      if (pollingActiveRef.current.has(assetId)) return;
+      pollingActiveRef.current.add(assetId);
+      try {
+        const res = await fetch(assetVideoPreviewUrl(assetId), { method: 'HEAD', cache: 'no-store' });
+        if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
+
+        if (res.status === 202) {
+          setVideoStatus(assetId, 'processing');
+          ensurePoster(assetId);
+          if (attempt < 90) {
+            const timerId = window.setTimeout(() => {
+              void pollPreviewReady(assetId, video, attempt + 1);
+            }, 1500);
+            pollTimersRef.current.set(assetId, timerId);
+          } else {
+            setVideoStatus(assetId, 'error');
+          }
+          return;
+        }
+
+        if (res.ok) {
+          clearPollTimer(assetId);
+          const reloads = reloadCountRef.current.get(assetId) ?? 0;
+          if (reloads < 2) {
+            reloadCountRef.current.set(assetId, reloads + 1);
+            setVideoStatus(assetId, 'loading');
+            video.src = `${assetVideoPreviewUrl(assetId)}?v=${Date.now()}`;
+          } else {
+            setVideoStatus(assetId, 'error');
+            ensurePoster(assetId);
+          }
+          return;
+        }
+
+        setVideoStatus(assetId, 'error');
+        ensurePoster(assetId);
+      } catch {
+        if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
+        setVideoStatus(assetId, 'error');
+        ensurePoster(assetId);
+      } finally {
+        pollingActiveRef.current.delete(assetId);
+      }
+    },
+    [clearPollTimer, ensurePoster, setVideoStatus],
+  );
+
+  const getMedia = useCallback(
+    (asset: Asset): Media | null => {
+      const cache = mediaRef.current;
+      let el = cache.get(asset.id);
+      if (!el) {
+        if (asset.typ === 'video') {
+          const v = document.createElement('video');
+          v.muted = true;
+          v.playsInline = true;
+          v.preload = 'auto';
+          v.crossOrigin = 'anonymous';
+          videoHostRef.current?.appendChild(v);
+
+          const markReady = () => {
+            clearPollTimer(asset.id);
+            setVideoStatus(asset.id, 'ready');
+            setMediaTick((n) => n + 1);
+          };
+
+          v.addEventListener('loadedmetadata', () => {
+            if (!unmountedRef.current) setMediaTick((n) => n + 1);
+          });
+          v.addEventListener('loadeddata', markReady);
+          v.addEventListener('canplay', markReady);
+          v.addEventListener('seeked', () => {
+            if (!unmountedRef.current) setMediaTick((n) => n + 1);
+          });
+          v.addEventListener('error', () => {
+            ensurePoster(asset.id);
+            if (!pollTimersRef.current.has(asset.id)) {
+              void pollPreviewReady(asset.id, v, 0);
+            }
+          });
+
+          setVideoStatus(asset.id, 'loading');
+          v.src = assetVideoPreviewUrl(asset.id);
+          el = v;
+        } else {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.addEventListener('load', () => {
+            if (!unmountedRef.current) setMediaTick((n) => n + 1);
+          });
+          img.src = assetFileUrl(asset.id);
+          el = img;
+        }
+        cache.set(asset.id, el);
+      }
+      return el;
+    },
+    [clearPollTimer, ensurePoster, pollPreviewReady, setVideoStatus],
+  );
 
   // Cleanup beim Unmount
   useEffect(() => {
+    unmountedRef.current = false;
     const cache = mediaRef.current;
+    const posters = posterRef.current;
+    const timers = pollTimersRef.current;
+    const polling = pollingActiveRef.current;
     return () => {
+      unmountedRef.current = true;
+      timers.forEach((id) => window.clearTimeout(id));
+      timers.clear();
+      polling.clear();
       cache.forEach((el) => {
         if (el instanceof HTMLVideoElement) {
           try {
@@ -92,9 +210,11 @@ export function WallPreviewCanvas({
             /* jsdom */
           }
           el.removeAttribute('src');
+          el.remove();
         }
       });
       cache.clear();
+      posters.clear();
     };
   }, []);
 
@@ -147,15 +267,28 @@ export function WallPreviewCanvas({
       const el = getMedia(asset);
       if (!el) continue;
 
+      let drawSource: Media = el;
       if (el instanceof HTMLVideoElement) {
         const target = currentTime - clip.start + (clip.inPunkt ?? 0);
-        if (el.readyState < 2) continue;
-        if (playing) {
-          if (Math.abs(el.currentTime - target) > 0.4) el.currentTime = target;
-          if (el.paused) void el.play().catch(() => undefined);
+        if (el.readyState >= 2) {
+          if (playing) {
+            if (!el.seeking && Math.abs(el.currentTime - target) > 0.4) el.currentTime = target;
+            if (el.paused) void el.play().catch(() => undefined);
+          } else {
+            if (!el.paused) el.pause();
+            if (!el.seeking && Math.abs(el.currentTime - target) > 0.03) el.currentTime = target;
+          }
+          drawSource = el;
         } else {
-          if (!el.paused) el.pause();
-          if (Math.abs(el.currentTime - target) > 0.03) el.currentTime = target;
+          if (el.readyState === 1 && !playing && !el.seeking && Math.abs(el.currentTime - target) > 0.03) {
+            el.currentTime = target;
+          }
+          const poster = posterRef.current.get(asset.id);
+          if (poster && poster.complete && poster.naturalWidth > 0) {
+            drawSource = poster;
+          } else {
+            continue;
+          }
         }
       } else if (!el.complete || el.naturalWidth === 0) {
         continue;
@@ -175,7 +308,7 @@ export function WallPreviewCanvas({
         ctx.save();
         ctx.globalAlpha = 0.16;
         try {
-          ctx.drawImage(el, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
+          ctx.drawImage(drawSource, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
         } catch {
           /* Medium noch nicht bereit */
         }
@@ -189,7 +322,7 @@ export function WallPreviewCanvas({
         ctx.clip();
       }
       try {
-        ctx.drawImage(el, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
+        ctx.drawImage(drawSource, layout.destRect.x, layout.destRect.y, layout.destRect.width, layout.destRect.height);
       } catch {
         /* Medium noch nicht bereit */
       }
@@ -277,11 +410,43 @@ export function WallPreviewCanvas({
     if (assetId) onDropAssetOnMonitor(assetId, zone);
   };
 
+  const assetById = new Map(assets.map((a) => [a.id, a]));
+  const timelineVideoIds = Array.from(
+    new Set(
+      timeline.clips
+        .map((c) => assetById.get(c.assetId))
+        .filter((a): a is Asset => Boolean(a && a.typ === 'video'))
+        .map((a) => a.id),
+    ),
+  );
+  const hasProcessingVideo = timelineVideoIds.some((id) => videoStatuses[id] === 'processing');
+  const hasErrorVideo = !hasProcessingVideo && timelineVideoIds.some((id) => videoStatuses[id] === 'error');
+
+  const statusPill = hasProcessingVideo ? (
+    <span data-testid="video-preview-processing" className={cn(ui.badge, 'border-white/15 text-zinc-200')}>
+      <span className="size-1.5 animate-pulse rounded-full bg-sky-400" aria-hidden="true" />
+      <span>Video-Vorschau wird vorbereitet…</span>
+    </span>
+  ) : hasErrorVideo ? (
+    <span
+      data-testid="video-preview-error"
+      className={cn(ui.badge, 'border-amber-400/30 bg-amber-400/10 text-amber-200')}
+    >
+      <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+      <span>Browser-Vorschau für dieses Video nicht verfügbar (Export funktioniert).</span>
+    </span>
+  ) : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[#050507]">
+      <div
+        ref={videoHostRef}
+        className="pointer-events-none fixed -left-10 -top-10 size-px overflow-hidden opacity-0"
+        aria-hidden="true"
+      />
       {!readOnly && (
         <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 md:px-5 md:pt-3">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               className={cn(ui.chip, showGhost && ui.chipActive)}
@@ -302,6 +467,7 @@ export function WallPreviewCanvas({
               <ViewGrid className="size-4" aria-hidden="true" />
               <span>Raster</span>
             </button>
+            {statusPill}
           </div>
           <span className="hidden font-mono text-[12px] text-zinc-500 tabular-nums sm:inline">
             {wall.width} × {wall.height} px
@@ -328,6 +494,10 @@ export function WallPreviewCanvas({
               role="img"
               aria-label="Vorschau der Videowand mit drei Monitoren"
             />
+
+            {readOnly && statusPill && (
+              <div className="pointer-events-none absolute bottom-3 left-3 z-10">{statusPill}</div>
+            )}
 
             {dropZone !== null && (
               <div className="pointer-events-none absolute inset-0 grid grid-cols-3 gap-2 rounded-md bg-black/40 p-1">
