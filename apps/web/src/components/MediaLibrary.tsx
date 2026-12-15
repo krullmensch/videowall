@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Asset } from '@videowand/shared';
-import { MediaImage, Movie, Trash, Upload } from 'iconoir-react';
+import { MediaImage, Movie, Trash, Upload, WarningTriangle } from 'iconoir-react';
 import { ApiError, uploadAssetWithTus } from '../api/client';
+import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
 import { cn, ui } from '../lib/ui';
+import { PreviewProgressBar } from './PreviewProgressBar';
 
 const ASSET_MIME = 'application/x-videowand-asset';
 
@@ -34,6 +36,37 @@ function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds - m * 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** Proxy/preview generation state for a video asset row: progress while processing, warning on failure. */
+function AssetPreviewState({ asset }: { asset: Asset }) {
+  const { status, progress } = useVideoPreviewStatus(asset.typ === 'video' ? asset.id : null);
+  if (status === 'processing') {
+    return (
+      <div className="mt-1.5 flex flex-col gap-1" data-testid="asset-preview-processing">
+        <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-sky-300">
+          <span className="truncate">Vorschau wird erstellt…</span>
+          {typeof progress === 'number' && (
+            <span className="font-mono tabular-nums">{Math.round(progress)} %</span>
+          )}
+        </div>
+        <PreviewProgressBar progress={progress} label={`Vorschau für ${asset.originalName} wird erstellt`} />
+      </div>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <p
+        className="mt-1.5 flex items-center gap-1 text-[11px] text-amber-300"
+        data-testid="asset-preview-failed"
+        title="Die Browser-Vorschau konnte nicht erstellt werden. Der Export auf die Videowand funktioniert trotzdem."
+      >
+        <WarningTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="truncate">Vorschau fehlgeschlagen (Export funktioniert)</span>
+      </p>
+    );
+  }
+  return null;
 }
 
 export function MediaLibrary({
@@ -269,6 +302,7 @@ export function MediaLibrary({
                       ? ` · ${formatDuration(asset.dauer)}`
                       : ''}
                   </p>
+                  <AssetPreviewState asset={asset} />
                 </div>
                 {!readOnly && onDeleteAsset && (
                   <button

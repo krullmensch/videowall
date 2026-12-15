@@ -100,6 +100,18 @@ export function assetFileUrl(assetId: string): string {
 export function assetVideoPreviewUrl(assetId: string): string {
   return `/api/assets/${enc(assetId)}/preview`;
 }
+export function assetVideoPreviewStatusUrl(assetId: string): string {
+  return `/api/assets/${enc(assetId)}/preview/status`;
+}
+/** Server-side state of the browser preview proxy for an asset. */
+export type VideoPreviewStatusValue = 'direct' | 'ready' | 'processing' | 'failed';
+export interface VideoPreviewStatusResponse {
+  status: VideoPreviewStatusValue;
+  /** 0-100 while `processing` and the encode progress is known. */
+  progress?: number;
+}
+export const getAssetPreviewStatus = (assetId: string) =>
+  request<VideoPreviewStatusResponse>('GET', assetVideoPreviewStatusUrl(assetId));
 export function assetVideoPosterUrl(assetId: string): string {
   return `/api/assets/${enc(assetId)}/poster`;
 }
