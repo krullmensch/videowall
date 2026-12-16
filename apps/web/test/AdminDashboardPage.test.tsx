@@ -32,6 +32,8 @@ vi.mock('../src/api/client', async (importOriginal) => {
     neuRendernAlle: vi.fn(),
     runAdminCleanup: vi.fn(),
     adminDeleteBeitrag: vi.fn(),
+    adminUpdateBeitrag: vi.fn(),
+    runAdminArchiveCleanup: vi.fn(),
     updateAdminEinstellungen: vi.fn(),
     getInstagramOverview: vi.fn(),
   };
@@ -158,6 +160,13 @@ describe('AdminDashboardPage', () => {
       deletedDrafts: 2,
       cleanedRejectedAssets: 1,
       deletedStaleUploads: 3,
+      freedBytes: 1_048_576,
+    });
+    vi.mocked(api.adminUpdateBeitrag).mockResolvedValue({ beitrag: makeBeitrag({ id: 'b-in' }) });
+    vi.mocked(api.runAdminArchiveCleanup).mockResolvedValue({
+      deletedArchived: 1,
+      deletedRejected: 1,
+      deletedFiles: 3,
       freedBytes: 1_048_576,
     });
     vi.mocked(api.updateAdminEinstellungen).mockResolvedValue({
@@ -630,5 +639,217 @@ describe('AdminDashboardPage', () => {
     } finally {
       HTMLCanvasElement.prototype.getContext = origGetContext;
     }
+  });
+
+  describe('Abspielzeitraum', () => {
+    const withDates = (): AdminDashboardResponse => ({
+      ...SAMPLE_DASHBOARD,
+      eingang: [
+        {
+          beitrag: makeBeitrag({
+            id: 'b-in',
+            titel: 'Neuer Entwurf',
+            einreicherName: 'Bernd Eingang',
+            abspielVon: '2027-01-15',
+            abspielBis: '2027-01-31',
+          }),
+          assets: [],
+        },
+      ],
+      queue: [
+        {
+          position: 0,
+          beitrag: makeBeitrag({
+            id: 'b-q1',
+            titel: 'Queue-Beitrag',
+            einreicherName: 'Clara Queue',
+            status: 'freigegeben',
+            renderStatus: 'fertig',
+            abspielVon: '2027-02-01',
+            abspielBis: '2027-02-10',
+          }),
+        },
+      ],
+      renderListe: [
+        ...SAMPLE_DASHBOARD.renderListe,
+        makeBeitrag({
+          id: 'b-ready-2',
+          titel: 'Bereiter Zusatz',
+          einreicherName: 'Dora Bereit',
+          status: 'freigegeben',
+          renderStatus: 'fertig',
+          abspielBis: '2027-03-31',
+        }),
+      ],
+    });
+
+    it('zeigt den Abspielzeitraum im Eingang und speichert Änderungen', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(withDates());
+
+      renderAdmin();
+      const eingang = await screen.findByRole('region', { name: /Eingang/ });
+      expect(within(eingang).getByText('Abspielzeitraum: 15.01.2027 – 31.01.2027')).toBeInTheDocument();
+
+      const von = within(eingang).getByLabelText('Anfangsdatum');
+      const bis = within(eingang).getByLabelText('Enddatum');
+      expect(von).toHaveValue('15.01.2027');
+      expect(bis).toHaveValue('31.01.2027');
+      const save = within(eingang).getByRole('button', { name: 'Zeitraum speichern' });
+      expect(save).toBeDisabled();
+
+      await user.clear(bis);
+      await user.type(bis, '28.02.2027');
+      expect(save).toBeEnabled();
+      await user.click(save);
+
+      await waitFor(() =>
+        expect(api.adminUpdateBeitrag).toHaveBeenCalledWith('b-in', {
+          abspielVon: '2027-01-15',
+          abspielBis: '2027-02-28',
+        }),
+      );
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Abspielzeitraum gespeichert.'));
+    });
+
+    it('sendet null beim Leeren des Zeitraums und sperrt Speichern bei vertauschtem Zeitraum', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(withDates());
+
+      renderAdmin();
+      const eingang = await screen.findByRole('region', { name: /Eingang/ });
+      const bis = within(eingang).getByLabelText('Enddatum');
+      const save = within(eingang).getByRole('button', { name: 'Zeitraum speichern' });
+
+      await user.clear(bis);
+      await user.type(bis, '01.01.2027');
+      expect(save).toBeDisabled();
+
+      await user.clear(within(eingang).getByLabelText('Anfangsdatum'));
+      await user.clear(bis);
+      expect(save).toBeEnabled();
+      await user.click(save);
+      await waitFor(() =>
+        expect(api.adminUpdateBeitrag).toHaveBeenCalledWith('b-in', { abspielVon: null, abspielBis: null }),
+      );
+    });
+
+    it('überschreibt ungespeicherte Eingang-Daten nicht beim 5-Sekunden-Polling', async () => {
+      vi.useFakeTimers();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(withDates());
+
+      renderAdmin();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      fireEvent.change(screen.getByLabelText('Enddatum'), { target: { value: '28.02.2027' } });
+      expect(screen.getByLabelText('Enddatum')).toHaveValue('28.02.2027');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+      expect(screen.getByLabelText('Enddatum')).toHaveValue('28.02.2027');
+      expect(screen.getByRole('button', { name: 'Zeitraum speichern' })).toBeEnabled();
+    });
+
+    it('zeigt den Abspielzeitraum in der Warteschlange und bearbeitet ihn inline', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(withDates());
+
+      renderAdmin();
+      const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+      const row = within(queue).getByText('Queue-Beitrag').closest('li')!;
+      expect(within(row).getByText('Abspielzeitraum: 01.02.2027 – 10.02.2027')).toBeInTheDocument();
+
+      const readyRow = within(queue).getByText('Bereiter Zusatz').closest('li')!;
+      expect(within(readyRow).getByText('Abspielzeitraum: bis 31.03.2027')).toBeInTheDocument();
+
+      // Abbrechen schließt den Editor ohne Speichern
+      await user.click(within(row).getByRole('button', { name: 'Abspielzeitraum für Queue-Beitrag bearbeiten' }));
+      expect(within(row).getByLabelText('Anfangsdatum')).toHaveValue('01.02.2027');
+      await user.click(within(row).getByRole('button', { name: 'Abbrechen' }));
+      expect(within(row).queryByLabelText('Anfangsdatum')).not.toBeInTheDocument();
+      expect(api.adminUpdateBeitrag).not.toHaveBeenCalled();
+
+      // Speichern
+      await user.click(within(row).getByRole('button', { name: 'Abspielzeitraum für Queue-Beitrag bearbeiten' }));
+      const bis = within(row).getByLabelText('Enddatum');
+      await user.clear(bis);
+      await user.type(bis, '20.02.2027');
+      await user.click(within(row).getByRole('button', { name: 'Speichern' }));
+      await waitFor(() =>
+        expect(api.adminUpdateBeitrag).toHaveBeenCalledWith('b-q1', {
+          abspielVon: '2027-02-01',
+          abspielBis: '2027-02-20',
+        }),
+      );
+      await waitFor(() => expect(within(row).queryByLabelText('Anfangsdatum')).not.toBeInTheDocument());
+
+      // Auch Beiträge unter „Noch nicht in der Wiedergabe“ lassen sich bearbeiten
+      await user.click(within(readyRow).getByRole('button', { name: 'Abspielzeitraum für Bereiter Zusatz bearbeiten' }));
+      expect(within(readyRow).getByLabelText('Anfangsdatum')).toHaveValue('');
+      expect(within(readyRow).getByLabelText('Enddatum')).toHaveValue('31.03.2027');
+    });
+  });
+
+  describe('Archiv & Abgelehnt aufräumen', () => {
+    const withArchive = (): AdminDashboardResponse => ({
+      ...SAMPLE_DASHBOARD,
+      archivierte: [makeBeitrag({ id: 'a-1', titel: 'Archiv-Eins', status: 'archiviert' })],
+      abgelehnte: [makeBeitrag({ id: 'x-1', titel: 'Abgelehnt-Eins', status: 'abgelehnt' })],
+    });
+
+    it('deaktiviert "Aufräumen", wenn nichts archiviert oder abgelehnt ist', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: /Archiv & Abgelehnt/ }));
+      expect(screen.getByRole('button', { name: 'Aufräumen' })).toBeDisabled();
+    });
+
+    it('fragt vor dem Aufräumen nach und bricht ohne API-Aufruf ab', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(withArchive());
+
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: /Archiv & Abgelehnt/ }));
+      const trigger = screen.getByRole('button', { name: 'Aufräumen' });
+      expect(trigger).toBeEnabled();
+      await user.click(trigger);
+
+      expect(await screen.findByText('Archiv & Abgelehnt sofort aufräumen?')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Abbrechen' }));
+      await waitFor(() =>
+        expect(screen.queryByText('Archiv & Abgelehnt sofort aufräumen?')).not.toBeInTheDocument(),
+      );
+      expect(api.runAdminArchiveCleanup).not.toHaveBeenCalled();
+    });
+
+    it('räumt nach Bestätigung auf und zeigt das Ergebnis', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(withArchive());
+
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: /Archiv & Abgelehnt/ }));
+      await user.click(screen.getByRole('button', { name: 'Aufräumen' }));
+      await user.click(await screen.findByRole('button', { name: 'Sofort aufräumen' }));
+
+      await waitFor(() => expect(api.runAdminArchiveCleanup).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(screen.getByRole('status')).toHaveTextContent(
+          'Aufgeräumt: 1 archivierte und 1 abgelehnte Beiträge gelöscht (3 Dateien, 1.0 MB freigegeben).',
+        ),
+      );
+    });
   });
 });

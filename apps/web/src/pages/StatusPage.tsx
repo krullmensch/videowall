@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import {
+  computeTimelineDuration,
   DEFAULT_BEZEL_PX,
+  formatAbspielzeitraum,
+  validateAbspielzeitraum,
   type Asset,
   type Beitrag,
   type BeitragStatus,
@@ -9,9 +12,21 @@ import {
   type RenderStatus,
   type Timeline,
 } from '@videowand/shared';
-import { Check, Copy, FloppyDisk, MoreHoriz, SendDiagonal, Trash } from 'iconoir-react';
+import {
+  Check,
+  Copy,
+  FloppyDisk,
+  MediaImage,
+  MoreHoriz,
+  PauseSolid,
+  PlaySolid,
+  SendDiagonal,
+  SkipPrev,
+  Trash,
+} from 'iconoir-react';
 import {
   ApiError,
+  beitragPreviewUrl,
   deleteAsset,
   einreichen,
   getBeitrag,
@@ -19,17 +34,27 @@ import {
   updateBeitrag,
   zurueckziehen,
 } from '../api/client';
+import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
+  LayoutTemplates,
   TimelineEditor,
+  applyFullWallTemplate,
+  applyThreeMonitorTemplate,
   hasClipConflict,
+  type TemplateResult,
 } from '../components/TimelineEditor';
 import { ActionMenu } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { WallPreviewCanvas, formatTime } from '../components/WallPreviewCanvas';
+import { usePlayback } from '../hooks/usePlayback';
 import { cn, ui } from '../lib/ui';
+
+const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
+const LOCKED_TEXT = 'Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.';
 
 const STATUS_LABELS: Record<BeitragStatus, string> = {
   entwurf: 'Entwurf',
@@ -72,13 +97,15 @@ export function StatusPage() {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<'beitrag' | 'clip'>('beitrag');
   const [inspectorConflict, setInspectorConflict] = useState<string | null>(null);
 
   const [titel, setTitel] = useState('');
   const [einreicherName, setEinreicherName] = useState('');
   const [kontakt, setKontakt] = useState('');
-  const [timeline, setTimeline] = useState<Timeline>({ version: 1, clips: [] });
+  const [abspielVon, setAbspielVon] = useState('');
+  const [abspielBis, setAbspielBis] = useState('');
+  const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE);
+  const [templateHint, setTemplateHint] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -100,6 +127,8 @@ export function StatusPage() {
       setTitel(detail.beitrag.titel);
       setEinreicherName(detail.beitrag.einreicherName);
       setKontakt(detail.beitrag.kontakt ?? '');
+      setAbspielVon(detail.beitrag.abspielVon ?? '');
+      setAbspielBis(detail.beitrag.abspielBis ?? '');
       setTimeline(detail.beitrag.timeline);
       setBezelPx(pub.bezelPx);
       setError(null);
@@ -114,9 +143,14 @@ export function StatusPage() {
     void load();
   }, [load]);
 
+  const isDraft = beitrag?.status === 'entwurf';
+  // Hook muss vor allen frühen Returns stehen; treibt die Vorschau nach dem Einreichen
+  const submittedPlayback = usePlayback(
+    isDraft ? 0 : computeTimelineDuration(beitrag?.timeline ?? EMPTY_TIMELINE),
+  );
+
   const handleSelectClip = (clipId: string | null) => {
     setSelectedClipId(clipId);
-    setRightTab(clipId ? 'clip' : 'beitrag');
   };
 
   if (!id) {
@@ -168,7 +202,6 @@ export function StatusPage() {
     );
   }
 
-  const isEditable = beitrag.status === 'entwurf' || beitrag.status === 'eingereicht';
   const privateLink = `${window.location.origin}/beitrag/${beitrag.id}`;
 
   const handleCopyLink = async () => {
@@ -181,9 +214,19 @@ export function StatusPage() {
     }
   };
 
+  const checkAbspielzeitraum = (): boolean => {
+    const result = validateAbspielzeitraum(abspielVon || null, abspielBis || null);
+    if (!result.valid) {
+      setError(result.error);
+      return false;
+    }
+    return true;
+  };
+
   const handleSave = async () => {
     setError(null);
     setNotice(null);
+    if (!checkAbspielzeitraum()) return;
     setBusy(true);
     try {
       const updated = await updateBeitrag(beitrag.id, {
@@ -191,6 +234,8 @@ export function StatusPage() {
         einreicherName: einreicherName.trim(),
         kontakt: kontakt.trim(),
         timeline,
+        abspielVon: abspielVon || null,
+        abspielBis: abspielBis || null,
       });
       setBeitrag(updated.beitrag);
       setAssets(updated.assets);
@@ -206,6 +251,7 @@ export function StatusPage() {
   const handleSubmit = async () => {
     setError(null);
     setNotice(null);
+    if (!checkAbspielzeitraum()) return;
     setBusy(true);
     try {
       await updateBeitrag(beitrag.id, {
@@ -213,6 +259,8 @@ export function StatusPage() {
         einreicherName: einreicherName.trim(),
         kontakt: kontakt.trim(),
         timeline,
+        abspielVon: abspielVon || null,
+        abspielBis: abspielBis || null,
       });
       const submitted = await einreichen(beitrag.id);
       setBeitrag(submitted.beitrag);
@@ -270,6 +318,42 @@ export function StatusPage() {
     handleSelectClip(null);
   };
 
+  const applyTemplateResult = (result: TemplateResult) => {
+    if (!result.ok) {
+      setTemplateHint(result.hint);
+      return;
+    }
+    setTemplateHint(null);
+    setInspectorConflict(null);
+    setTimeline(result.timeline);
+    setSelectedClipId(result.selectedClipId);
+  };
+
+  const handleFullWallTemplate = () =>
+    applyTemplateResult(applyFullWallTemplate(timeline, assets, selectedAssetIds));
+  const handleThreeMonitorTemplate = () =>
+    applyTemplateResult(applyThreeMonitorTemplate(timeline, assets, selectedAssetIds));
+
+  const withdrawMenu = (
+    <ActionMenu
+      triggerLabel="Weitere Aktionen"
+      triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
+      disabled={busy}
+      items={[
+        {
+          id: 'withdraw',
+          label: 'Beitrag zurückziehen',
+          icon: <Trash className="size-3.5" aria-hidden="true" />,
+          destructive: true,
+          onSelect: () => setConfirmWithdrawOpen(true),
+        },
+      ]}
+    />
+  );
+
+  const submittedDuration = computeTimelineDuration(beitrag.timeline);
+  const abspielzeitraumText = formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis);
+
   return (
     <main className="flex min-h-0 flex-1 flex-col">
       <HeaderActions>
@@ -282,7 +366,7 @@ export function StatusPage() {
             {renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}
           </span>
         )}
-        {isEditable && (
+        {isDraft && (
           <>
             <button
               type="button"
@@ -295,35 +379,21 @@ export function StatusPage() {
               <FloppyDisk className="size-4" aria-hidden="true" />
               <span className={ui.srLabel}>Änderungen speichern</span>
             </button>
-            {beitrag.status === 'entwurf' && (
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={busy}
-                aria-label="Beitrag einreichen"
-                title="Beitrag einreichen"
-                className={ui.primary}
-              >
-                <SendDiagonal className="size-4" aria-hidden="true" />
-                <span className={ui.srLabel}>Beitrag einreichen</span>
-              </button>
-            )}
-            <ActionMenu
-              triggerLabel="Weitere Aktionen"
-              triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
+            <button
+              type="button"
+              onClick={handleSubmit}
               disabled={busy}
-              items={[
-                {
-                  id: 'withdraw',
-                  label: 'Beitrag zurückziehen',
-                  icon: <Trash className="size-3.5" aria-hidden="true" />,
-                  destructive: true,
-                  onSelect: () => setConfirmWithdrawOpen(true),
-                },
-              ]}
-            />
+              aria-label="Beitrag einreichen"
+              title="Beitrag einreichen"
+              className={ui.primary}
+            >
+              <SendDiagonal className="size-4" aria-hidden="true" />
+              <span className={ui.srLabel}>Beitrag einreichen</span>
+            </button>
+            {withdrawMenu}
           </>
         )}
+        {beitrag.status === 'eingereicht' && withdrawMenu}
       </HeaderActions>
 
       {/* Kompakte Status-Link-Leiste */}
@@ -353,15 +423,6 @@ export function StatusPage() {
         </div>
       )}
 
-      {!isEditable && (
-        <div
-          className="border-b border-amber-400/20 bg-amber-400/10 px-4 py-2 text-[12px] text-amber-200"
-          role="status"
-        >
-          Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.
-        </div>
-      )}
-
       {error && (
         <div className="border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-[12px] text-red-300" role="alert">
           {error}
@@ -376,9 +437,9 @@ export function StatusPage() {
         </div>
       )}
 
-      {/* Workbench */}
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        {isEditable && (
+      {isDraft ? (
+        /* Editierbare Workbench (nur Entwurf) */
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <aside className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-52 md:overflow-y-auto md:border-r md:border-t-0 lg:w-64 xl:w-72">
             <MediaLibrary
               beitragId={beitrag.id}
@@ -394,121 +455,201 @@ export function StatusPage() {
               onDeleteAsset={handleDeleteAsset}
             />
           </aside>
-        )}
 
-        <section className="order-3 flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:order-2">
-          <TimelineEditor
-            timeline={isEditable ? timeline : beitrag.timeline}
-            assets={assets}
-            bezelPx={bezelPx}
-            readOnly={!isEditable}
-            selectedAssetIds={selectedAssetIds}
-            selectedClipId={selectedClipId}
-            onSelectClip={handleSelectClip}
-            renderInspectorExternally
-            externalConflict={inspectorConflict}
-            onClearExternalConflict={() => setInspectorConflict(null)}
-            onChange={setTimeline}
-          />
-        </section>
+          <section className="order-3 flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:order-2">
+            <TimelineEditor
+              timeline={timeline}
+              assets={assets}
+              bezelPx={bezelPx}
+              selectedAssetIds={selectedAssetIds}
+              selectedClipId={selectedClipId}
+              onSelectClip={handleSelectClip}
+              renderInspectorExternally
+              externalConflict={inspectorConflict}
+              onClearExternalConflict={() => setInspectorConflict(null)}
+              onChange={setTimeline}
+            />
+          </section>
 
-        <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-64 md:border-b-0 md:border-l lg:w-80">
-          {isEditable ? (
-            <>
-              <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/10 px-2" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === 'beitrag'}
-                  onClick={() => setRightTab('beitrag')}
-                  className={cn(
-                    'h-9 flex-1 rounded px-2 text-[13px] font-medium transition-colors cursor-pointer',
-                    rightTab === 'beitrag' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
-                  )}
-                >
-                  Beitrag
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === 'clip'}
-                  onClick={() => setRightTab('clip')}
-                  className={cn(
-                    'h-9 flex-1 rounded px-2 text-[13px] font-medium transition-colors cursor-pointer',
-                    rightTab === 'clip' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
-                  )}
-                >
-                  Clip
-                </button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                <div className={cn('flex flex-col gap-3 p-4', rightTab !== 'beitrag' && 'hidden')}>
-                  <h1 className="text-[14px] font-semibold text-zinc-100 truncate">
-                    {beitrag.titel || 'Unbenannter Beitrag'}
-                  </h1>
-                  <label htmlFor="status-titel" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                    <span>Titel *</span>
-                    <input
-                      id="status-titel"
-                      type="text"
-                      value={titel}
-                      onChange={(e) => setTitel(e.target.value)}
-                      className={ui.input}
-                    />
-                  </label>
-                  <label htmlFor="status-name" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                    <span>Dein Name *</span>
-                    <input
-                      id="status-name"
-                      type="text"
-                      value={einreicherName}
-                      onChange={(e) => setEinreicherName(e.target.value)}
-                      className={ui.input}
-                    />
-                  </label>
-                  <label htmlFor="status-kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                    <span>Kontakt (optional)</span>
-                    <input
-                      id="status-kontakt"
-                      type="text"
-                      value={kontakt}
-                      onChange={(e) => setKontakt(e.target.value)}
-                      className={ui.input}
-                    />
-                  </label>
-                </div>
-
-                {rightTab === 'clip' && (
-                  <ClipInspector
-                    clip={selectedClip}
-                    asset={selectedAsset}
-                    bezelPx={bezelPx}
-                    onUpdate={updateInspectorClip}
-                    onRemove={removeInspectorClip}
-                  />
-                )}
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-col gap-3 p-4">
-              <div>
-                <h1 className="text-[14px] font-semibold text-zinc-100">
+          <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-64 md:border-b-0 md:border-l lg:w-80">
+            <div className="min-h-0 flex-1 divide-y divide-white/[0.08] overflow-y-auto">
+              <div className="flex flex-col gap-3 p-4">
+                <h1 className="text-[14px] font-semibold text-zinc-100 truncate">
                   {beitrag.titel || 'Unbenannter Beitrag'}
                 </h1>
-                <p className="mt-0.5 text-[12px] text-zinc-400">
-                  Eingereicht von {beitrag.einreicherName || 'Unbekannt'}
-                </p>
+                <label htmlFor="status-titel" className="flex flex-col gap-1 text-[12px] text-zinc-300">
+                  <span>Titel *</span>
+                  <input
+                    id="status-titel"
+                    type="text"
+                    value={titel}
+                    onChange={(e) => setTitel(e.target.value)}
+                    className={ui.input}
+                  />
+                </label>
+                <label htmlFor="status-name" className="flex flex-col gap-1 text-[12px] text-zinc-300">
+                  <span>Dein Name *</span>
+                  <input
+                    id="status-name"
+                    type="text"
+                    value={einreicherName}
+                    onChange={(e) => setEinreicherName(e.target.value)}
+                    className={ui.input}
+                  />
+                </label>
+                <label htmlFor="status-kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
+                  <span>Kontakt (optional)</span>
+                  <input
+                    id="status-kontakt"
+                    type="text"
+                    value={kontakt}
+                    onChange={(e) => setKontakt(e.target.value)}
+                    className={ui.input}
+                  />
+                </label>
+                <DateRangePicker
+                  label="Abspielzeitraum (optional)"
+                  idPrefix="status-abspiel"
+                  von={abspielVon}
+                  bis={abspielBis}
+                  onChange={({ von, bis }) => {
+                    setAbspielVon(von);
+                    setAbspielBis(bis);
+                  }}
+                  disabled={busy}
+                  popoverAlign="end"
+                />
               </div>
-              <dl className="grid grid-cols-2 gap-2 border-t border-white/10 pt-3 text-[12px]">
-                <dt className="text-zinc-500">Kontakt</dt>
-                <dd className="text-right text-zinc-200">{beitrag.kontakt || '–'}</dd>
-                <dt className="text-zinc-500">Gesamtdauer</dt>
-                <dd className="text-right font-mono tabular-nums text-zinc-200">{beitrag.dauer.toFixed(1)} s</dd>
-              </dl>
+
+              <section aria-label="Clip-Parameter">
+                <div className="px-4 pt-3">
+                  <span className={ui.label}>Clip-Parameter</span>
+                </div>
+                <ClipInspector
+                  clip={selectedClip}
+                  asset={selectedAsset}
+                  bezelPx={bezelPx}
+                  onUpdate={updateInspectorClip}
+                  onRemove={removeInspectorClip}
+                />
+              </section>
+
+              <div className="p-4">
+                <LayoutTemplates
+                  onFullWall={handleFullWallTemplate}
+                  onThreeMonitors={handleThreeMonitorTemplate}
+                  hint={templateHint}
+                  disabled={busy}
+                />
+              </div>
             </div>
-          )}
-        </aside>
-      </div>
+          </aside>
+        </div>
+      ) : (
+        /* Eingereicht: nur große Vorschau + aktueller Status */
+        <div
+          data-testid="submitted-status-view"
+          className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto bg-[#050507] px-4 py-6"
+        >
+          <div className="flex w-full max-w-4xl flex-col items-center gap-3">
+            {assets.length > 0 && beitrag.timeline.clips.length > 0 ? (
+              <>
+                <div className="flex w-full flex-col">
+                  <WallPreviewCanvas
+                    bezelPx={bezelPx}
+                    timeline={beitrag.timeline}
+                    assets={assets}
+                    currentTime={submittedPlayback.currentTime}
+                    playing={submittedPlayback.playing}
+                    readOnly
+                  />
+                </div>
+                <div className="flex w-full items-center gap-2" aria-label="Wiedergabe">
+                  <button
+                    type="button"
+                    className={ui.icon}
+                    aria-label="Zum Anfang"
+                    onClick={() => submittedPlayback.rewind()}
+                  >
+                    <SkipPrev className="size-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40"
+                    aria-label={submittedPlayback.playing ? 'Pause' : 'Abspielen'}
+                    disabled={submittedDuration <= 0}
+                    onClick={() => submittedPlayback.togglePlay()}
+                  >
+                    {submittedPlayback.playing ? (
+                      <PauseSolid className="size-4" aria-hidden="true" />
+                    ) : (
+                      <PlaySolid className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
+                  <span className="whitespace-nowrap font-mono text-[13px] tabular-nums text-zinc-200">
+                    {formatTime(submittedPlayback.currentTime)}
+                    <span className="text-zinc-500"> / {formatTime(submittedDuration)}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={submittedDuration}
+                    step={0.1}
+                    value={submittedPlayback.currentTime}
+                    onChange={(e) => {
+                      submittedPlayback.pause();
+                      submittedPlayback.seek(Number(e.target.value));
+                    }}
+                    aria-label="Abspielposition"
+                    className="min-w-0 flex-1 accent-white"
+                  />
+                </div>
+              </>
+            ) : beitrag.vorschauBild ? (
+              <img
+                src={beitragPreviewUrl(beitrag.id)}
+                alt={`Vorschau: ${beitrag.titel || 'Beitrag'}`}
+                className="max-h-[60vh] w-auto rounded-lg border border-white/10 bg-black object-contain"
+              />
+            ) : (
+              <div className="flex aspect-video w-full max-w-2xl flex-col items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#09090b] text-zinc-500">
+                <MediaImage className="size-6" aria-hidden="true" />
+                <p className="text-[13px]">Vorschau nicht verfügbar</p>
+              </div>
+            )}
+          </div>
+
+          <section
+            data-testid="submitted-status-card"
+            className="mt-6 w-full max-w-xl rounded-lg border border-white/10 bg-[#09090b] p-5 text-center"
+          >
+            <span className={cn(ui.badge, 'h-7 px-3 text-[13px]')}>
+              <span className={cn('size-2 rounded-full', STATUS_DOT[beitrag.status])} aria-hidden="true" />
+              <span>{STATUS_LABELS[beitrag.status]}</span>
+            </span>
+            <h1 className="mt-3 text-[16px] font-semibold text-zinc-50 text-balance">
+              {beitrag.titel || 'Unbenannter Beitrag'}
+            </h1>
+            <p className="mt-1 text-[12px] text-zinc-400">
+              Von {beitrag.einreicherName} · {beitrag.dauer.toFixed(1)} s
+            </p>
+            {abspielzeitraumText && (
+              <p className="mt-0.5 text-[12px] text-zinc-400">Abspielzeitraum: {abspielzeitraumText}</p>
+            )}
+            <div className="mt-4 flex flex-col gap-1.5 text-[13px] text-zinc-300 text-pretty">
+              {beitrag.status === 'eingereicht' && (
+                <p>Dein Beitrag wurde eingereicht und wartet auf Freigabe.</p>
+              )}
+              {beitrag.status === 'freigegeben' && (
+                <p>{renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}</p>
+              )}
+              {beitrag.status === 'abgelehnt' && <p>Dieser Beitrag wurde abgelehnt.</p>}
+              {beitrag.status === 'archiviert' && <p>Dieser Beitrag wurde archiviert.</p>}
+              {beitrag.status !== 'eingereicht' && <p className="text-amber-200">{LOCKED_TEXT}</p>}
+            </div>
+          </section>
+        </div>
+      )}
 
       <ConfirmDialog
         open={confirmWithdrawOpen}

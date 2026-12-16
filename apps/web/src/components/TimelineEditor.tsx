@@ -11,14 +11,17 @@ import {
 import {
   clipsOverlap,
   computeTimelineDuration,
+  computeVideoLoopSegments,
   createFullWallClip,
   createThreeMonitorClips,
   defaultAssetDuration,
   defaultProjektionForAsset,
   domainsCollide,
+  isVideoClipLooped,
   MAX_VERSCHIEBUNG_PX,
   normalizeDrehung,
   resolveClipLayout,
+  videoLoopCycleDuration,
   type Asset,
   type Clip,
   type ClipBereich,
@@ -28,7 +31,6 @@ import {
 import {
   ControlSlider,
   Crop,
-  MagicWand,
   MediaImage,
   Movie,
   MultiplePages,
@@ -37,17 +39,15 @@ import {
   PauseSolid,
   PlaySolid,
   Plus,
+  Repeat,
   SkipPrev,
   Trash,
   Undo,
   ViewColumns3,
   WarningTriangle,
-  ZoomIn,
-  ZoomOut,
 } from 'iconoir-react';
 import { usePlayback } from '../hooks/usePlayback';
 import { cn, ui } from '../lib/ui';
-import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu';
 import { PopoverPanel } from './ui/PopoverPanel';
 import { WallPreviewCanvas, formatTime } from './WallPreviewCanvas';
 
@@ -68,6 +68,12 @@ export interface TimelineEditorProps {
 
 export const CONFLICT_MESSAGE =
   'Konflikt: Clips dürfen sich auf demselben Monitor oder mit „Ganze Wand“ nicht überschneiden.';
+/** Sichtbare Basisbreite der Zeitleiste: 1 Minute füllt den Viewport. */
+export const TIMELINE_BASE_DURATION = 60;
+/** Empfohlene Maximaldauer eines Beitrags; darüber erscheint ein Hinweis. */
+export const MAX_RECOMMENDED_DURATION = 60;
+export const DURATION_WARNING_TEXT =
+  'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Wir bevorzugen 30–45 Sekunden.';
 const MIN_DAUER = 0.1;
 const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
 
@@ -112,15 +118,106 @@ interface PortraitFallbackHint {
   monitor: 1 | 2 | 3;
 }
 
-function buildTicks(duration: number, zoomScale = 1): number[] {
-  const visibleDuration = duration / Math.max(1, zoomScale);
-  const step =
-    visibleDuration > 60 ? 10 : visibleDuration >= 25 ? 5 : visibleDuration > 10 ? 2 : visibleDuration > 4 ? 1 : 0.5;
+function buildTicks(duration: number): number[] {
+  const step = 5;
   const out: number[] = [];
   for (let t = 0; t <= duration + 1e-6; t += step) {
     out.push(Math.round(t * 100) / 100);
   }
   return out;
+}
+
+export type TemplateResult =
+  | { ok: true; timeline: Timeline; selectedClipId: string }
+  | { ok: false; hint: string };
+
+function pickAssets(assets: Asset[], selectedAssetIds: string[]): Asset[] {
+  const map = new Map(assets.map((a) => [a.id, a]));
+  return selectedAssetIds.map((id) => map.get(id)).filter((a): a is Asset => Boolean(a));
+}
+
+/** Startzeit 0, ausser die Vorlage würde mit bestehenden Clips kollidieren – dann hinten anhängen. */
+function templateInsertStart(timeline: Timeline, candidates: Clip[]): number {
+  return candidates.some((cand) => timeline.clips.some((c) => clipsOverlap(cand, c)))
+    ? computeTimelineDuration(timeline)
+    : 0;
+}
+
+/** Vorlage „Querformat über alle drei verteilen“: ein Wand-Clip über Monitor 1–3. */
+export function applyFullWallTemplate(
+  timeline: Timeline,
+  assets: Asset[],
+  selectedAssetIds: string[],
+): TemplateResult {
+  const asset = pickAssets(assets, selectedAssetIds)[0] ?? assets[0];
+  if (!asset) return { ok: false, hint: 'Bitte zuerst ein Bild oder Video hochladen.' };
+  const probe = createFullWallClip(asset, 0);
+  const start = templateInsertStart(timeline, [probe]);
+  const clip = start === 0 ? probe : createFullWallClip(asset, start);
+  return { ok: true, timeline: { ...timeline, clips: [...timeline.clips, clip] }, selectedClipId: clip.id };
+}
+
+/** Vorlage „Drei Hochformate nebeneinander“: je ein Medium pro Monitor. */
+export function applyThreeMonitorTemplate(
+  timeline: Timeline,
+  assets: Asset[],
+  selectedAssetIds: string[],
+): TemplateResult {
+  const sel = pickAssets(assets, selectedAssetIds);
+  let three: Asset[] | null = null;
+  if (sel.length >= 3) three = sel.slice(0, 3);
+  else if (assets.length >= 3) three = assets.slice(0, 3);
+  if (!three) return { ok: false, hint: 'Für drei Hochformate werden mindestens drei Medien benötigt.' };
+  const tuple = three as [Asset, Asset, Asset];
+  const probe = createThreeMonitorClips(tuple, 0);
+  const start = templateInsertStart(timeline, probe);
+  const clips = start === 0 ? probe : createThreeMonitorClips(tuple, start);
+  return {
+    ok: true,
+    timeline: { ...timeline, clips: [...timeline.clips, ...clips] },
+    selectedClipId: clips[0].id,
+  };
+}
+
+export interface LayoutTemplatesProps {
+  onFullWall: () => void;
+  onThreeMonitors: () => void;
+  hint?: string | null;
+  disabled?: boolean;
+}
+
+/** Direkt sichtbare Layout-Vorlagen (rechte Seitenleiste bzw. Standalone-Panel). */
+export function LayoutTemplates({ onFullWall, onThreeMonitors, hint, disabled = false }: LayoutTemplatesProps) {
+  return (
+    <div className="flex flex-col gap-2" aria-label="Vorlagen" role="group">
+      <span className={ui.label}>Vorlagen</span>
+      <button
+        type="button"
+        onClick={onFullWall}
+        disabled={disabled}
+        title="Erzeugt einen Wand-Clip über Monitor 1–3"
+        className={cn(ui.secondary, 'w-full justify-start px-3')}
+      >
+        <ViewColumns3 className="size-4" aria-hidden="true" />
+        <span className="truncate">Querformat über alle drei verteilen</span>
+      </button>
+      <button
+        type="button"
+        onClick={onThreeMonitors}
+        disabled={disabled}
+        title="Jeweils 1 Medium pro Monitor"
+        className={cn(ui.secondary, 'w-full justify-start px-3')}
+      >
+        <MultiplePages className="size-4" aria-hidden="true" />
+        <span className="truncate">Drei Hochformate nebeneinander</span>
+      </button>
+      {hint && (
+        <p className="text-[12px] text-amber-200 text-pretty" role="status">
+          {hint}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function ProjectionMiniDiagram({ mode }: { mode: ClipProjektion }) {
@@ -172,14 +269,12 @@ export function ClipInspector({
     );
   }
 
-  const maxDauer =
-    asset?.typ === 'video' && typeof asset.dauer === 'number'
-      ? Math.max(MIN_DAUER, asset.dauer - (clip.inPunkt ?? 0))
-      : Infinity;
-
   const source = { width: asset?.breite || 1, height: asset?.hoehe || 1 };
   const layout = resolveClipLayout(clip, source, bezelPx);
   const isInvisibleOnMonitor = clip.bereich !== 'alle' && layout.visibleRect === null;
+  const loopCycle = videoLoopCycleDuration(clip, asset);
+  const isLooped = isVideoClipLooped(clip, asset);
+  const loopCount = loopCycle ? clip.dauer / loopCycle : 1;
 
   const numberEdit = (field: 'start' | 'dauer' | 'inPunkt', raw: string) => {
     const value = Number(raw);
@@ -190,11 +285,11 @@ export function ClipInspector({
       next.start = round(value);
     } else if (field === 'dauer') {
       if (value < MIN_DAUER) return;
-      next.dauer = round(Math.min(value, maxDauer));
+      next.dauer = round(value);
     } else {
       const maxIn =
         asset?.typ === 'video' && typeof asset.dauer === 'number'
-          ? Math.max(0, asset.dauer - clip.dauer)
+          ? Math.max(0, round(asset.dauer - MIN_DAUER))
           : Infinity;
       if (value < 0 || value > maxIn) return;
       next.inPunkt = round(value);
@@ -379,6 +474,17 @@ export function ClipInspector({
                 className={ui.inputSm}
               />
             </label>
+          )}
+          {isLooped && loopCycle !== null && (
+            <div
+              data-testid="clip-loop-badge"
+              className="col-span-2 flex items-center gap-1.5 rounded border border-white/10 bg-[#111114] px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 tabular-nums"
+            >
+              <Repeat className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+              <span>
+                Loop · {Number.isInteger(Math.round(loopCount * 10) / 10) ? Math.round(loopCount) : loopCount.toFixed(1)}× ({loopCycle.toFixed(1)} s)
+              </span>
+            </div>
           )}
         </div>
       </div>
@@ -578,7 +684,6 @@ export function TimelineEditor({
   );
 
   const [collapsed, setCollapsed] = useState(false);
-  const [zoomScale, setZoomScale] = useState(1);
   const [conflict, setConflict] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [portraitHint, setPortraitHint] = useState<PortraitFallbackHint | null>(null);
@@ -595,10 +700,29 @@ export function TimelineEditor({
 
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
   const total = computeTimelineDuration(timeline);
-  const viewDuration = Math.max(30, total + 10);
+  const displayedClips = useMemo(
+    () =>
+      timeline.clips.map((c) =>
+        drag && drag.clipId === c.id
+          ? {
+              ...c,
+              start: drag.start,
+              dauer: drag.dauer,
+              inPunkt: drag.inPunkt,
+              bereich: drag.bereich,
+            }
+          : c,
+      ),
+    [timeline.clips, drag],
+  );
+  // Live-Gesamtdauer inkl. laufendem Ziehen/Trimmen, damit Hinweis & Ansicht sofort reagieren
+  const effectiveTotal = Math.max(0, ...displayedClips.map((c) => c.start + c.dauer));
+  const isOverRecommended = effectiveTotal > MAX_RECOMMENDED_DURATION;
+  const viewDuration =
+    effectiveTotal > TIMELINE_BASE_DURATION ? Math.ceil((effectiveTotal + 5) / 5) * 5 : TIMELINE_BASE_DURATION;
   const playback = usePlayback(total);
   const playheadPercent = Math.min(100, Math.max(0, (playback.currentTime / viewDuration) * 100));
-  const ticks = useMemo(() => buildTicks(viewDuration, zoomScale), [viewDuration, zoomScale]);
+  const ticks = useMemo(() => buildTicks(viewDuration), [viewDuration]);
 
   const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
 
@@ -611,17 +735,6 @@ export function TimelineEditor({
   const hasConflict = useCallback(
     (candidate: Clip, clips: Clip[]) => hasClipConflict(candidate, clips),
     [],
-  );
-
-  const maxDauerFor = useCallback(
-    (clip: Pick<Clip, 'assetId' | 'inPunkt'>): number => {
-      const asset = assetMap.get(clip.assetId);
-      if (asset?.typ === 'video' && typeof asset.dauer === 'number') {
-        return Math.max(MIN_DAUER, asset.dauer - (clip.inPunkt ?? 0));
-      }
-      return Infinity;
-    },
-    [assetMap],
   );
 
   const emit = useCallback((clips: Clip[]) => {
@@ -675,51 +788,27 @@ export function TimelineEditor({
   );
 
   const pickSelected = useCallback(
-    (): Asset[] =>
-      selectedAssetIds.map((id) => assetMap.get(id)).filter((a): a is Asset => Boolean(a)),
-    [selectedAssetIds, assetMap],
+    (): Asset[] => pickAssets(assets, selectedAssetIds),
+    [selectedAssetIds, assets],
   );
 
-  const insertStartFor = (candidates: Clip[]): number =>
-    candidates.some((cand) => timelineRef.current.clips.some((c) => clipsOverlap(cand, c)))
-      ? computeTimelineDuration(timelineRef.current)
-      : 0;
-
-  const quickFullWall = () => {
-    const asset = pickSelected()[0] ?? assets[0];
-    if (!asset) {
-      setHint('Bitte zuerst ein Bild oder Video hochladen.');
+  const applyTemplate = (result: TemplateResult) => {
+    if (!result.ok) {
+      setHint(result.hint);
       return;
     }
-    const probe = createFullWallClip(asset, 0);
-    const start = insertStartFor([probe]);
-    const clip = start === 0 ? probe : createFullWallClip(asset, start);
     setHint(null);
     setConflict(null);
     setPortraitHint(null);
-    emit([...timelineRef.current.clips, clip]);
-    setSelectedClipId(clip.id);
+    emit(result.timeline.clips);
+    setSelectedClipId(result.selectedClipId);
   };
 
-  const quickThree = () => {
-    const sel = pickSelected();
-    let three: Asset[] | null = null;
-    if (sel.length >= 3) three = sel.slice(0, 3);
-    else if (assets.length >= 3) three = assets.slice(0, 3);
-    if (!three) {
-      setHint('Für drei Hochformate werden mindestens drei Medien benötigt.');
-      return;
-    }
-    const tuple = three as [Asset, Asset, Asset];
-    const probe = createThreeMonitorClips(tuple, 0);
-    const start = insertStartFor(probe);
-    const clips = start === 0 ? probe : createThreeMonitorClips(tuple, start);
-    setHint(null);
-    setConflict(null);
-    setPortraitHint(null);
-    emit([...timelineRef.current.clips, ...clips]);
-    setSelectedClipId(clips[0].id);
-  };
+  const quickFullWall = () =>
+    applyTemplate(applyFullWallTemplate(timelineRef.current, assets, selectedAssetIds));
+
+  const quickThree = () =>
+    applyTemplate(applyThreeMonitorTemplate(timelineRef.current, assets, selectedAssetIds));
 
   const addViaButton = (bereich: ClipBereich) => {
     const asset = pickSelected()[0] ?? assets[0];
@@ -863,13 +952,25 @@ export function TimelineEditor({
           nextBereich = ev.shiftKey ? 'alle' : monitorFromY(ev.clientY);
         }
       } else if (mode === 'trim-right') {
-        const max = maxDauerFor({ assetId: clip.assetId, inPunkt: origIn });
-        nextDauer = round(Math.min(max, Math.max(MIN_DAUER, clip.dauer + dx)));
+        const rawDauer = Math.max(MIN_DAUER, clip.dauer + dx);
+        const cycle = videoLoopCycleDuration({ inPunkt: origIn }, asset);
+        if (cycle !== null && !ev.altKey) {
+          const k = Math.max(1, Math.round(rawDauer / cycle));
+          const snapped = round(k * cycle);
+          const snapTol = Math.max(0.25, 8 * secPerPx);
+          nextDauer = Math.abs(rawDauer - snapped) <= snapTol && snapped >= MIN_DAUER ? snapped : round(rawDauer);
+        } else {
+          nextDauer = round(rawDauer);
+        }
       } else {
         // Linker Trim verschiebt Start und In-Punkt gemeinsam, Ende bleibt fix
         const end = clip.start + clip.dauer;
         const minDelta = Math.max(-clip.start, asset?.typ === 'video' ? -origIn : -Infinity);
-        const maxDelta = clip.dauer - MIN_DAUER;
+        const maxInShift =
+          asset?.typ === 'video' && typeof asset.dauer === 'number'
+            ? Math.max(0, asset.dauer - MIN_DAUER - origIn)
+            : Infinity;
+        const maxDelta = Math.min(clip.dauer - MIN_DAUER, maxInShift);
         const clampedDx = Math.max(minDelta, Math.min(maxDelta, dx));
         nextStart = round(clip.start + clampedDx);
         nextDauer = round(end - nextStart);
@@ -1002,39 +1103,6 @@ export function TimelineEditor({
     return () => window.removeEventListener('keydown', onKey);
   }, [assetMap, playback, readOnly, removeSelected, selectedClip, setSelectedClipId, total, updateClip]);
 
-  const templateItems: ActionMenuItem[] = [
-    {
-      id: 'full-wall',
-      label: 'Querformat über alle drei verteilen',
-      hint: 'Erzeugt einen Wand-Clip über Monitor 1–3',
-      icon: <ViewColumns3 className="size-3.5" aria-hidden="true" />,
-      onSelect: quickFullWall,
-    },
-    {
-      id: 'three-monitors',
-      label: 'Drei Hochformate nebeneinander',
-      hint: 'Jeweils 1 Medium pro Monitor',
-      icon: <MultiplePages className="size-3.5" aria-hidden="true" />,
-      onSelect: quickThree,
-    },
-  ];
-
-  const displayedClips = useMemo(
-    () =>
-      timeline.clips.map((c) =>
-        drag && drag.clipId === c.id
-          ? {
-              ...c,
-              start: drag.start,
-              dauer: drag.dauer,
-              inPunkt: drag.inPunkt,
-              bereich: drag.bereich,
-            }
-          : c,
-      ),
-    [timeline.clips, drag],
-  );
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Zentrale Bühne */}
@@ -1049,53 +1117,13 @@ export function TimelineEditor({
         onDropAssetOnMonitor={readOnly ? undefined : (assetId, bereich) => dropAssetAt(assetId, bereich)}
         onSelectClip={setSelectedClipId}
         onUpdateClip={readOnly ? undefined : updateClip}
-        toolbarStart={
-          readOnly ? undefined : (
-            <ActionMenu
-              triggerLabel="Layout-Vorlagen"
-              triggerClassName={ui.chip}
-              triggerContent={
-                <>
-                  <MagicWand className="size-4" aria-hidden="true" />
-                  <span>Vorlagen</span>
-                  <NavArrowDown className="size-3.5 text-zinc-500" aria-hidden="true" />
-                </>
-              }
-              side="bottom"
-              align="start"
-              items={templateItems}
-            />
-          )
-        }
       />
 
-      {/* Vereinfachte Mobil-Steuerung ab < md wenn compactMobile aktiv */}
+      {/* Mobil: Zeitleiste erst ab Tablet; Vorlagen liegen in der Seitenleiste */}
       {compactMobile && !readOnly && (
-        <div className="flex flex-col gap-2 border-t border-white/10 bg-[#09090b] p-3 md:hidden">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={quickFullWall}
-              aria-label="Querformat über alle drei verteilen"
-              title="Querformat über alle drei verteilen"
-              className={cn(ui.secondary, 'min-w-0 px-2.5')}
-            >
-              <ViewColumns3 className="size-3.5" aria-hidden="true" />
-              <span className="truncate">Über alle drei</span>
-            </button>
-            <button
-              type="button"
-              onClick={quickThree}
-              aria-label="Drei Hochformate nebeneinander"
-              title="Drei Hochformate nebeneinander"
-              className={cn(ui.secondary, 'min-w-0 px-2.5')}
-            >
-              <MultiplePages className="size-3.5" aria-hidden="true" />
-              <span className="truncate">Drei Hochformate</span>
-            </button>
-          </div>
-          <p className="text-[11px] text-zinc-500">Feinbearbeitung der Zeitleiste ab Tablet/Desktop.</p>
-        </div>
+        <p className="border-t border-white/10 bg-[#09090b] px-3 py-2 text-[11px] text-zinc-500 md:hidden">
+          Feinbearbeitung der Zeitleiste ab Tablet/Desktop.
+        </p>
       )}
 
       {/* Konflikt & Portrait-Hinweise */}
@@ -1123,6 +1151,16 @@ export function TimelineEditor({
           >
             Als Wand-Ausschnitt
           </button>
+        </div>
+      )}
+      {isOverRecommended && (
+        <div
+          data-testid="duration-warning"
+          role="alert"
+          className="flex items-start gap-2 border-t border-amber-400/40 bg-amber-400/15 px-4 py-2 text-[12px] font-medium text-amber-200"
+        >
+          <WarningTriangle className="size-4 shrink-0" aria-hidden="true" />
+          <span className="text-pretty">{DURATION_WARNING_TEXT}</span>
         </div>
       )}
       {(conflict || externalConflict) && (
@@ -1171,39 +1209,16 @@ export function TimelineEditor({
           </button>
           <span className="ml-1 whitespace-nowrap font-mono text-[13px] tabular-nums text-zinc-200">
             {formatTime(playback.currentTime)}
-            <span className="text-zinc-500"> / {formatTime(total)}</span>
+            <span
+              data-testid="timeline-total"
+              className={isOverRecommended ? 'font-semibold text-amber-300' : 'text-zinc-500'}
+            >
+              {' '}
+              / {formatTime(effectiveTotal)}
+            </span>
           </span>
 
           <div className="flex-1" />
-
-          <div className="hidden items-center gap-0.5 sm:flex">
-            <button
-              type="button"
-              className={ui.icon}
-              aria-label="Herauszoomen"
-              onClick={() => setZoomScale((z) => Math.max(1, round(z - 0.5)))}
-              disabled={zoomScale <= 1}
-            >
-              <ZoomOut className="size-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={cn(ui.ghost, 'px-2.5 font-mono text-[12px] tabular-nums')}
-              onClick={() => setZoomScale(1)}
-              title="Auf gesamte Timeline zoomen"
-            >
-              {zoomScale === 1 ? 'Fit' : `${zoomScale}×`}
-            </button>
-            <button
-              type="button"
-              className={ui.icon}
-              aria-label="Hineinzoomen"
-              onClick={() => setZoomScale((z) => Math.min(4, round(z + 0.5)))}
-              disabled={zoomScale >= 4}
-            >
-              <ZoomIn className="size-4" aria-hidden="true" />
-            </button>
-          </div>
 
           <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
           <button
@@ -1227,7 +1242,7 @@ export function TimelineEditor({
             <div
               className="relative grid h-full min-w-full"
               style={{
-                width: `${zoomScale * 100}%`,
+                width: `${(viewDuration / TIMELINE_BASE_DURATION) * 100}%`,
                 gridTemplateColumns: '136px 1fr',
                 gridTemplateRows: '30px repeat(3, minmax(0, 1fr))',
               }}
@@ -1354,6 +1369,13 @@ export function TimelineEditor({
                   const isInvisible = !isAll && layout.visibleRect === null;
                   const topStyle = isAll ? '4px' : `calc(${((c.bereich as number) - 1) * 33.333}% + 4px)`;
                   const heightStyle = isAll ? 'calc(100% - 8px)' : 'calc(33.333% - 8px)';
+                  const loopSegments = computeVideoLoopSegments(c, asset);
+                  const isLooped = loopSegments.length > 1;
+                  const clipLabel = `${asset?.originalName ?? 'Unbekanntes Medium'}, ${
+                    isAll ? 'Monitor 1–3' : `Monitor ${c.bereich}`
+                  }, ${c.start.toFixed(1)}–${(c.start + c.dauer).toFixed(1)} s${
+                    isLooped ? `, ${loopSegments.length} Loops` : ''
+                  }`;
 
                   return (
                     <div
@@ -1362,9 +1384,8 @@ export function TimelineEditor({
                       tabIndex={0}
                       data-clip-id={c.id}
                       data-bereich={String(c.bereich)}
-                      aria-label={`${asset?.originalName ?? 'Unbekanntes Medium'}, ${
-                        isAll ? 'Monitor 1–3' : `Monitor ${c.bereich}`
-                      }, ${c.start.toFixed(1)}–${(c.start + c.dauer).toFixed(1)} s`}
+                      data-loop-count={isLooped ? String(loopSegments.length) : undefined}
+                      aria-label={clipLabel}
                       aria-pressed={selected}
                       style={{
                         left: `${(c.start / viewDuration) * 100}%`,
@@ -1372,7 +1393,7 @@ export function TimelineEditor({
                         top: topStyle,
                         height: heightStyle,
                       }}
-                      title={`${asset?.originalName ?? 'Unbekanntes Medium'} · ${c.start.toFixed(1)} s – ${(c.start + c.dauer).toFixed(1)} s`}
+                      title={`${asset?.originalName ?? 'Unbekanntes Medium'} · ${c.start.toFixed(1)} s – ${(c.start + c.dauer).toFixed(1)} s${isLooped ? ` (${loopSegments.length}× Loop)` : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedClipId(c.id);
@@ -1388,17 +1409,22 @@ export function TimelineEditor({
                         startPointerEdit(e, rawClip, 'move');
                       }}
                       className={cn(
-                        'group pointer-events-auto absolute flex min-w-[20px] cursor-grab select-none items-center gap-1.5 overflow-hidden rounded-[4px] border px-2.5 text-[13px] transition-colors active:cursor-grabbing outline-none focus-visible:ring-2 focus-visible:ring-white/40',
-                        isConflict
-                          ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
-                          : selected
-                            ? 'border-white bg-white/[0.14] text-white ring-1 ring-white/40'
-                            : 'border-white/15 bg-[#111114] text-zinc-200 hover:border-white/30 hover:bg-[#18181d]',
+                        'group pointer-events-auto absolute min-w-[20px] cursor-grab select-none overflow-hidden rounded-[4px] active:cursor-grabbing outline-none focus-visible:ring-2 focus-visible:ring-white/40',
+                        isLooped
+                          ? 'flex items-stretch gap-[2px]'
+                          : cn(
+                              'flex items-center gap-1.5 border px-2.5 text-[13px] transition-colors',
+                              isConflict
+                                ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
+                                : selected
+                                  ? 'border-white bg-white/[0.14] text-white ring-1 ring-white/40'
+                                  : 'border-white/15 bg-[#111114] text-zinc-200 hover:border-white/30 hover:bg-[#18181d]',
+                            ),
                       )}
                     >
                       {!readOnly && (
                         <span
-                          className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize bg-transparent group-hover:bg-white/25"
+                          className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-ew-resize bg-transparent group-hover:bg-white/25"
                           aria-hidden="true"
                           onPointerDown={(e) => {
                             const rawClip = timeline.clips.find((x) => x.id === c.id) ?? c;
@@ -1407,30 +1433,102 @@ export function TimelineEditor({
                         />
                       )}
 
-                      {isAll ? (
-                        <ViewColumns3 className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                      ) : layout.effectiveProjektion === 'wand' ? (
-                        <Crop className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                      ) : null}
+                      {isLooped ? (
+                        loopSegments.map((seg) => (
+                          <div
+                            key={seg.index}
+                            data-testid="clip-loop-segment"
+                            data-loop-index={String(seg.index)}
+                            data-is-loop={seg.isLoop ? 'true' : 'false'}
+                            style={{ width: `${(seg.durationSec / c.dauer) * 100}%` }}
+                            className={cn(
+                              'relative flex min-w-0 items-center gap-1.5 overflow-hidden rounded-[4px] border transition-colors',
+                              seg.isLoop
+                                ? cn(
+                                    'border-dashed px-2 text-[12px]',
+                                    isConflict
+                                      ? 'border-red-400 bg-red-500/15 text-red-100'
+                                      : selected
+                                        ? 'border-white/75 bg-white/[0.09] text-white/90'
+                                        : 'border-white/20 bg-[#111114]/70 text-zinc-300 group-hover:border-white/35 group-hover:bg-[#18181d]/85',
+                                  )
+                                : cn(
+                                    'px-2.5 text-[13px]',
+                                    isConflict
+                                      ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
+                                      : selected
+                                        ? 'border-white bg-white/[0.14] text-white ring-1 ring-white/40'
+                                        : 'border-white/15 bg-[#111114] text-zinc-200 group-hover:border-white/30 group-hover:bg-[#18181d]',
+                                  ),
+                            )}
+                          >
+                            {seg.isLoop && (
+                              <>
+                                <span
+                                  className="pointer-events-none absolute left-0 top-0 h-1.5 w-1.5 border-b border-r border-white/25 bg-black/50"
+                                  aria-hidden="true"
+                                />
+                                <span
+                                  className="pointer-events-none absolute bottom-0 left-0 h-1.5 w-1.5 border-r border-t border-white/25 bg-black/50"
+                                  aria-hidden="true"
+                                />
+                              </>
+                            )}
+                            {!seg.isLoop ? (
+                              isAll ? (
+                                <ViewColumns3 className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                              ) : layout.effectiveProjektion === 'wand' ? (
+                                <Crop className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                              ) : null
+                            ) : (
+                              <Repeat className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                            )}
 
-                      <span className="min-w-0 flex-1 truncate font-medium">
-                        {asset?.originalName ?? 'Unbekanntes Medium'}
-                      </span>
+                            <span className="min-w-0 flex-1 truncate font-medium">
+                              {asset?.originalName ?? 'Unbekanntes Medium'}
+                            </span>
 
-                      <span className="hidden font-mono text-[11px] text-zinc-400 tabular-nums sm:inline">
-                        {c.dauer.toFixed(1)}s
-                      </span>
+                            <span className="hidden shrink-0 font-mono text-[10px] text-zinc-400 tabular-nums sm:inline">
+                              {seg.isLoop ? `×${seg.index + 1}` : `${seg.durationSec.toFixed(1)}s`}
+                            </span>
 
-                      {isInvisible && (
-                        <span
-                          className="size-1.5 shrink-0 rounded-full bg-amber-400"
-                          title="Im gewählten Monitor ist nichts sichtbar"
-                        />
+                            {!seg.isLoop && isInvisible && (
+                              <span
+                                className="size-1.5 shrink-0 rounded-full bg-amber-400"
+                                title="Im gewählten Monitor ist nichts sichtbar"
+                              />
+                            )}
+                          </div>
+                        ))
+                      ) : (
+                        <>
+                          {isAll ? (
+                            <ViewColumns3 className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                          ) : layout.effectiveProjektion === 'wand' ? (
+                            <Crop className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                          ) : null}
+
+                          <span className="min-w-0 flex-1 truncate font-medium">
+                            {asset?.originalName ?? 'Unbekanntes Medium'}
+                          </span>
+
+                          <span className="hidden font-mono text-[11px] text-zinc-400 tabular-nums sm:inline">
+                            {c.dauer.toFixed(1)}s
+                          </span>
+
+                          {isInvisible && (
+                            <span
+                              className="size-1.5 shrink-0 rounded-full bg-amber-400"
+                              title="Im gewählten Monitor ist nichts sichtbar"
+                            />
+                          )}
+                        </>
                       )}
 
                       {!readOnly && (
                         <span
-                          className="trim absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-white/10 opacity-60 transition-opacity group-hover:bg-white/35 group-hover:opacity-100"
+                          className="trim absolute inset-y-0 right-0 z-10 w-2 cursor-ew-resize bg-white/10 opacity-60 transition-opacity group-hover:bg-white/35 group-hover:opacity-100"
+                          title="Ziehen zum Kürzen oder Loopen (Alt: ohne Einrasten)"
                           aria-hidden="true"
                           onPointerDown={(e) => {
                             const rawClip = timeline.clips.find((x) => x.id === c.id) ?? c;
@@ -1442,6 +1540,22 @@ export function TimelineEditor({
                   );
                 })}
               </div>
+
+              {/* 1-Minuten-Grenze, sobald der Beitrag länger als 60 s ist */}
+              {effectiveTotal > TIMELINE_BASE_DURATION && (
+                <div
+                  className="pointer-events-none relative z-[15]"
+                  style={{ gridColumn: 2, gridRow: '1 / 5' }}
+                >
+                  <div
+                    data-testid="timeline-one-minute-marker"
+                    className="absolute inset-y-0 w-0 border-l-2 border-dashed border-amber-400/80"
+                    style={{ left: `${(TIMELINE_BASE_DURATION / viewDuration) * 100}%` }}
+                    title="1 Minute"
+                    aria-hidden="true"
+                  />
+                </div>
+              )}
 
               {/* Einheitlicher vertikaler Playhead über Lineal + alle 3 Zeilen */}
               <div
@@ -1471,16 +1585,23 @@ export function TimelineEditor({
       </section>
 
       {/* Fallback-Inspector unter dem Dock, falls TimelineEditor standalone eingebettet ist */}
-      {!renderInspectorExternally && !readOnly && selectedClip && (
+      {!renderInspectorExternally && !readOnly && (
         <div className="border-t border-white/10 bg-[#09090b]">
-          <ClipInspector
-            clip={selectedClip}
-            asset={assetMap.get(selectedClip.assetId)}
-            bezelPx={bezelPx}
-            readOnly={readOnly}
-            onUpdate={updateClip}
-            onRemove={removeSelected}
-          />
+          <div className="p-4">
+            <LayoutTemplates onFullWall={quickFullWall} onThreeMonitors={quickThree} hint={null} />
+          </div>
+          {selectedClip && (
+            <div className="border-t border-white/10">
+              <ClipInspector
+                clip={selectedClip}
+                asset={assetMap.get(selectedClip.assetId)}
+                bezelPx={bezelPx}
+                readOnly={readOnly}
+                onUpdate={updateClip}
+                onRemove={removeSelected}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

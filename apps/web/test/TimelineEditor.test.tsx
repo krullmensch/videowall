@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Asset, Timeline } from '@videowand/shared';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { TimelineEditor } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
@@ -28,6 +29,11 @@ function asset(
 
 const empty: Timeline = { version: 1, clips: [] };
 
+function Harness({ initial = empty, assets }: { initial?: Timeline; assets: Asset[] }) {
+  const [timeline, setTimeline] = useState<Timeline>(initial);
+  return <TimelineEditor timeline={timeline} assets={assets} bezelPx={99} onChange={setTimeline} />;
+}
+
 describe('TimelineEditor', () => {
   it('zeigt genau drei Monitor-Spuren und keine separate Ganze-Wand-Spur', () => {
     render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
@@ -48,13 +54,13 @@ describe('TimelineEditor', () => {
     expect(container.querySelector('.wall-preview .playback')).toBeNull();
   });
 
-  it('verteilt ein Bild über die ganze Wand via Vorlagen-Menü und spannt alle drei Zeilen', async () => {
+  it('verteilt ein Bild über die ganze Wand via Vorlagen-Button und spannt alle drei Zeilen', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<TimelineEditor timeline={empty} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />);
 
-    await user.click(screen.getByRole('button', { name: 'Layout-Vorlagen' }));
-    await user.click(await screen.findByRole('menuitem', { name: /Querformat über alle drei verteilen/i }));
+    expect(screen.queryByRole('button', { name: 'Layout-Vorlagen' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const next: Timeline = onChange.mock.calls[0][0];
@@ -77,8 +83,7 @@ describe('TimelineEditor', () => {
     const assets = [asset('a1', 'video', 12), asset('a2'), asset('a3', 'video', 20)];
     render(<TimelineEditor timeline={empty} assets={assets} bezelPx={99} onChange={onChange} />);
 
-    await user.click(screen.getByRole('button', { name: 'Layout-Vorlagen' }));
-    await user.click(await screen.findByRole('menuitem', { name: /Drei Hochformate nebeneinander/i }));
+    await user.click(screen.getByRole('button', { name: /Drei Hochformate nebeneinander/i }));
 
     const next: Timeline = onChange.mock.calls[0][0];
     expect(next.clips.map((c) => c.bereich)).toEqual([1, 2, 3]);
@@ -153,11 +158,76 @@ describe('TimelineEditor', () => {
       clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen' }],
     };
     render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} readOnly />);
-    expect(screen.queryByRole('button', { name: 'Layout-Vorlagen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Querformat über alle drei verteilen/i })).toBeNull();
     await user.click(screen.getByText('a1.png'));
     expect(screen.queryByRole('button', { name: 'Clip entfernen' })).toBeNull();
     expect(screen.queryByLabelText('Startzeit (Sekunden)')).toBeNull();
     expect(within(screen.getByLabelText('Zeitleiste')).queryAllByRole('button', { name: /hinzufügen/ })).toHaveLength(0);
+  });
+
+  it('zeigt keine Zoom-Steuerung und eine feste 1-Minuten-Skala in 5-s-Schritten', () => {
+    render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    expect(screen.queryByRole('button', { name: 'Herauszoomen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Hineinzoomen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Fit' })).toBeNull();
+
+    const ruler = screen.getByRole('slider', { name: 'Abspielposition' });
+    const labels = Array.from(ruler.querySelectorAll('span'))
+      .map((el) => el.textContent)
+      .filter((t): t is string => Boolean(t));
+    expect(labels).toEqual(Array.from({ length: 13 }, (_, i) => `${i * 5}s`));
+    expect(ruler.parentElement).toHaveStyle({ width: '100%' });
+    expect(screen.queryByTestId('duration-warning')).toBeNull();
+    expect(screen.queryByTestId('timeline-one-minute-marker')).toBeNull();
+  });
+
+  it('zeigt keinen Hinweis bei genau 60 s', () => {
+    const timeline: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 30, dauer: 30, einpassung: 'füllen' }],
+    };
+    render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} />);
+    expect(screen.queryByTestId('duration-warning')).toBeNull();
+  });
+
+  it('warnt bei einem hinzugefügten Video über 60 s und zeigt die 1-Minuten-Markierung', async () => {
+    const user = userEvent.setup();
+    render(<Harness assets={[asset('long', 'video', 90)]} />);
+    expect(screen.queryByTestId('duration-warning')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 1“ hinzufügen' }));
+
+    const warning = screen.getByTestId('duration-warning');
+    expect(warning).toHaveAttribute('role', 'alert');
+    expect(warning).toHaveTextContent(
+      'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Wir bevorzugen 30–45 Sekunden.',
+    );
+    const marker = screen.getByTestId('timeline-one-minute-marker');
+    // 90 s → Ansicht 95 s, 1-Minuten-Grenze bei 60/95
+    expect(marker).toHaveStyle({ left: `${(60 / 95) * 100}%` });
+    const ruler = screen.getByRole('slider', { name: 'Abspielposition' });
+    expect(ruler.parentElement).toHaveStyle({ width: `${(95 / 60) * 100}%` });
+    expect(screen.getByTestId('timeline-total')).toHaveClass('text-amber-300');
+  });
+
+  it('warnt, wenn ein Bild-Clip über 60 s hinaus verlängert wird', () => {
+    const timeline: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen' }],
+    };
+    render(<Harness initial={timeline} assets={[asset('a1')]} />);
+    fireEvent.click(screen.getByText('a1.png'));
+    expect(screen.queryByTestId('duration-warning')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '70' } });
+    expect(screen.getByTestId('duration-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('timeline-one-minute-marker')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '40' } });
+    expect(screen.queryByTestId('duration-warning')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Startzeit (Sekunden)'), { target: { value: '25' } });
+    expect(screen.getByTestId('duration-warning')).toBeInTheDocument();
   });
 
   it('pausiert gecachte Videos im WallPreviewCanvas, wenn kein aktiver Clip das Asset nutzt', () => {
@@ -376,5 +446,96 @@ describe('TimelineEditor', () => {
       HTMLCanvasElement.prototype.getContext = origGetContext;
       vi.useRealTimers();
     }
+  });
+
+  it('stellt geloopte Videos über ihre Quelllänge hinaus als DAW-Loop-Segmente dar und unterstützt Drag-Stretching mit Einrasten', () => {
+    const vid = asset('v10', 'video', 10);
+    const initial: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'v10', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, inPunkt: 0, einpassung: 'füllen' }],
+    };
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <TimelineEditor timeline={initial} assets={[vid]} bezelPx={99} selectedClipId="c1" onChange={onChange} />,
+    );
+
+    // Noch nicht geloopt -> keine Loop-Segmente und kein Badge
+    expect(screen.queryAllByTestId('clip-loop-segment')).toHaveLength(0);
+    expect(screen.queryByTestId('clip-loop-badge')).toBeNull();
+
+    // Dauer über ClipInspector auf 25s setzen -> 3 DAW-Segmente + Loop-Badge
+    fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '25' } });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const stretched: Timeline = onChange.mock.calls[0][0];
+    expect(stretched.clips[0].dauer).toBe(25);
+
+    rerender(<TimelineEditor timeline={stretched} assets={[vid]} bezelPx={99} selectedClipId="c1" onChange={onChange} />);
+    const segments = screen.getAllByTestId('clip-loop-segment');
+    expect(segments).toHaveLength(3);
+    expect(segments[0]).toHaveAttribute('data-is-loop', 'false');
+    expect(segments[1]).toHaveAttribute('data-is-loop', 'true');
+    expect(segments[1]).toHaveTextContent('×2');
+    expect(segments[2]).toHaveTextContent('×3');
+    expect(screen.getByTestId('clip-loop-badge')).toHaveTextContent('Loop · 2.5× (10.0 s)');
+
+    // Zurück unter Videolänge -> Loop-Segmente verschwinden wieder
+    rerender(
+      <TimelineEditor
+        timeline={{ ...stretched, clips: [{ ...stretched.clips[0], dauer: 8 }] }}
+        assets={[vid]}
+        bezelPx={99}
+        selectedClipId="c1"
+        onChange={onChange}
+      />,
+    );
+    expect(screen.queryAllByTestId('clip-loop-segment')).toHaveLength(0);
+
+    // Drag am rechten Trim-Griff: 600px Lane => 10px = 1s; +98px (~19.8s) rastet auf exakt 20.0s ein, mit Alt ungerastert
+    onChange.mockClear();
+    rerender(<TimelineEditor timeline={initial} assets={[vid]} bezelPx={99} selectedClipId="c1" onChange={onChange} />);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, width: 600, height: 120, right: 600, bottom: 120, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      const trimHandle = container.querySelector('.trim')!;
+      const down = createEvent.pointerDown(trimHandle);
+      Object.defineProperty(down, 'clientX', { value: 100 });
+      Object.defineProperty(down, 'clientY', { value: 20 });
+      fireEvent(trimHandle, down);
+
+      const moveSnap = createEvent.pointerMove(window);
+      Object.defineProperty(moveSnap, 'clientX', { value: 198 }); // +9.8s -> 19.8s -> snappt auf 20s
+      Object.defineProperty(moveSnap, 'clientY', { value: 20 });
+      fireEvent(window, moveSnap);
+      expect(screen.getAllByTestId('clip-loop-segment')).toHaveLength(2);
+
+      const up = createEvent.pointerUp(window);
+      fireEvent(window, up);
+      expect(onChange.mock.calls[0][0].clips[0].dauer).toBe(20);
+
+      // Mit Alt kein Einrasten
+      onChange.mockClear();
+      fireEvent(trimHandle, down);
+      const moveAlt = createEvent.pointerMove(window);
+      Object.defineProperty(moveAlt, 'clientX', { value: 198 });
+      Object.defineProperty(moveAlt, 'clientY', { value: 20 });
+      Object.defineProperty(moveAlt, 'altKey', { value: true });
+      fireEvent(window, moveAlt);
+      fireEvent(window, createEvent.pointerUp(window));
+      expect(onChange.mock.calls[0][0].clips[0].dauer).toBe(19.8);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('löst beim Strecken eines Videos über 60 Sekunden sowohl Loop-Segmente als auch die Längenwarnung aus', () => {
+    const vid = asset('v20', 'video', 20);
+    const timeline: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'v20', bereich: 'alle', start: 0, dauer: 70, inPunkt: 0, einpassung: 'füllen' }],
+    };
+    render(<TimelineEditor timeline={timeline} assets={[vid]} bezelPx={99} />);
+    expect(screen.getAllByTestId('clip-loop-segment')).toHaveLength(4);
+    expect(screen.getByTestId('duration-warning')).toBeInTheDocument();
   });
 });

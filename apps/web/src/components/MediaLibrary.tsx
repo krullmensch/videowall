@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Asset } from '@videowand/shared';
-import { Check, MediaImage, Movie, Trash, Upload, WarningTriangle } from 'iconoir-react';
+import { Check, Trash, Upload, WarningTriangle } from 'iconoir-react';
 import { ApiError, uploadAssetWithTus } from '../api/client';
 import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
 import { fileTypeLabel } from '../lib/browserPlayback';
+import {
+  endDrag,
+  getDragGhostSnapshot,
+  getTransparentDragImage,
+  inspectDataTransferItems,
+  startAssetDrag,
+  startExternalFileDrag,
+  updateDragPosition,
+} from '../lib/dragGhost';
 import { cn, ui } from '../lib/ui';
+import { AssetThumbnail, DragThumbnailOverlay } from './DragThumbnailOverlay';
 import { PreviewProgressBar } from './PreviewProgressBar';
 import { showToast } from './ui/Toaster';
 
@@ -162,12 +172,15 @@ export function MediaLibrary({
       dragDepthRef.current = 0;
       setPageDragActive(false);
       setDragActive(false);
+      // Nur den Finder-Datei-Ghost beenden; Asset-Drags aus der Bibliothek enden über dragend/drop.
+      if (getDragGhostSnapshot()?.kind === 'external') endDrag();
     };
 
     const onWindowDragEnter = (e: globalThis.DragEvent) => {
       if (hasOpenDialog() || !isExternalFileDrag(e.dataTransfer)) return;
       dragDepthRef.current += 1;
       setPageDragActive(true);
+      startExternalFileDrag(inspectDataTransferItems(e.dataTransfer), e.clientX, e.clientY);
     };
 
     const onWindowDragOver = (e: globalThis.DragEvent) => {
@@ -175,6 +188,8 @@ export function MediaLibrary({
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
       setPageDragActive(true);
+      if (getDragGhostSnapshot()?.kind === 'external') updateDragPosition(e.clientX, e.clientY);
+      else startExternalFileDrag(inspectDataTransferItems(e.dataTransfer), e.clientX, e.clientY);
     };
 
     const onWindowDragLeave = (e: globalThis.DragEvent) => {
@@ -214,6 +229,7 @@ export function MediaLibrary({
     dragDepthRef.current = 0;
     setDragActive(false);
     setPageDragActive(false);
+    endDrag();
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 0) void uploadFiles(files);
   };
@@ -310,7 +326,16 @@ export function MediaLibrary({
                 onDragStart={(e) => {
                   e.dataTransfer.setData(ASSET_MIME, asset.id);
                   e.dataTransfer.effectAllowed = 'copy';
+                  // Native Drag-Vorschau ausblenden; stattdessen hängt das Thumbnail am Zeiger (DragThumbnailOverlay).
+                  try {
+                    const img = getTransparentDragImage();
+                    if (img) e.dataTransfer.setDragImage?.(img, 0, 0);
+                  } catch {
+                    /* setDragImage nicht unterstützt */
+                  }
+                  startAssetDrag(asset, e.clientX, e.clientY);
                 }}
+                onDragEnd={() => endDrag()}
               >
                 <input
                   type="checkbox"
@@ -319,13 +344,10 @@ export function MediaLibrary({
                   aria-label={`${asset.originalName} auswählen`}
                   className="size-3.5 shrink-0 accent-white"
                 />
-                <span className="shrink-0 text-zinc-500">
-                  {asset.typ === 'video' ? (
-                    <Movie className="size-3.5" aria-hidden="true" />
-                  ) : (
-                    <MediaImage className="size-3.5" aria-hidden="true" />
-                  )}
-                </span>
+                <AssetThumbnail
+                  asset={asset}
+                  className="size-9 shrink-0 overflow-hidden rounded border border-white/10 bg-black"
+                />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[12px] font-medium text-zinc-100" title={asset.originalName}>
                     {asset.originalName}
@@ -359,6 +381,8 @@ export function MediaLibrary({
           })}
         </ul>
       )}
+
+      {!readOnly && <DragThumbnailOverlay />}
 
       {pageDragActive &&
         !readOnly &&

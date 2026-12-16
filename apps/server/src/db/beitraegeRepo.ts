@@ -3,10 +3,15 @@ import type Database from 'better-sqlite3';
 import type { ArchivStatus, Asset, Beitrag, BeitragStatus, RenderStatus, Timeline } from '@videowand/shared';
 
 export type BeitragMitAssets = Beitrag & { assets: Asset[] };
-export type CreateDraftInput = Partial<Pick<Beitrag, 'titel' | 'einreicherName' | 'kontakt'>>;
+export type CreateDraftInput = Partial<Pick<Beitrag, 'titel' | 'einreicherName' | 'kontakt'>> & {
+  abspielVon?: string | null;
+  abspielBis?: string | null;
+};
 export type AddAssetInput = Omit<Asset, 'id' | 'beitragId' | 'erstelltAm'>;
 export type DraftPatch = Omit<Partial<Pick<Beitrag, 'titel' | 'einreicherName' | 'kontakt' | 'timeline' | 'dauer'>>, 'kontakt'> & {
   kontakt?: string | null;
+  abspielVon?: string | null;
+  abspielBis?: string | null;
 };
 export type RenderStatePatch = {
   renderStatus?: RenderStatus;
@@ -29,6 +34,7 @@ type BeitragRow = {
   dauer: number; vorschau_bild: string | null;
   archiv_status: ArchivStatus | null; archiv_pfad: string | null; archiv_fehler: string | null;
   archiviert_am: string | null; abgelehnt_am: string | null; rendered_pfad: string | null;
+  abspiel_von: string | null; abspiel_bis: string | null;
 };
 
 type AssetRow = {
@@ -60,6 +66,8 @@ function mapBeitrag(row: BeitragRow, assets: Asset[] = []): BeitragMitAssets {
     ...(row.archiv_fehler === null ? {} : { archivFehler: row.archiv_fehler }),
     ...(row.archiviert_am === null ? {} : { archiviertAm: row.archiviert_am }),
     ...(row.abgelehnt_am === null ? {} : { abgelehntAm: row.abgelehnt_am }),
+    ...(row.abspiel_von === null ? {} : { abspielVon: row.abspiel_von }),
+    ...(row.abspiel_bis === null ? {} : { abspielBis: row.abspiel_bis }),
     assets,
   };
 }
@@ -71,9 +79,12 @@ export class BeitraegeRepo {
     const now = this.now().toISOString();
     const id = randomUUID();
     this.db.prepare(`
-      INSERT INTO beitraege (id, titel, einreicher_name, kontakt, erstellt_am, aktualisiert_am)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, input.titel ?? '', input.einreicherName ?? '', input.kontakt ?? null, now, now);
+      INSERT INTO beitraege (id, titel, einreicher_name, kontakt, erstellt_am, aktualisiert_am, abspiel_von, abspiel_bis)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, input.titel ?? '', input.einreicherName ?? '', input.kontakt ?? null, now, now,
+      input.abspielVon ?? null, input.abspielBis ?? null,
+    );
     return this.findById(id)!;
   }
 
@@ -96,6 +107,7 @@ export class BeitraegeRepo {
     const columns: Array<[keyof DraftPatch, string]> = [
       ['titel', 'titel'], ['einreicherName', 'einreicher_name'], ['kontakt', 'kontakt'],
       ['timeline', 'timeline_json'], ['dauer', 'dauer'],
+      ['abspielVon', 'abspiel_von'], ['abspielBis', 'abspiel_bis'],
     ];
     const entries = columns.filter(([key]) => patch[key] !== undefined);
     if (entries.length === 0) return this.findById(id);

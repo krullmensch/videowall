@@ -10,10 +10,12 @@ import {
 } from 'react';
 import {
   canvasSize,
+  isVideoClipLooped,
   monitorRects,
   normalizeDrehung,
   pointInRotatedRect,
   resolveClipLayout,
+  resolveVideoSourceTime,
   type Asset,
   type Clip,
   type ClipBereich,
@@ -24,6 +26,7 @@ import {
 import { Eye } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
 import { cn, ui } from '../lib/ui';
+import { computePositionSnap, computeRotationSnap, type SnapGuide } from '../lib/canvasSnapping';
 import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
 import { PreviewProgressBar } from './PreviewProgressBar';
 
@@ -192,6 +195,8 @@ export function WallPreviewCanvas({
   const [showGhost, setShowGhost] = useState(true);
   const [dropZone, setDropZone] = useState<ClipBereich | null>(null);
   const [canvasEdit, setCanvasEdit] = useState<CanvasEdit | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+  const [snapAngleBadge, setSnapAngleBadge] = useState<{ x: number; y: number; label: string } | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
 
   const wall = canvasSize(bezelPx);
@@ -408,10 +413,11 @@ export function WallPreviewCanvas({
 
       let drawSource: Media = el;
       if (el instanceof HTMLVideoElement) {
-        const target = currentTime - clip.start + (clip.inPunkt ?? 0);
+        const target = resolveVideoSourceTime(clip, asset, currentTime - clip.start);
+        el.loop = isVideoClipLooped(clip, asset) && (clip.inPunkt ?? 0) <= 0.001;
         if (el.readyState >= 2) {
           if (playing) {
-            if (!el.seeking && Math.abs(el.currentTime - target) > 0.4) el.currentTime = target;
+            if (!el.seeking && (el.ended || Math.abs(el.currentTime - target) > 0.4)) el.currentTime = target;
             if (el.paused) void el.play().catch(() => undefined);
           } else {
             if (!el.paused) el.pause();
@@ -550,19 +556,51 @@ export function WallPreviewCanvas({
     const startShift = { x: clip.verschiebung?.x ?? 0, y: clip.verschiebung?.y ?? 0 };
     const startDrehung = layout.drehung;
     const startAngle = angleAround(center, startPt);
+    // Magnet-Radius: ca. 8 Bildschirm-Pixel, umgerechnet in Wand-Pixel (12–40)
+    const thresholdWallPx = Math.max(12, Math.min(40, (8 / Math.max(1, bounds.width)) * wall.width));
+    const asset = assetLookup.get(clip.assetId);
+    const source = { width: asset?.breite || 1, height: asset?.hoehe || 1 };
+    const baseDestRect = resolveClipLayout({ ...clip, verschiebung: { x: 0, y: 0 } }, source, bezelPx).destRect;
+    const otherClipRects = activeClips.filter((c) => c.id !== clip.id).map((c) => layoutFor(c).rotatedRect);
     setCanvasEdit({ clipId: clip.id, mode });
+    setSnapGuides([]);
+    setSnapAngleBadge(null);
 
     const onMove = (ev: PointerEvent) => {
       const pt = clientToWall(ev.clientX, ev.clientY, frame.getBoundingClientRect(), wall);
       const current = timelineRef.current.clips.find((c) => c.id === clip.id);
       if (!current) return;
       if (mode === 'move') {
-        const x = Math.round(startShift.x + (pt.x - startPt.x));
-        const y = Math.round(startShift.y + (pt.y - startPt.y));
+        // Figma-artiges Einrasten an Monitor-/Wandkanten, -mitten und anderen Clips; Alt hebt es auf
+        const snap = computePositionSnap({
+          candidateClip: current,
+          source,
+          baseDestRect,
+          rawVerschiebung: { x: startShift.x + (pt.x - startPt.x), y: startShift.y + (pt.y - startPt.y) },
+          otherClipRects,
+          bezelPx,
+          thresholdWallPx,
+          disabled: ev.altKey,
+        });
+        setSnapGuides(snap.guides);
+        setSnapAngleBadge(null);
+        const { x, y } = snap;
         if (x === (current.verschiebung?.x ?? 0) && y === (current.verschiebung?.y ?? 0)) return;
         onUpdateRef.current?.({ ...current, verschiebung: { x, y } });
       } else {
-        const drehung = rotationFromDrag(startDrehung, startAngle, angleAround(center, pt), ev.shiftKey);
+        const raw = startDrehung + (angleAround(center, pt) - startAngle);
+        const snap = computeRotationSnap(raw, { shiftSnap: ev.shiftKey, disabled: ev.altKey });
+        if (snap.snapped) {
+          setSnapGuides([
+            { id: `rot-x-${Math.round(center.x)}`, axis: 'x', position: center.x, spanStart: 0, spanEnd: wall.height, kind: 'center' },
+            { id: `rot-y-${Math.round(center.y)}`, axis: 'y', position: center.y, spanStart: 0, spanEnd: wall.width, kind: 'center' },
+          ]);
+          setSnapAngleBadge({ x: center.x, y: center.y, label: `${snap.snappedAngle ?? snap.drehung}°` });
+        } else {
+          setSnapGuides([]);
+          setSnapAngleBadge(null);
+        }
+        const drehung = snap.drehung;
         if (drehung === normalizeDrehung(current.drehung)) return;
         onUpdateRef.current?.({ ...current, drehung });
       }
@@ -572,6 +610,8 @@ export function WallPreviewCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       setCanvasEdit(null);
+      setSnapGuides([]);
+      setSnapAngleBadge(null);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -680,7 +720,7 @@ export function WallPreviewCanvas({
               onClick={() => setShowGhost((g) => !g)}
             >
               <Eye className="size-4" aria-hidden="true" />
-              <span>Ghost</span>
+              <span>Vorschau</span>
             </button>
             {statusPill}
           </div>
@@ -763,7 +803,7 @@ export function WallPreviewCanvas({
                           <button
                             type="button"
                             aria-label="Clip drehen"
-                            title="Ziehen zum Drehen (Shift: 15°-Schritte)"
+                            title="Ziehen zum Drehen (Shift: 15°-Schritte, Alt: ohne Einrasten)"
                             className="pointer-events-auto absolute left-1/2 size-5 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border-2 border-white bg-black/80 shadow active:cursor-grabbing"
                             style={{ top: `${topPct}%` }}
                             onPointerDown={(e) => beginEdit(e, selectedActive, 'rotate')}
@@ -773,6 +813,46 @@ export function WallPreviewCanvas({
                     })()}
                   </div>
                 )}
+                <div
+                  data-testid="wall-snap-guides"
+                  className="pointer-events-none absolute inset-0 overflow-hidden"
+                  aria-hidden="true"
+                >
+                  {snapGuides.map((g) => (
+                    <span
+                      key={g.id}
+                      data-snap-guide={g.id}
+                      className="snap-guide-line absolute bg-[#ff3b6b] shadow-[0_0_6px_rgba(255,59,107,0.85)]"
+                      style={
+                        g.axis === 'x'
+                          ? {
+                              left: pct(g.position, wall.width),
+                              top: pct(g.spanStart, wall.height),
+                              height: pct(g.spanEnd - g.spanStart, wall.height),
+                              width: 1,
+                              transform: 'translateX(-0.5px)',
+                            }
+                          : {
+                              top: pct(g.position, wall.height),
+                              left: pct(g.spanStart, wall.width),
+                              width: pct(g.spanEnd - g.spanStart, wall.width),
+                              height: 1,
+                              transform: 'translateY(-0.5px)',
+                            }
+                      }
+                    />
+                  ))}
+                  {snapAngleBadge && (
+                    <span
+                      key={snapAngleBadge.label}
+                      data-testid="wall-snap-angle"
+                      className="snap-guide-line absolute -translate-x-1/2 translate-y-3 rounded bg-[#ff3b6b] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums shadow-[0_0_6px_rgba(255,59,107,0.85)]"
+                      style={{ left: pct(snapAngleBadge.x, wall.width), top: pct(snapAngleBadge.y, wall.height) }}
+                    >
+                      {snapAngleBadge.label}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 

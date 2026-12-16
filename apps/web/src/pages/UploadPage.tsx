@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   DEFAULT_BEZEL_PX,
+  validateAbspielzeitraum,
   type Asset,
   type Clip,
   type Timeline,
@@ -16,13 +17,18 @@ import {
   getPublicEinstellungen,
   updateBeitrag,
 } from '../api/client';
+import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
+  LayoutTemplates,
   TimelineEditor,
+  applyFullWallTemplate,
+  applyThreeMonitorTemplate,
   hasClipConflict,
+  type TemplateResult,
 } from '../components/TimelineEditor';
 import { cn, ui } from '../lib/ui';
 
@@ -37,17 +43,19 @@ export function UploadPage() {
   const [titel, setTitel] = useState('');
   const [einreicherName, setEinreicherName] = useState('');
   const [kontakt, setKontakt] = useState('');
+  const [abspielVon, setAbspielVon] = useState('');
+  const [abspielBis, setAbspielBis] = useState('');
   const [assets, setAssets] = useState<Asset[]>([]);
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<'beitrag' | 'clip'>('beitrag');
   const [inspectorConflict, setInspectorConflict] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [draftStatusPath, setDraftStatusPath] = useState<string | null>(null);
+  const [templateHint, setTemplateHint] = useState<string | null>(null);
 
   const titelInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -68,7 +76,15 @@ export function UploadPage() {
 
   const handleSelectClip = (clipId: string | null) => {
     setSelectedClipId(clipId);
-    setRightTab(clipId ? 'clip' : 'beitrag');
+  };
+
+  const checkAbspielzeitraum = (): boolean => {
+    const result = validateAbspielzeitraum(abspielVon || null, abspielBis || null);
+    if (!result.valid) {
+      setError(result.error);
+      return false;
+    }
+    return true;
   };
 
   const ensureBeitrag = async (): Promise<string> => {
@@ -77,6 +93,8 @@ export function UploadPage() {
       titel: titel.trim(),
       einreicherName: einreicherName.trim(),
       kontakt: kontakt.trim() || undefined,
+      abspielVon: abspielVon || null,
+      abspielBis: abspielBis || null,
     });
     beitragIdRef.current = created.beitrag.id;
     setBeitragId(created.beitrag.id);
@@ -114,6 +132,7 @@ export function UploadPage() {
     setError(null);
     setNotice(null);
     setDraftStatusPath(null);
+    if (!checkAbspielzeitraum()) return;
     setBusy(true);
     try {
       const id = await ensureBeitrag();
@@ -122,6 +141,8 @@ export function UploadPage() {
         einreicherName: einreicherName.trim(),
         kontakt: kontakt.trim(),
         timeline,
+        abspielVon: abspielVon || null,
+        abspielBis: abspielBis || null,
       });
       setAssets(updated.assets);
       setTimeline(updated.beitrag.timeline);
@@ -140,13 +161,11 @@ export function UploadPage() {
     setDraftStatusPath(null);
 
     if (!titel.trim()) {
-      setRightTab('beitrag');
       setError('Bitte gib einen Titel an.');
       titelInputRef.current?.focus();
       return;
     }
     if (!einreicherName.trim()) {
-      setRightTab('beitrag');
       setError('Bitte gib deinen Namen an.');
       nameInputRef.current?.focus();
       return;
@@ -155,6 +174,7 @@ export function UploadPage() {
       setError('Bitte füge mindestens einen Clip in die Timeline ein.');
       return;
     }
+    if (!checkAbspielzeitraum()) return;
 
     setBusy(true);
     try {
@@ -164,6 +184,8 @@ export function UploadPage() {
         einreicherName: einreicherName.trim(),
         kontakt: kontakt.trim(),
         timeline,
+        abspielVon: abspielVon || null,
+        abspielBis: abspielBis || null,
       });
       const submitted = await einreichen(id);
       navigate(`/beitrag/${submitted.beitrag.id}`, { state: { justSubmitted: true } });
@@ -193,6 +215,22 @@ export function UploadPage() {
     setTimeline((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== selectedClip.id) }));
     handleSelectClip(null);
   };
+
+  const applyTemplateResult = (result: TemplateResult) => {
+    if (!result.ok) {
+      setTemplateHint(result.hint);
+      return;
+    }
+    setTemplateHint(null);
+    setInspectorConflict(null);
+    setTimeline(result.timeline);
+    setSelectedClipId(result.selectedClipId);
+  };
+
+  const handleFullWallTemplate = () =>
+    applyTemplateResult(applyFullWallTemplate(timeline, assets, selectedAssetIds));
+  const handleThreeMonitorTemplate = () =>
+    applyTemplateResult(applyThreeMonitorTemplate(timeline, assets, selectedAssetIds));
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -290,37 +328,10 @@ export function UploadPage() {
           />
         </section>
 
-        {/* Rechte Spalte: Tabbed Inspector (Beitrag | Clip) */}
+        {/* Rechte Spalte: Beitrag-Details, Clip-Parameter und Vorlagen in einer Ansicht */}
         <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-64 md:border-b-0 md:border-l lg:w-80">
-          <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/10 px-2" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'beitrag'}
-              onClick={() => setRightTab('beitrag')}
-              className={cn(
-                'h-9 flex-1 rounded px-2 text-[13px] font-medium transition-colors cursor-pointer',
-                rightTab === 'beitrag' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
-              )}
-            >
-              Beitrag
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'clip'}
-              onClick={() => setRightTab('clip')}
-              className={cn(
-                'h-9 flex-1 rounded px-2 text-[13px] font-medium transition-colors cursor-pointer',
-                rightTab === 'clip' ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200',
-              )}
-            >
-              Clip
-            </button>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className={cn('flex flex-col gap-3 p-4', rightTab !== 'beitrag' && 'hidden')}>
+          <div className="min-h-0 flex-1 divide-y divide-white/[0.08] overflow-y-auto">
+            <div className="flex flex-col gap-3 p-4">
               <div>
                 <h1 className="text-[14px] font-semibold text-zinc-100 text-balance">
                   Beitrag einreichen
@@ -367,9 +378,25 @@ export function UploadPage() {
                   className={ui.input}
                 />
               </label>
+
+              <DateRangePicker
+                label="Abspielzeitraum (optional)"
+                idPrefix="upload-abspiel"
+                von={abspielVon}
+                bis={abspielBis}
+                onChange={({ von, bis }) => {
+                  setAbspielVon(von);
+                  setAbspielBis(bis);
+                }}
+                disabled={busy}
+                popoverAlign="end"
+              />
             </div>
 
-            {rightTab === 'clip' && (
+            <section aria-label="Clip-Parameter">
+              <div className="px-4 pt-3">
+                <span className={ui.label}>Clip-Parameter</span>
+              </div>
               <ClipInspector
                 clip={selectedClip}
                 asset={selectedAsset}
@@ -377,7 +404,16 @@ export function UploadPage() {
                 onUpdate={updateInspectorClip}
                 onRemove={removeInspectorClip}
               />
-            )}
+            </section>
+
+            <div className="p-4">
+              <LayoutTemplates
+                onFullWall={handleFullWallTemplate}
+                onThreeMonitors={handleThreeMonitorTemplate}
+                hint={templateHint}
+                disabled={busy}
+              />
+            </div>
           </div>
         </aside>
       </div>

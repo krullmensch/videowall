@@ -1,9 +1,17 @@
 import type { FastifyInstance } from 'fastify';
-import { isStoryRenderId, type AdminDashboardResponse, type Beitrag } from '@videowand/shared';
+import {
+  isStoryRenderId,
+  normalizeAbspielDatum,
+  validateAbspielzeitraum,
+  type AdminArchiveCleanupResult,
+  type AdminDashboardResponse,
+  type Beitrag,
+} from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
 import { requireAdmin } from '../auth/guards.js';
 import { exportBeitragToArchive } from '../media/archiveExport.js';
+import { purgeArchivedAndRejected } from '../media/cleanupService.js';
 
 const strip = ({ assets: _assets, ...beitrag }: BeitragMitAssets): Beitrag => beitrag;
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
@@ -61,6 +69,29 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (!preview) return reply.code(404).send({ error: 'Vorschau nicht gefunden.' });
     return reply.code(200).header('Content-Type', preview.mimeType).header('Cache-Control', 'no-store').send(preview.data);
   });
+
+  app.patch('/api/admin/beitraege/:id', { preHandler }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const patch: { abspielVon?: string | null; abspielBis?: string | null } = {};
+    for (const key of ['abspielVon', 'abspielBis'] as const) {
+      if (body[key] === undefined) continue;
+      const result = normalizeAbspielDatum(body[key]);
+      if (!result.ok) return reply.code(400).send({ error: result.error });
+      patch[key] = result.value;
+    }
+    const nextVon = patch.abspielVon !== undefined ? patch.abspielVon : existing.abspielVon ?? null;
+    const nextBis = patch.abspielBis !== undefined ? patch.abspielBis : existing.abspielBis ?? null;
+    const range = validateAbspielzeitraum(nextVon, nextBis);
+    if (!range.valid) return reply.code(400).send({ error: range.error });
+    const updated = ctx.beitraege.updateDraft(id, patch);
+    if (!updated) return reply.code(404).send(NOT_FOUND);
+    return { beitrag: strip(updated) };
+  });
+
+  app.post('/api/admin/archiv/cleanup', { preHandler }, async (): Promise<AdminArchiveCleanupResult> => purgeArchivedAndRejected(ctx));
 
   app.post('/api/admin/beitraege/:id/freigeben', { preHandler }, async (request, reply) => {
     const { id } = request.params as { id: string };

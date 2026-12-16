@@ -84,6 +84,10 @@ export interface Beitrag {
   archivFehler?: string;
   archiviertAm?: string;
   abgelehntAm?: string;
+  /** Erster Abspieltag (inklusive), ISO `YYYY-MM-DD`. */
+  abspielVon?: string;
+  /** Letzter Abspieltag (inklusive), ISO `YYYY-MM-DD`. */
+  abspielBis?: string;
 }
 
 export interface QueueEintrag {

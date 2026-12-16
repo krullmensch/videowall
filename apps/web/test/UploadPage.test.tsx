@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import type { Asset, Beitrag } from '@videowand/shared';
+import { INVALID_ABSPIELZEITRAUM_ERROR, type Asset, type Beitrag } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
 
@@ -276,5 +276,167 @@ describe('UploadPage & StatusPage', () => {
 
     fireEvent.drop(window, { dataTransfer: { types: ['Files'], files: [file] } });
     expect(api.uploadAssetWithTus).not.toHaveBeenCalled();
+  });
+
+  it('shows Beitrag details, Abspielzeitraum, Clip-Parameter and Vorlagen together without tabs', () => {
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Titel/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Dein Name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Kontakt/i)).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Abspielzeitraum (optional)' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Anfangsdatum')).toBeInTheDocument();
+    expect(screen.getByLabelText('Enddatum')).toBeInTheDocument();
+    expect(screen.getByText('Clip-Parameter')).toBeInTheDocument();
+    expect(screen.getByText('Kein Clip ausgewählt')).toBeInTheDocument();
+    expect(screen.getByText('Vorlagen')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Querformat über alle drei verteilen/i })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /Drei Hochformate nebeneinander/i })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Layout-Vorlagen' })).not.toBeInTheDocument();
+  });
+
+  it('sends Abspielzeitraum with updateBeitrag when saving a draft', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    vi.mocked(api.updateBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await user.type(screen.getByLabelText(/Titel/i), 'Zeitraumtest');
+    await user.type(screen.getByLabelText(/Dein Name/i), 'Max');
+    await user.type(screen.getByLabelText('Anfangsdatum'), '15.01.2027');
+    await user.type(screen.getByLabelText('Enddatum'), '31.01.2027');
+    await user.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+
+    await waitFor(() =>
+      expect(api.updateBeitrag).toHaveBeenCalledWith(
+        'b-1',
+        expect.objectContaining({ abspielVon: '2027-01-15', abspielBis: '2027-01-31' }),
+      ),
+    );
+  });
+
+  it('prevents submitting a draft when the end date lies before the start date', async () => {
+    const user = userEvent.setup();
+    const draftWithClip: Beitrag = {
+      ...DRAFT_BEITRAG,
+      titel: 'Entwurf',
+      einreicherName: 'Mara',
+      dauer: 30,
+      timeline: {
+        version: 1,
+        clips: [{ id: 'c-1', assetId: SAMPLE_ASSET.id, bereich: 'alle', start: 0, dauer: 30, einpassung: 'füllen' }],
+      },
+    };
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: draftWithClip, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const von = await screen.findByLabelText('Anfangsdatum');
+    await user.type(von, '20.01.2027');
+    await user.type(screen.getByLabelText('Enddatum'), '10.01.2027');
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+
+    expect(await screen.findByText(INVALID_ABSPIELZEITRAUM_ERROR)).toBeInTheDocument();
+    expect(api.updateBeitrag).not.toHaveBeenCalled();
+    expect(api.einreichen).not.toHaveBeenCalled();
+  });
+
+  it('renders the editable workbench with unified sidebar for a draft on StatusPage', async () => {
+    vi.mocked(api.getBeitrag).mockResolvedValue({
+      beitrag: { ...DRAFT_BEITRAG, titel: 'Mein Entwurf', abspielVon: '2027-02-01' },
+      assets: [SAMPLE_ASSET],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTestId('track-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('submitted-status-view')).not.toBeInTheDocument();
+    expect(screen.getByText(/überall auf der Seite ablegen/i)).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Titel/i)).toHaveValue('Mein Entwurf');
+    expect(screen.getByLabelText('Anfangsdatum')).toHaveValue('01.02.2027');
+    expect(screen.getByText('Clip-Parameter')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Änderungen speichern' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['eingereicht', 'Dein Beitrag wurde eingereicht und wartet auf Freigabe.'],
+    ['freigegeben', 'Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.'],
+  ] as const)('shows only preview and status for a %s contribution', async (status, text) => {
+    const beitrag: Beitrag = {
+      ...DRAFT_BEITRAG,
+      titel: 'Fertiges Werk',
+      einreicherName: 'Timo Test',
+      status,
+      renderStatus: 'fertig',
+      dauer: 30,
+      abspielVon: '2027-01-15',
+      abspielBis: '2027-01-31',
+      timeline: {
+        version: 1,
+        clips: [{ id: 'c-1', assetId: SAMPLE_ASSET.id, bereich: 'alle', start: 0, dauer: 30, einpassung: 'füllen' }],
+      },
+    };
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const view = await screen.findByTestId('submitted-status-view');
+    const card = screen.getByTestId('submitted-status-card');
+    expect(view).toContainElement(card);
+    expect(view.querySelector('canvas')).not.toBeNull();
+    expect(card).toHaveTextContent(text);
+    expect(card).toHaveTextContent('Fertiges Werk');
+    expect(card).toHaveTextContent('Von Timo Test · 30.0 s');
+    expect(card).toHaveTextContent('Abspielzeitraum: 15.01.2027 – 31.01.2027');
+    expect(screen.getByText(/Privater Status-Link/i)).toBeInTheDocument();
+
+    expect(screen.queryByTestId('track-1')).not.toBeInTheDocument();
+    expect(screen.queryByText(/überall auf der Seite ablegen/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Clip-Parameter')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Änderungen speichern/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Beitrag einreichen' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Weitere Aktionen' }) !== null).toBe(status === 'eingereicht');
+  });
+
+  it('falls back to a placeholder when no preview is available', async () => {
+    vi.mocked(api.getBeitrag).mockResolvedValue({
+      beitrag: { ...DRAFT_BEITRAG, titel: 'Abgelehnt', status: 'abgelehnt' },
+      assets: [],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const card = await screen.findByTestId('submitted-status-card');
+    expect(screen.getByText('Vorschau nicht verfügbar')).toBeInTheDocument();
+    expect(card).toHaveTextContent('Dieser Beitrag wurde abgelehnt.');
   });
 });

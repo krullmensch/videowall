@@ -105,12 +105,16 @@ describe('config, schema migration, repositories and storage', () => {
       const beitragCols = (migrated.prepare('PRAGMA table_info(beitraege)').all() as Array<{ name: string }>).map((c) => c.name);
       expect(beitragCols).toEqual(expect.arrayContaining([
         'archiv_status', 'archiv_pfad', 'archiv_fehler', 'archiviert_am', 'abgelehnt_am', 'rendered_pfad',
+        'abspiel_von', 'abspiel_bis',
       ]));
       const metaCols = (migrated.prepare('PRAGMA table_info(playlist_meta)').all() as Array<{ name: string }>).map((c) => c.name);
       expect(metaCols).toContain('calibration_active');
 
       const repo = new BeitraegeRepo(migrated);
       expect(repo.findById('legacy-1')?.titel).toBe('Alt');
+      expect(repo.findById('legacy-1')).not.toHaveProperty('abspielVon');
+      const updated = repo.updateDraft('legacy-1', { abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+      expect(updated).toMatchObject({ abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
       const queue = new QueueRepo(migrated);
       expect(queue.getCalibrationActive()).toBe(false);
       expect(queue.getPlaylistState().revision).toBe(7);
@@ -209,6 +213,7 @@ describe('archive export, device upload, calibration and cleanup endpoints', () 
     for (const [method, url] of [
       ['POST', '/api/admin/kalibrierung'],
       ['POST', '/api/admin/cleanup'],
+      ['POST', '/api/admin/archiv/cleanup'],
       ['POST', '/api/admin/beitraege/neu-rendern'],
       ['POST', '/api/admin/beitraege/x/archiv-export'],
     ] as const) {
@@ -790,5 +795,67 @@ describe('archive export, device upload, calibration and cleanup endpoints', () 
       deletedStaleUploads: 0,
       freedBytes: 0,
     });
+  });
+
+  it('immediately purges archived and rejected contributions but keeps exported archive folders', async () => {
+    const archiveRoot = makeTempDir('videowand-archive-root-');
+    const t = await createTestApp({ archiveRoot });
+    cleanups.push(t.cleanup);
+    const cookie = await t.loginAdmin();
+    const ctx = t.app.ctx;
+
+    const exported = join(archiveRoot, 'Archiv-Beitrag');
+    mkdirSync(exported);
+    writeFileSync(join(exported, 'video.mp4'), 'exported');
+
+    const make = (titel: string, status: 'archiviert' | 'abgelehnt' | 'freigegeben', bytes: number) => {
+      const b = ctx.beitraege.createDraft({ titel, einreicherName: 'X' });
+      const pfad = ctx.storage.assetPath(`${titel}.png`);
+      writeFileSync(pfad, Buffer.alloc(bytes, 1));
+      const asset = ctx.beitraege.addAsset(b.id, {
+        originalName: `${titel}.png`, typ: 'bild', mimeType: 'image/png', breite: 1, hoehe: 1, groesseBytes: bytes, pfad,
+      });
+      const preview = ctx.storage.writePreview(b.id, PNG, 'image/png');
+      ctx.beitraege.setStatus(b.id, status);
+      return { id: b.id, pfad, preview, asset };
+    };
+
+    const arch = make('arch', 'archiviert', 10);
+    const rej = make('rej', 'abgelehnt', 20);
+    const keep = make('keep', 'freigegeben', 30);
+
+    // archived item with a stored rendered file, queued and used as emergency item
+    const renderedPath = ctx.storage.renderedPath(arch.id);
+    writeFileSync(renderedPath, Buffer.alloc(40, 2));
+    ctx.beitraege.setArchiveState(arch.id, { renderedPfad: renderedPath });
+    ctx.queue.appendIfAbsent(arch.id);
+    ctx.einstellungen.update({ notfallBeitragId: arch.id });
+
+    const res = await t.app.inject({ method: 'POST', url: '/api/admin/archiv/cleanup', headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      deletedArchived: 1,
+      deletedRejected: 1,
+      deletedFiles: 5, // 2 assets + 2 previews + 1 rendered
+      freedBytes: 10 + 20 + 40 + 2 * PNG.length,
+    });
+
+    expect(ctx.beitraege.findById(arch.id)).toBeNull();
+    expect(ctx.beitraege.findById(rej.id)).toBeNull();
+    expect(existsSync(arch.pfad)).toBe(false);
+    expect(existsSync(rej.pfad)).toBe(false);
+    expect(existsSync(arch.preview)).toBe(false);
+    expect(existsSync(rej.preview)).toBe(false);
+    expect(existsSync(renderedPath)).toBe(false);
+    expect(ctx.queue.list()).toEqual([]);
+    expect(ctx.einstellungen.get().notfallBeitragId).toBeNull();
+
+    // other statuses and exported archive folders stay
+    expect(ctx.beitraege.findById(keep.id)).not.toBeNull();
+    expect(existsSync(keep.pfad)).toBe(true);
+    expect(readFileSync(join(exported, 'video.mp4'), 'utf8')).toBe('exported');
+
+    const again = await t.app.inject({ method: 'POST', url: '/api/admin/archiv/cleanup', headers: { cookie } });
+    expect(again.json()).toEqual({ deletedArchived: 0, deletedRejected: 0, deletedFiles: 0, freedBytes: 0 });
   });
 });

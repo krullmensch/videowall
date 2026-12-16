@@ -1,8 +1,10 @@
 import { Upload } from 'tus-js-client';
 import type {
+  AdminArchiveCleanupResult,
   AdminCleanupResult,
   AdminDashboardResponse,
   AdminInstagramOverviewResponse,
+  AdminUpdateBeitragRequest,
   Beitrag,
   BeitragDetailResponse,
   CreateBeitragRequest,
@@ -144,6 +146,10 @@ export const runAdminCleanup = () =>
   request<AdminCleanupResult>('POST', '/api/admin/cleanup');
 export const adminDeleteBeitrag = (id: string) =>
   request<unknown>('DELETE', `/api/admin/beitraege/${enc(id)}`);
+export const adminUpdateBeitrag = (id: string, body: AdminUpdateBeitragRequest) =>
+  request<{ beitrag: Beitrag }>('PATCH', `/api/admin/beitraege/${enc(id)}`, body);
+export const runAdminArchiveCleanup = () =>
+  request<AdminArchiveCleanupResult>('POST', '/api/admin/archiv/cleanup');
 export const putQueue = (beitragIds: string[]) =>
   request<unknown>('PUT', '/api/admin/queue', { beitragIds });
 export const playNow = (beitragId: string) =>

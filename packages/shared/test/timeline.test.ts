@@ -3,10 +3,14 @@ import {
   DEFAULT_IMAGE_DURATION_SECONDS,
   clipsOverlap,
   computeTimelineDuration,
+  computeVideoLoopSegments,
   createFullWallClip,
   createThreeMonitorClips,
   defaultProjektionForAsset,
+  isVideoClipLooped,
+  resolveVideoSourceTime,
   validateTimeline,
+  videoLoopCycleDuration,
 } from '../src/timeline.js';
 import type { Asset, Timeline } from '../src/types.js';
 
@@ -66,20 +70,69 @@ describe('validateTimeline', () => {
     expect(result.errors.some((e) => e.code === 'overlap')).toBe(true);
   });
 
-  it('rejects unknown asset, invalid duration and exceeding video source duration', () => {
+  it('rejects unknown asset, invalid duration, invalid inPunkt and allows looped video duration', () => {
     const timeline: Timeline = {
       version: 1,
       clips: [
         { id: 'c1', assetId: 'missing', bereich: 1, start: 0, dauer: 5, einpassung: 'füllen' },
         { id: 'c2', assetId: 'img-a', bereich: 2, start: 0, dauer: 0, einpassung: 'füllen' },
-        { id: 'c3', assetId: 'vid-a', bereich: 3, start: 0, dauer: 10, inPunkt: 5, einpassung: 'füllen' },
+        { id: 'c3', assetId: 'vid-a', bereich: 3, start: 0, dauer: 10, inPunkt: 12.5, einpassung: 'füllen' },
       ],
     };
     const result = validateTimeline(timeline, [imgA, vidA]);
     expect(result.valid).toBe(false);
     expect(result.errors.map((e) => e.code)).toEqual(
-      expect.arrayContaining(['unknown_asset', 'invalid_duration', 'exceeds_source_duration']),
+      expect.arrayContaining(['unknown_asset', 'invalid_duration', 'invalid_in_punkt']),
     );
+
+    const looped: Timeline = {
+      version: 1,
+      clips: [
+        { id: 'c-loop', assetId: 'vid-a', bereich: 1, start: 0, dauer: 30, inPunkt: 2.5, einpassung: 'füllen' },
+      ],
+    };
+    expect(validateTimeline(looped, [vidA]).valid).toBe(true);
+  });
+});
+
+describe('video loop helpers', () => {
+  it('computes cycle duration, looped state and wrapped source timestamps', () => {
+    expect(videoLoopCycleDuration({ inPunkt: 0 }, imgA)).toBeNull();
+    expect(videoLoopCycleDuration({ inPunkt: 2.5 }, vidA)).toBe(10);
+    expect(videoLoopCycleDuration({ inPunkt: 12.48 }, vidA)).toBeNull();
+
+    expect(isVideoClipLooped({ dauer: 12.5, inPunkt: 0 }, vidA)).toBe(false);
+    expect(isVideoClipLooped({ dauer: 12.54, inPunkt: 0 }, vidA)).toBe(false);
+    expect(isVideoClipLooped({ dauer: 20, inPunkt: 0 }, vidA)).toBe(true);
+    expect(isVideoClipLooped({ dauer: 11, inPunkt: 2.5 }, vidA)).toBe(true);
+    expect(isVideoClipLooped({ dauer: 60 }, imgA)).toBe(false);
+
+    expect(resolveVideoSourceTime({ inPunkt: 0 }, vidA, 14.5)).toBeCloseTo(2.0, 5);
+    expect(resolveVideoSourceTime({ inPunkt: 2.5 }, vidA, 13.0)).toBeCloseTo(5.5, 5);
+    expect(resolveVideoSourceTime({ inPunkt: 0 }, imgA, 7)).toBe(7);
+  });
+
+  it('slices looped video clips into DAW segments without phantom remainder slivers', () => {
+    expect(computeVideoLoopSegments({ dauer: 10, inPunkt: 0 }, vidA)).toEqual([
+      { index: 0, offsetSec: 0, durationSec: 10, isLoop: false },
+    ]);
+    expect(computeVideoLoopSegments({ dauer: 25, inPunkt: 0 }, vidA)).toEqual([
+      { index: 0, offsetSec: 0, durationSec: 12.5, isLoop: false },
+      { index: 1, offsetSec: 12.5, durationSec: 12.5, isLoop: true },
+    ]);
+    expect(computeVideoLoopSegments({ dauer: 23, inPunkt: 2.5 }, vidA)).toEqual([
+      { index: 0, offsetSec: 0, durationSec: 10, isLoop: false },
+      { index: 1, offsetSec: 10, durationSec: 10, isLoop: true },
+      { index: 2, offsetSec: 20, durationSec: 3, isLoop: true },
+    ]);
+    // Tiny floating remainder within tolerance absorbs into previous segment
+    expect(computeVideoLoopSegments({ dauer: 25.03, inPunkt: 0 }, vidA)).toEqual([
+      { index: 0, offsetSec: 0, durationSec: 12.5, isLoop: false },
+      { index: 1, offsetSec: 12.5, durationSec: 12.53, isLoop: true },
+    ]);
+    expect(computeVideoLoopSegments({ dauer: 60 }, imgA)).toEqual([
+      { index: 0, offsetSec: 0, durationSec: 60, isLoop: false },
+    ]);
   });
 });
 

@@ -257,6 +257,39 @@ describe('buildBeitragFilterPlan', () => {
     expect(plan.filterComplex).not.toContain('crop=0');
     expect(plan.filterComplex).toContain('[base0]split=3[m0][m1][m2]');
   });
+
+  it('builds stream_loop for full-source looped videos and segment concat when inPunkt > 0', () => {
+    const vid = makeAsset({ id: 'v1', typ: 'video', breite: 1080, hoehe: 1920, dauer: 10 });
+    const fullLoop = buildBeitragFilterPlan(
+      makeJob({
+        assets: [vid],
+        timeline: {
+          version: 1,
+          clips: [{ id: 'c1', assetId: 'v1', bereich: 1, projektion: 'monitor', start: 0, dauer: 25, inPunkt: 0, einpassung: 'füllen' }],
+        },
+      }),
+      new Map([['v1', '/tmp/vid1.mp4']]),
+    );
+    expect(fullLoop.plan.inputs).toEqual([['-stream_loop', '-1', '-t', '25.000', '-i', '/tmp/vid1.mp4']]);
+    expect(fullLoop.plan.filterComplex).not.toContain('concat=');
+
+    const offsetLoop = buildBeitragFilterPlan(
+      makeJob({
+        assets: [vid],
+        timeline: {
+          version: 1,
+          clips: [{ id: 'c1', assetId: 'v1', bereich: 1, projektion: 'monitor', start: 0, dauer: 18, inPunkt: 2, einpassung: 'füllen' }],
+        },
+      }),
+      new Map([['v1', '/tmp/vid1.mp4']]),
+    );
+    expect(offsetLoop.plan.inputs).toEqual([
+      ['-ss', '2.000', '-t', '8.000', '-i', '/tmp/vid1.mp4'],
+      ['-ss', '2.000', '-t', '8.000', '-i', '/tmp/vid1.mp4'],
+      ['-ss', '2.000', '-t', '2.000', '-i', '/tmp/vid1.mp4'],
+    ]);
+    expect(offsetLoop.plan.filterComplex).toContain('concat=n=3:v=1:a=0[loopsrc_0]');
+  });
 });
 
 describe.skipIf(!toolsAvailable)('real ffmpeg timeline render', () => {
@@ -488,5 +521,108 @@ describe.skipIf(!toolsAvailable)('real ffmpeg timeline render', () => {
 
     const [r3, g3, b3] = samplePixel(outPath, 0.2, 2160 + 540, 960);
     expect(r3 + g3 + b3).toBeLessThan(20);
+  }, 60_000);
+
+  it('renders looped video from start (stream_loop) and with inPunkt > 0 (segment concat)', async () => {
+    // 2s video: 0..1s blue, 1..2s green
+    const src2s = join(root, 'loop-2s.mp4');
+    const gen2 = spawnSync(
+      'ffmpeg',
+      [
+        '-y',
+        '-f', 'lavfi', '-i', 'color=c=blue:s=640x360:r=30:d=1',
+        '-f', 'lavfi', '-i', 'color=c=green:s=640x360:r=30:d=1',
+        '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+        '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', src2s,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(gen2.status).toBe(0);
+
+    const jobFull = makeJob({
+      bezelPx: 99,
+      fps: 30,
+      assets: [makeAsset({ id: 'v2', typ: 'video', breite: 640, hoehe: 360, dauer: 2 })],
+      timeline: {
+        version: 1,
+        clips: [{ id: 'c1', assetId: 'v2', bereich: 1, projektion: 'monitor', start: 0, dauer: 4.5, inPunkt: 0, einpassung: 'füllen' }],
+      },
+    });
+    const planFull = buildBeitragFilterPlan(jobFull, new Map([['v2', src2s]]));
+    const outFull = join(root, 'loop-full.mp4');
+    await runFfmpegRender({
+      ffmpegBin: 'ffmpeg',
+      ffprobeBin: 'ffprobe',
+      encoder: 'libx264',
+      threads: 2,
+      useTaskPolicy: false,
+      fps: 30,
+      plan: planFull.plan,
+      durationSec: planFull.durationSec,
+      outputPath: outFull,
+    });
+    expect(probeVideo(outFull).duration).toBeGreaterThan(4.3);
+    // Blue at 0.5s, 2.5s, 4.2s; green at 1.5s, 3.5s
+    expect(samplePixel(outFull, 0.5, 540, 960)[2]).toBeGreaterThan(150);
+    expect(samplePixel(outFull, 1.5, 540, 960)[1]).toBeGreaterThan(100);
+    expect(samplePixel(outFull, 2.5, 540, 960)[2]).toBeGreaterThan(150);
+    expect(samplePixel(outFull, 3.5, 540, 960)[1]).toBeGreaterThan(100);
+    expect(samplePixel(outFull, 4.2, 540, 960)[2]).toBeGreaterThan(150);
+
+    // 3s video: 0..1s red, 1..2s blue, 2..3s green; loop with inPunkt=1.0 -> only blue/green cycles (no red)
+    const src3s = join(root, 'loop-3s.mp4');
+    const gen3 = spawnSync(
+      'ffmpeg',
+      [
+        '-y',
+        '-f', 'lavfi', '-i', 'color=c=red:s=640x360:r=30:d=1',
+        '-f', 'lavfi', '-i', 'color=c=blue:s=640x360:r=30:d=1',
+        '-f', 'lavfi', '-i', 'color=c=green:s=640x360:r=30:d=1',
+        '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]',
+        '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', src3s,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(gen3.status).toBe(0);
+
+    const jobIn = makeJob({
+      bezelPx: 99,
+      fps: 30,
+      assets: [makeAsset({ id: 'v3', typ: 'video', breite: 640, hoehe: 360, dauer: 3 })],
+      timeline: {
+        version: 1,
+        clips: [{ id: 'c1', assetId: 'v3', bereich: 1, projektion: 'monitor', start: 0, dauer: 4.5, inPunkt: 1.0, einpassung: 'füllen' }],
+      },
+    });
+    const planIn = buildBeitragFilterPlan(jobIn, new Map([['v3', src3s]]));
+    const outIn = join(root, 'loop-in.mp4');
+    await runFfmpegRender({
+      ffmpegBin: 'ffmpeg',
+      ffprobeBin: 'ffprobe',
+      encoder: 'libx264',
+      threads: 2,
+      useTaskPolicy: false,
+      fps: 30,
+      plan: planIn.plan,
+      durationSec: planIn.durationSec,
+      outputPath: outIn,
+    });
+    for (const [t, expected] of [
+      [0.5, 'blue'],
+      [1.5, 'green'],
+      [2.5, 'blue'],
+      [3.5, 'green'],
+      [4.2, 'blue'],
+    ] as const) {
+      const [r, g, b] = samplePixel(outIn, t, 540, 960);
+      expect(r).toBeLessThan(30);
+      if (expected === 'blue') {
+        expect(b).toBeGreaterThan(150);
+        expect(g).toBeLessThan(30);
+      } else {
+        expect(g).toBeGreaterThan(100);
+        expect(b).toBeLessThan(30);
+      }
+    }
   }, 60_000);
 });

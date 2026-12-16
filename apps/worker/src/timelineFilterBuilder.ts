@@ -1,6 +1,8 @@
 import {
   canvasSize,
   computeTimelineDuration,
+  computeVideoLoopSegments,
+  isVideoClipLooped,
   monitorRects,
   resolveClipLayout,
   type Asset,
@@ -89,12 +91,38 @@ export function buildBeitragFilterPlan(
       continue;
     }
 
-    inputs.push(buildClipInput(clip, asset, path, job.fps));
+    const inPunkt = Math.max(0, clip.inPunkt ?? 0);
+    let sourceLabel: string;
+    let clipPrefixFilters: string[] = [];
+
+    if (asset.typ === 'video' && isVideoClipLooped(clip, asset)) {
+      if (inPunkt <= 0.001) {
+        inputs.push(['-stream_loop', '-1', '-t', clip.dauer.toFixed(3), '-i', path]);
+        sourceLabel = `[${inputIdx}:v]`;
+        inputIdx += 1;
+      } else {
+        const segments = computeVideoLoopSegments(clip, asset);
+        const segLabels: string[] = [];
+        for (const seg of segments) {
+          inputs.push(['-ss', inPunkt.toFixed(3), '-t', seg.durationSec.toFixed(3), '-i', path]);
+          const segLabel = `[loop_${stageIdx}_${seg.index}]`;
+          clipPrefixFilters.push(`[${inputIdx}:v]fps=${job.fps},setpts=PTS-STARTPTS${segLabel}`);
+          segLabels.push(segLabel);
+          inputIdx += 1;
+        }
+        sourceLabel = `[loopsrc_${stageIdx}]`;
+        clipPrefixFilters.push(`${segLabels.join('')}concat=n=${segments.length}:v=1:a=0${sourceLabel}`);
+      }
+    } else {
+      inputs.push(buildClipInput(clip, asset, path, job.fps));
+      sourceLabel = `[${inputIdx}:v]`;
+      inputIdx += 1;
+    }
 
     const cropX = ox - destLeft;
     const cropY = oy - destTop;
     // Convert clip to rgba right after scale so odd dimensions / crop offsets never trigger yuv420p alignment errors.
-    const filters = [`[${inputIdx}:v]scale=${scaledW}:${scaledH}`, 'format=rgba'];
+    const filters = [`${sourceLabel}scale=${scaledW}:${scaledH}`, 'format=rgba'];
     if (rotated) {
       // Transparent fill so the uncovered corners show the layers below (black wall background by default).
       filters.push(`rotate=a=${rad.toFixed(6)}:ow=${boxW}:oh=${boxH}:c=black@0`);
@@ -107,13 +135,12 @@ export function buildBeitragFilterPlan(
     const end = start + clip.dauer;
     const endOp = end >= durationSec ? 'lte' : 'lt';
 
-    filters.push(`fps=${job.fps}`, `setsar=1`, `setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[clip${inputIdx}]`);
-    chains.push(filters.join(','));
+    filters.push(`fps=${job.fps}`, `setsar=1`, `setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[clip${stageIdx}]`);
+    chains.push(...clipPrefixFilters, filters.join(','));
     chains.push(
-      `[base${stageIdx}][clip${inputIdx}]overlay=x=${ox}:y=${oy}:eof_action=pass:enable='gte(t,${start.toFixed(3)})*${endOp}(t,${end.toFixed(3)})'[base${stageIdx + 1}]`,
+      `[base${stageIdx}][clip${stageIdx}]overlay=x=${ox}:y=${oy}:eof_action=pass:enable='gte(t,${start.toFixed(3)})*${endOp}(t,${end.toFixed(3)})'[base${stageIdx + 1}]`,
     );
 
-    inputIdx += 1;
     stageIdx += 1;
   }
 

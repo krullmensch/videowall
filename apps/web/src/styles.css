@@ -102,3 +102,29 @@ input[type="number"] {
 .preview-indeterminate {
   animation: preview-indeterminate 1.4s ease-in-out infinite;
 }
+
+/* Figma-artige Einrast-Hilfslinien auf der Wand-Leinwand: kurzes helles Aufblitzen beim Einrasten. */
+@keyframes snap-guide-flash {
+  0% {
+    opacity: 0;
+    filter: brightness(2.2);
+  }
+  35% {
+    opacity: 1;
+    filter: brightness(1.8);
+  }
+  100% {
+    opacity: 1;
+    filter: brightness(1);
+  }
+}
+
+.snap-guide-line {
+  animation: snap-guide-flash 200ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snap-guide-line {
+    animation: none;
+  }
+}

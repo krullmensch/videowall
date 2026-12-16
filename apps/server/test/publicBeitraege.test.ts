@@ -48,6 +48,72 @@ describe('public beitraege routes', () => {
     expect((await t.app.inject({ url: '/api/beitraege/nope' })).statusCode).toBe(404);
   });
 
+  it('creates a draft with a play range and omits unset dates', async () => {
+    const plain = await t.app.inject({ method: 'POST', url: '/api/beitraege', payload: {} });
+    expect(plain.json().beitrag).not.toHaveProperty('abspielVon');
+    expect(plain.json().beitrag).not.toHaveProperty('abspielBis');
+
+    const res = await t.app.inject({
+      method: 'POST', url: '/api/beitraege',
+      payload: { titel: 'T', einreicherName: 'N', abspielVon: '2027-01-15', abspielBis: ' 2027-01-31 ' },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().beitrag).toMatchObject({ abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+
+    const open = await t.app.inject({ method: 'POST', url: '/api/beitraege', payload: { abspielVon: '2027-01-15', abspielBis: null } });
+    expect(open.statusCode).toBe(201);
+    expect(open.json().beitrag.abspielVon).toBe('2027-01-15');
+    expect(open.json().beitrag).not.toHaveProperty('abspielBis');
+  });
+
+  it('rejects invalid or inverted play ranges on create', async () => {
+    for (const payload of [
+      { abspielVon: '2026-02-30' },
+      { abspielBis: '15.01.2027' },
+      { abspielVon: 20270115 },
+      { abspielVon: '2027-02-01', abspielBis: '2027-01-31' },
+    ]) {
+      const res = await t.app.inject({ method: 'POST', url: '/api/beitraege', payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(typeof res.json().error).toBe('string');
+    }
+    expect(t.app.ctx.beitraege.listAll()).toEqual([]);
+  });
+
+  it('patches, merges and clears the play range', async () => {
+    const id = await draft();
+    const patch = (payload: object) => t.app.inject({ method: 'PATCH', url: `/api/beitraege/${id}`, payload });
+
+    const first = await patch({ abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().beitrag).toMatchObject({ abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+
+    // untouched fields stay as they are
+    const titleOnly = await patch({ titel: 'Neu' });
+    expect(titleOnly.json().beitrag).toMatchObject({ titel: 'Neu', abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+
+    // merged against existing values: new start after existing end -> 400, nothing changed
+    const inverted = await patch({ abspielVon: '2027-02-01' });
+    expect(inverted.statusCode).toBe(400);
+    expect(inverted.json().error).toBe('Das Enddatum muss am oder nach dem Anfangsdatum liegen.');
+    expect(t.app.ctx.beitraege.findById(id)?.abspielVon).toBe('2027-01-15');
+
+    expect((await patch({ abspielBis: '2027-01-01' })).statusCode).toBe(400);
+    expect((await patch({ abspielVon: '2026-02-30' })).statusCode).toBe(400);
+    expect((await patch({ abspielBis: 5 })).statusCode).toBe(400);
+
+    // moving both at once is fine
+    const moved = await patch({ abspielVon: '2027-03-01', abspielBis: '2027-03-31' });
+    expect(moved.json().beitrag).toMatchObject({ abspielVon: '2027-03-01', abspielBis: '2027-03-31' });
+
+    // clear one side with null, the other with empty string
+    const clearedVon = await patch({ abspielVon: null });
+    expect(clearedVon.json().beitrag).not.toHaveProperty('abspielVon');
+    expect(clearedVon.json().beitrag.abspielBis).toBe('2027-03-31');
+    const clearedBis = await patch({ abspielBis: '' });
+    expect(clearedBis.json().beitrag).not.toHaveProperty('abspielBis');
+  });
+
   it('rejects submit without title, submitter or clips', async () => {
     const noTitle = await draft({ einreicherName: 'N' });
     expect((await t.app.inject({ method: 'POST', url: `/api/beitraege/${noTitle}/einreichen` })).statusCode).toBe(400);

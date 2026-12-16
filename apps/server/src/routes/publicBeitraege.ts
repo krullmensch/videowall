@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
-import { computeTimelineDuration, validateTimeline } from '@videowand/shared';
+import { computeTimelineDuration, normalizeAbspielDatum, validateAbspielzeitraum, validateTimeline } from '@videowand/shared';
 import type { Beitrag, BeitragDetailResponse, Timeline } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
@@ -10,6 +10,20 @@ const toDetail = ({ assets, ...beitrag }: BeitragMitAssets): BeitragDetailRespon
 const isEditable = (status: Beitrag['status']): boolean => status === 'entwurf' || status === 'eingereicht';
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
 const NOT_EDITABLE = { error: 'Beitrag kann nicht mehr bearbeitet werden.' };
+
+type AbspielPatch = { abspielVon?: string | null; abspielBis?: string | null };
+
+/** Normalize the optional play dates of a request body; only fields that are present (`!== undefined`) are returned. */
+function parseAbspielFields(body: Record<string, unknown>): { ok: true; patch: AbspielPatch } | { ok: false; error: string } {
+  const patch: AbspielPatch = {};
+  for (const key of ['abspielVon', 'abspielBis'] as const) {
+    if (body[key] === undefined) continue;
+    const result = normalizeAbspielDatum(body[key]);
+    if (!result.ok) return { ok: false, error: result.error };
+    patch[key] = result.value;
+  }
+  return { ok: true, patch };
+}
 
 function removeFile(ctx: AppContext, pfad: string): void {
   try { ctx.storage.deleteFile(pfad); } catch { /* already missing */ }
@@ -26,10 +40,15 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     for (const key of ['titel', 'einreicherName', 'kontakt']) {
       if (body[key] !== undefined && typeof body[key] !== 'string') return reply.code(400).send({ error: `${key} muss ein Text sein.` });
     }
+    const abspiel = parseAbspielFields(body);
+    if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
+    const range = validateAbspielzeitraum(abspiel.patch.abspielVon ?? null, abspiel.patch.abspielBis ?? null);
+    if (!range.valid) return reply.code(400).send({ error: range.error });
     const created = ctx.beitraege.createDraft({
       titel: body.titel as string | undefined,
       einreicherName: body.einreicherName as string | undefined,
       kontakt: body.kontakt as string | undefined,
+      ...abspiel.patch,
     });
     return reply.code(201).send(toDetail(created));
   });
@@ -50,7 +69,16 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     for (const key of ['titel', 'einreicherName', 'kontakt']) {
       if (body[key] !== undefined && typeof body[key] !== 'string') return reply.code(400).send({ error: `${key} muss ein Text sein.` });
     }
-    const patch: { titel?: string; einreicherName?: string; kontakt?: string; timeline?: Timeline; dauer?: number } = {};
+    const abspiel = parseAbspielFields(body);
+    if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
+    const nextVon = abspiel.patch.abspielVon !== undefined ? abspiel.patch.abspielVon : existing.abspielVon ?? null;
+    const nextBis = abspiel.patch.abspielBis !== undefined ? abspiel.patch.abspielBis : existing.abspielBis ?? null;
+    const range = validateAbspielzeitraum(nextVon, nextBis);
+    if (!range.valid) return reply.code(400).send({ error: range.error });
+    const patch: {
+      titel?: string; einreicherName?: string; kontakt?: string; timeline?: Timeline; dauer?: number;
+      abspielVon?: string | null; abspielBis?: string | null;
+    } = { ...abspiel.patch };
     if (body.titel !== undefined) patch.titel = body.titel as string;
     if (body.einreicherName !== undefined) patch.einreicherName = body.einreicherName as string;
     if (body.kontakt !== undefined) patch.kontakt = body.kontakt as string;

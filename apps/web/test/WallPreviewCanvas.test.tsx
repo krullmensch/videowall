@@ -37,7 +37,7 @@ type EventName = 'dragOver' | 'drop' | 'pointerDown' | 'pointerMove' | 'pointerU
 /** jsdom lacks DragEvent/PointerEvent coordinates, so define them explicitly on the created event. */
 function fire(target: Element | Window, name: EventName, props: Record<string, unknown> = {}) {
   const event = createEvent[name](target);
-  for (const [key, value] of Object.entries({ button: 0, shiftKey: false, ...props })) {
+  for (const [key, value] of Object.entries({ button: 0, shiftKey: false, altKey: false, ...props })) {
     Object.defineProperty(event, key, { configurable: true, value });
   }
   fireEvent(target, event);
@@ -75,7 +75,8 @@ describe('WallPreviewCanvas interactions', () => {
       <WallPreviewCanvas bezelPx={99} timeline={{ version: 1, clips: [] }} assets={[]} currentTime={0} playing={false} />,
     );
     expect(screen.queryByRole('button', { name: /Raster/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /Ghost/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Vorschau/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Ghost/ })).toBeNull();
   });
 
   it('shows labelled drop zones and drops onto all screens from the top of the middle screen', () => {
@@ -174,6 +175,79 @@ describe('WallPreviewCanvas interactions', () => {
     expect(onUpdate).toHaveBeenLastCalledWith({ ...clip, drehung: 90 });
   });
 
+  it('magnetically snaps a moved clip to the wall centre and shows snap guides (Alt disables)', () => {
+    mockStageRect();
+    // Portrait clip contained on all screens: 1080 wide, centred at x 1179..2259, nudged 7 px right
+    const clip: Clip = {
+      id: 'c1',
+      assetId: 'a1',
+      bereich: 'alle',
+      start: 0,
+      dauer: 10,
+      einpassung: 'einpassen',
+      verschiebung: { x: 7, y: 0 },
+    };
+    const onUpdate = vi.fn();
+    render(
+      <WallPreviewCanvas
+        bezelPx={99}
+        timeline={{ version: 1, clips: [clip] }}
+        assets={[asset('a1')]}
+        currentTime={0}
+        playing={false}
+        selectedClipId="c1"
+        onUpdateClip={onUpdate}
+      />,
+    );
+    const layer = screen.getByTestId('wall-interaction-layer');
+    fire(layer, 'pointerDown', { clientX: 863, clientY: 480, button: 0 });
+    // -1 client px = -2 wall px -> raw x 5, within the 16 px magnet of the wall centre / monitor 2 edges
+    fire(window, 'pointerMove', { clientX: 862, clientY: 480 });
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...clip, verschiebung: { x: 0, y: 0 } });
+    const guides = screen.getByTestId('wall-snap-guides');
+    expect(guides.querySelector('[data-snap-guide="x-1719-center"]')).not.toBeNull();
+    expect(guides.querySelector('.snap-guide-line')).toHaveClass('bg-[#ff3b6b]');
+
+    fire(window, 'pointerMove', { clientX: 862, clientY: 480, altKey: true });
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...clip, verschiebung: { x: 5, y: 0 } });
+    expect(guides.querySelectorAll('[data-snap-guide]')).toHaveLength(0);
+
+    fire(window, 'pointerMove', { clientX: 862, clientY: 480 });
+    expect(guides.querySelectorAll('[data-snap-guide]').length).toBeGreaterThan(0);
+    fire(window, 'pointerUp');
+    expect(guides.querySelectorAll('[data-snap-guide]')).toHaveLength(0);
+  });
+
+  it('snaps rotation magnetically to 90° with an angle badge; Alt rotates freely', () => {
+    mockStageRect();
+    const clip: Clip = { id: 'c1', assetId: 'a1', bereich: 'alle', start: 0, dauer: 10, einpassung: 'einpassen' };
+    const onUpdate = vi.fn();
+    render(
+      <WallPreviewCanvas
+        bezelPx={99}
+        timeline={{ version: 1, clips: [clip] }}
+        assets={[asset('a1')]}
+        currentTime={0}
+        playing={false}
+        selectedClipId="c1"
+        onUpdateClip={onUpdate}
+      />,
+    );
+    // Centre at client (859.5, 480); start straight above (-90°), move to -2° => raw rotation 88°
+    const rad = (-2 * Math.PI) / 180;
+    const target = { clientX: 859.5 + 400 * Math.cos(rad), clientY: 480 + 400 * Math.sin(rad) };
+    fire(screen.getByRole('button', { name: 'Clip drehen' }), 'pointerDown', { clientX: 859.5, clientY: 0, button: 0 });
+    fire(window, 'pointerMove', target);
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...clip, drehung: 90 });
+    expect(screen.getByTestId('wall-snap-angle')).toHaveTextContent('90°');
+    expect(screen.getByTestId('wall-snap-guides').querySelectorAll('[data-snap-guide]')).toHaveLength(2);
+
+    fire(window, 'pointerMove', { ...target, altKey: true });
+    expect(onUpdate.mock.lastCall![0].drehung).toBeCloseTo(88, 1);
+    expect(screen.queryByTestId('wall-snap-angle')).toBeNull();
+    fire(window, 'pointerUp');
+  });
+
   it('keeps the rotate handle on the wall for an oversized portrait clip filling all screens', () => {
     const clip: Clip = { id: 'c1', assetId: 'a1', bereich: 'alle', start: 0, dauer: 10, einpassung: 'füllen' };
     render(
@@ -227,5 +301,50 @@ describe('WallPreviewCanvas interactions', () => {
     expect(onChange.mock.calls.at(-1)![0].clips[0].drehung).toBe(-160);
     fireEvent.change(screen.getByLabelText('X (px)'), { target: { value: '-400' } });
     expect(onChange.mock.calls.at(-1)![0].clips[0].verschiebung).toEqual({ x: -400, y: -30 });
+  });
+
+  it('wraps video.currentTime across loop iterations for looped video clips', () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origCreateElement = document.createElement.bind(document);
+    const createdVideos: HTMLVideoElement[] = [];
+
+    const mockCtx = {
+      setTransform: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
+      scale: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), drawImage: vi.fn(),
+      strokeRect: vi.fn(), fillText: vi.fn(), fillStyle: '', strokeStyle: '', lineWidth: 1,
+      globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'top',
+    };
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tag, options);
+      if (tag === 'video') {
+        const video = el as HTMLVideoElement;
+        Object.defineProperty(video, 'readyState', { configurable: true, get: () => 4 });
+        Object.defineProperty(video, 'paused', { configurable: true, get: () => true });
+        vi.spyOn(video, 'play').mockResolvedValue(undefined);
+        vi.spyOn(video, 'pause').mockImplementation(() => {});
+        createdVideos.push(video);
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    try {
+      const vidAsset: Asset = { ...asset('v1'), typ: 'video', mimeType: 'video/mp4', dauer: 5 };
+      const clipFull: Clip = { id: 'c1', assetId: 'v1', bereich: 1, projektion: 'monitor', start: 0, dauer: 12, inPunkt: 0, einpassung: 'füllen' };
+      const { rerender } = render(
+        <WallPreviewCanvas bezelPx={99} timeline={{ version: 1, clips: [clipFull] }} assets={[vidAsset]} currentTime={6.5} playing={false} />,
+      );
+      expect(createdVideos[0]!.loop).toBe(true);
+      expect(createdVideos[0]!.currentTime).toBeCloseTo(1.5, 4);
+
+      const clipWithIn: Clip = { ...clipFull, inPunkt: 1, dauer: 12 };
+      rerender(
+        <WallPreviewCanvas bezelPx={99} timeline={{ version: 1, clips: [clipWithIn] }} assets={[vidAsset]} currentTime={11} playing={false} />,
+      );
+      expect(createdVideos[0]!.loop).toBe(false);
+      expect(createdVideos[0]!.currentTime).toBeCloseTo(4.0, 4);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
   });
 });

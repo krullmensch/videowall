@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { formatAbspielzeitraum } from '@videowand/shared';
 import type {
   AdminCleanupResult,
   AdminDashboardResponse,
@@ -13,6 +14,7 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  Calendar,
   Check,
   Download,
   Drag,
@@ -39,6 +41,7 @@ import {
   adminLogout,
   adminMe,
   adminPlayerPreviewUrl,
+  adminUpdateBeitrag,
   archivExport,
   archivieren,
   freigeben,
@@ -47,12 +50,14 @@ import {
   playNow,
   putQueue,
   removeFromQueue,
+  runAdminArchiveCleanup,
   runAdminCleanup,
   setKalibrierung,
   sofortRendern,
   updateAdminEinstellungen,
 } from '../api/client';
 import { CalibrationPanel } from '../components/CalibrationPanel';
+import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { InstagramStoriesTab } from '../components/InstagramStoriesTab';
 import { TimelineEditor } from '../components/TimelineEditor';
@@ -172,6 +177,11 @@ export function AdminDashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [cleanupResult, setCleanupResult] = useState<AdminCleanupResult | null>(null);
+  const [confirmArchiveCleanupOpen, setConfirmArchiveCleanupOpen] = useState(false);
+  // Ungespeicherter Entwurf des Abspielzeitraums im Eingang; Hintergrund-Polling darf ihn nicht überschreiben.
+  const [eingangDatesDraft, setEingangDatesDraft] = useState<{ id: string; von: string; bis: string } | null>(null);
+  // Inline-Editor für den Abspielzeitraum in der Warteschlange / „Noch nicht in der Wiedergabe“.
+  const [editingDateItem, setEditingDateItem] = useState<{ id: string; von: string; bis: string } | null>(null);
   const oauthHandled = useRef(false);
   const settingsDirtyRef = useRef(false);
 
@@ -274,6 +284,20 @@ export function AdminDashboardPage() {
     }
   }, [dashboard, selectedEingangId]);
 
+  // Entwurf verwerfen, sobald er mit dem gespeicherten Stand übereinstimmt (z. B. nach dem Speichern)
+  // oder der Eingang nicht mehr existiert.
+  useEffect(() => {
+    if (!eingangDatesDraft || !dashboard) return;
+    const entry = dashboard.eingang.find((e) => e.beitrag.id === eingangDatesDraft.id);
+    if (
+      !entry ||
+      (eingangDatesDraft.von === (entry.beitrag.abspielVon ?? '') &&
+        eingangDatesDraft.bis === (entry.beitrag.abspielBis ?? ''))
+    ) {
+      setEingangDatesDraft(null);
+    }
+  }, [dashboard, eingangDatesDraft]);
+
   const runAction = async <T,>(
     fn: () => Promise<T>,
     okMessage?: string | ((result: T) => string),
@@ -368,6 +392,14 @@ export function AdminDashboardPage() {
     playbackDuration > 0 ? Math.min(100, Math.max(0, (playbackPos / playbackDuration) * 100)) : 0;
   const selectedEingang =
     dashboard.eingang.find((e) => e.beitrag.id === selectedEingangId) ?? dashboard.eingang[0] ?? null;
+  const eingangDates =
+    selectedEingang && eingangDatesDraft?.id === selectedEingang.beitrag.id
+      ? eingangDatesDraft
+      : {
+          id: selectedEingang?.beitrag.id ?? '',
+          von: selectedEingang?.beitrag.abspielVon ?? '',
+          bis: selectedEingang?.beitrag.abspielBis ?? '',
+        };
   const { renderFensterStart: fensterStart, renderFensterEnde: fensterEnde } = dashboard.einstellungen;
   const currentPlayingId = playerStatus?.currentBeitragId ?? null;
   const queueStarts = online
@@ -406,6 +438,7 @@ export function AdminDashboardPage() {
     const plan = renderPlanText(b, fensterStart, fensterEnde);
     const start = queueStarts.get(b.id);
     const isLive = currentPlayingId === b.id;
+    const zeitraum = formatAbspielzeitraum(b.abspielVon, b.abspielBis);
     return (
       <div className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
@@ -427,6 +460,7 @@ export function AdminDashboardPage() {
           )}
         </div>
         <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-zinc-400">
+          {zeitraum && <span>Abspielzeitraum: {zeitraum}</span>}
           {plan && <span>Render: {plan}</span>}
           {inQueue && !isLive && start !== undefined && (
             <span title="Geschätzt aus der Warteschlangen-Reihenfolge; eingeschobene Instagram-Stories verschieben die Zeit nach hinten.">
@@ -480,6 +514,57 @@ export function AdminDashboardPage() {
         <Refresh className="size-3.5" aria-hidden="true" />
         <span className={ui.srLabel}>{label}</span>
       </button>
+    );
+  };
+
+  const toggleDateEditor = (b: Beitrag) =>
+    setEditingDateItem((cur) => (cur?.id === b.id ? null : { id: b.id, von: b.abspielVon ?? '', bis: b.abspielBis ?? '' }));
+
+  const renderDateEditButton = (b: Beitrag) => (
+    <button
+      type="button"
+      aria-label={`Abspielzeitraum für ${b.titel} bearbeiten`}
+      title="Abspielzeitraum bearbeiten"
+      aria-expanded={editingDateItem?.id === b.id}
+      className={ui.icon}
+      disabled={busy}
+      onClick={() => toggleDateEditor(b)}
+    >
+      <Calendar className="size-3.5" aria-hidden="true" />
+    </button>
+  );
+
+  const renderDateEditor = (b: Beitrag) => {
+    if (editingDateItem?.id !== b.id) return null;
+    const { von, bis } = editingDateItem;
+    return (
+      <div className="flex w-full flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+        <DateRangePicker
+          compact
+          idPrefix={`queue-${b.id}`}
+          label="Abspielzeitraum"
+          von={von}
+          bis={bis}
+          onChange={(next) => setEditingDateItem({ id: b.id, ...next })}
+          disabled={busy}
+        />
+        <button
+          type="button"
+          className={ui.secondary}
+          disabled={busy || Boolean(von && bis && bis < von)}
+          onClick={() =>
+            void runAction(async () => {
+              await adminUpdateBeitrag(b.id, { abspielVon: von || null, abspielBis: bis || null });
+              setEditingDateItem(null);
+            }, 'Abspielzeitraum gespeichert.')
+          }
+        >
+          Speichern
+        </button>
+        <button type="button" className={ui.ghost} disabled={busy} onClick={() => setEditingDateItem(null)}>
+          Abbrechen
+        </button>
+      </div>
     );
   };
 
@@ -599,6 +684,7 @@ export function AdminDashboardPage() {
                               onClick={() => {
                                 setSelectedEingangId(beitrag.id);
                                 setEingangPreviewOpen(false);
+                                setEingangDatesDraft(null);
                               }}
                               className={cn(
                                 'flex w-full flex-col gap-0.5 rounded-lg border p-3 text-left transition-colors cursor-pointer',
@@ -611,6 +697,11 @@ export function AdminDashboardPage() {
                               <span className="truncate text-[11px] text-zinc-400">
                                 {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
                               </span>
+                              {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis) && (
+                                <span className="truncate text-[11px] text-zinc-400">
+                                  Abspielzeitraum: {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis)}
+                                </span>
+                              )}
                             </button>
                           </li>
                         );
@@ -674,6 +765,42 @@ export function AdminDashboardPage() {
                               <span>Ablehnen</span>
                             </button>
                           </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-end gap-3 rounded-md border border-white/10 bg-[#050507] p-3">
+                          <DateRangePicker
+                            idPrefix={`eingang-${selectedEingang.beitrag.id}`}
+                            label="Abspielzeitraum"
+                            von={eingangDates.von}
+                            bis={eingangDates.bis}
+                            onChange={({ von, bis }) =>
+                              setEingangDatesDraft({ id: selectedEingang.beitrag.id, von, bis })
+                            }
+                            disabled={busy}
+                          />
+                          <button
+                            type="button"
+                            className={ui.secondary}
+                            disabled={
+                              busy ||
+                              (eingangDates.von === (selectedEingang.beitrag.abspielVon ?? '') &&
+                                eingangDates.bis === (selectedEingang.beitrag.abspielBis ?? '')) ||
+                              Boolean(eingangDates.von && eingangDates.bis && eingangDates.bis < eingangDates.von)
+                            }
+                            onClick={() =>
+                              void runAction(
+                                () =>
+                                  adminUpdateBeitrag(selectedEingang.beitrag.id, {
+                                    abspielVon: eingangDates.von || null,
+                                    abspielBis: eingangDates.bis || null,
+                                  }),
+                                'Abspielzeitraum gespeichert.',
+                              )
+                            }
+                          >
+                            <FloppyDisk className="size-3.5" aria-hidden="true" />
+                            <span>Zeitraum speichern</span>
+                          </button>
                         </div>
 
                         {eingangPreviewOpen && (
@@ -849,7 +976,7 @@ export function AdminDashboardPage() {
                     {dashboard.queue.map(({ beitrag }, index) => (
                       <li
                         key={beitrag.id}
-                        draggable
+                        draggable={editingDateItem?.id !== beitrag.id}
                         onDragStart={() => setDragIndex(index)}
                         onDragOver={(e) => e.preventDefault()}
                         onDrop={handleDropOnQueue(index)}
@@ -877,6 +1004,7 @@ export function AdminDashboardPage() {
 
                         <div className="ml-auto flex shrink-0 items-center gap-1.5">
                           {renderActionButton(beitrag)}
+                          {renderDateEditButton(beitrag)}
                           <button
                             type="button"
                             aria-label={`${beitrag.titel} nach oben`}
@@ -939,6 +1067,7 @@ export function AdminDashboardPage() {
                             ]}
                           />
                         </div>
+                        {renderDateEditor(beitrag)}
                       </li>
                     ))}
                   </ol>
@@ -965,6 +1094,7 @@ export function AdminDashboardPage() {
                           </div>
                           <div className="ml-auto flex shrink-0 items-center gap-1.5">
                             {renderActionButton(b)}
+                            {renderDateEditButton(b)}
                             {b.renderStatus === 'fertig' && (
                               <button
                                 type="button"
@@ -984,6 +1114,7 @@ export function AdminDashboardPage() {
                               </button>
                             )}
                           </div>
+                          {renderDateEditor(b)}
                         </li>
                       ))}
                     </ul>
@@ -996,7 +1127,18 @@ export function AdminDashboardPage() {
           {/* Archiv & Abgelehnt */}
           {tab === 'archiv' && (
             <section aria-labelledby="sec-archiv" className="flex flex-col gap-3">
-              {sectionHeading('sec-archiv', Archive, 'Archiv & Abgelehnt', archivCount)}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {sectionHeading('sec-archiv', Archive, 'Archiv & Abgelehnt', archivCount)}
+                <button
+                  type="button"
+                  disabled={busy || archivCount === 0}
+                  onClick={() => setConfirmArchiveCleanupOpen(true)}
+                  className={ui.dangerGhost}
+                >
+                  <Erase className="size-3.5" aria-hidden="true" />
+                  <span>Aufräumen</span>
+                </button>
+              </div>
               {archivCount === 0 ? (
                 <p className="rounded-lg border border-dashed border-white/10 p-4 text-[13px] text-zinc-500">
                   Keine archivierten oder abgelehnten Beiträge.
@@ -1276,6 +1418,24 @@ export function AdminDashboardPage() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmArchiveCleanupOpen}
+        onOpenChange={setConfirmArchiveCleanupOpen}
+        title="Archiv & Abgelehnt sofort aufräumen?"
+        description="Alle archivierten und abgelehnten Beiträge sowie deren verbleibende Mediendateien auf dem Server werden sofort und unwiderruflich gelöscht. Bereits exportierte Archiv-Ordner bleiben erhalten."
+        confirmLabel="Sofort aufräumen"
+        destructive={true}
+        busy={busy}
+        onConfirm={() => {
+          setConfirmArchiveCleanupOpen(false);
+          void runAction(
+            () => runAdminArchiveCleanup(),
+            (res) =>
+              `Aufgeräumt: ${res.deletedArchived} archivierte und ${res.deletedRejected} abgelehnte Beiträge gelöscht (${res.deletedFiles} Dateien, ${formatBytes(res.freedBytes)} freigegeben).`,
+          );
+        }}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

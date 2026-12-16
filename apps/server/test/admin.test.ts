@@ -31,7 +31,8 @@ describe('admin routes', () => {
       ['GET', '/api/admin/dashboard'], ['GET', '/api/admin/player/preview'],
       ['POST', '/api/admin/beitraege/x/freigeben'], ['POST', '/api/admin/beitraege/x/ablehnen'],
       ['POST', '/api/admin/beitraege/x/sofort-rendern'], ['POST', '/api/admin/beitraege/x/archivieren'],
-      ['DELETE', '/api/admin/beitraege/x'], ['PUT', '/api/admin/queue'], ['POST', '/api/admin/queue/play-now'],
+      ['DELETE', '/api/admin/beitraege/x'], ['PATCH', '/api/admin/beitraege/x'], ['POST', '/api/admin/archiv/cleanup'],
+      ['PUT', '/api/admin/queue'], ['POST', '/api/admin/queue/play-now'],
       ['DELETE', '/api/admin/queue/x'], ['GET', '/api/admin/einstellungen'], ['PATCH', '/api/admin/einstellungen'],
     ];
     for (const [method, url] of routes) {
@@ -119,6 +120,41 @@ describe('admin routes', () => {
     expect(t.app.ctx.beitraege.findById(d)).toBeNull();
     expect(t.app.ctx.queue.list()).toEqual([]);
     expect((await call('DELETE', `/api/admin/beitraege/${d}`)).statusCode).toBe(404);
+  });
+
+  it('updates and clears the play range of any contribution', async () => {
+    const id = submitted();
+    const res = await call('PATCH', `/api/admin/beitraege/${id}`, { abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().beitrag).toMatchObject({ id, abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+    expect(res.json().beitrag).not.toHaveProperty('assets');
+
+    // works for non-editable states too
+    t.app.ctx.beitraege.setStatus(id, 'freigegeben');
+    const approved = await call('PATCH', `/api/admin/beitraege/${id}`, { abspielBis: '2027-02-28' });
+    expect(approved.statusCode).toBe(200);
+    expect(approved.json().beitrag).toMatchObject({ status: 'freigegeben', abspielVon: '2027-01-15', abspielBis: '2027-02-28' });
+
+    const cleared = await call('PATCH', `/api/admin/beitraege/${id}`, { abspielVon: null, abspielBis: '' });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().beitrag).not.toHaveProperty('abspielVon');
+    expect(cleared.json().beitrag).not.toHaveProperty('abspielBis');
+
+    // empty body is a no-op
+    expect((await call('PATCH', `/api/admin/beitraege/${id}`, {})).statusCode).toBe(200);
+  });
+
+  it('validates admin play range updates', async () => {
+    const id = submitted();
+    await call('PATCH', `/api/admin/beitraege/${id}`, { abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
+    expect((await call('PATCH', '/api/admin/beitraege/nope', { abspielVon: '2027-01-15' })).statusCode).toBe(404);
+    expect((await call('PATCH', `/api/admin/beitraege/${id}`, { abspielVon: '2026-02-30' })).statusCode).toBe(400);
+    expect((await call('PATCH', `/api/admin/beitraege/${id}`, { abspielBis: 20270131 })).statusCode).toBe(400);
+    const inverted = await call('PATCH', `/api/admin/beitraege/${id}`, { abspielVon: '2027-02-01' });
+    expect(inverted.statusCode).toBe(400);
+    expect(inverted.json().error).toBe('Das Enddatum muss am oder nach dem Anfangsdatum liegen.');
+    expect((await call('PATCH', `/api/admin/beitraege/${id}`, { abspielBis: '2027-01-01' })).statusCode).toBe(400);
+    expect(t.app.ctx.beitraege.findById(id)).toMatchObject({ abspielVon: '2027-01-15', abspielBis: '2027-01-31' });
   });
 
   it('patches and validates einstellungen', async () => {

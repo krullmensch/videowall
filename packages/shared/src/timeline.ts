@@ -188,12 +188,12 @@ export function validateTimeline(
         clipId: clip.id,
         message: `Asset "${clip.assetId}" gehört nicht zu diesem Beitrag.`,
       });
-    } else if (asset.typ === 'video' && typeof asset.dauer === 'number') {
-      if (inPunkt + clip.dauer > asset.dauer + DURATION_TOLERANCE_SECONDS) {
+    } else if (asset.typ === 'video' && typeof asset.dauer === 'number' && asset.dauer > 0) {
+      if (Number.isFinite(inPunkt) && inPunkt >= asset.dauer - DURATION_TOLERANCE_SECONDS) {
         errors.push({
-          code: 'exceeds_source_duration',
+          code: 'invalid_in_punkt',
           clipId: clip.id,
-          message: `Clip "${clip.id}" überschreitet die Videolänge (${asset.dauer.toFixed(1)} s).`,
+          message: `In-Punkt von Clip "${clip.id}" muss kleiner als die Videolänge (${asset.dauer.toFixed(1)} s) sein.`,
         });
       }
     }
@@ -286,4 +286,89 @@ export function createThreeMonitorClips(
       versatz: { x: 0, y: 0 },
     };
   });
+}
+
+export interface VideoLoopSegment {
+  index: number;
+  offsetSec: number;
+  durationSec: number;
+  isLoop: boolean;
+}
+
+/**
+ * Duration of one loop cycle for a video clip from `inPunkt` to source end, or `null` when
+ * the asset is not a finite-duration video.
+ */
+export function videoLoopCycleDuration(
+  clip: Pick<Clip, 'inPunkt'>,
+  asset: Pick<Asset, 'typ' | 'dauer'> | undefined,
+): number | null {
+  if (!asset || asset.typ !== 'video' || typeof asset.dauer !== 'number' || !Number.isFinite(asset.dauer) || asset.dauer <= 0) {
+    return null;
+  }
+  const remaining = asset.dauer - Math.max(0, clip.inPunkt ?? 0);
+  return remaining > DURATION_TOLERANCE_SECONDS ? remaining : null;
+}
+
+/** True when a video clip stretches beyond one full loop cycle of its source. */
+export function isVideoClipLooped(
+  clip: Pick<Clip, 'dauer' | 'inPunkt'>,
+  asset: Pick<Asset, 'typ' | 'dauer'> | undefined,
+): boolean {
+  const cycle = videoLoopCycleDuration(clip, asset);
+  return cycle !== null && clip.dauer > cycle + DURATION_TOLERANCE_SECONDS;
+}
+
+/** Wraps clip-local `elapsedSec` into `[inPunkt, asset.dauer)` when a video clip loops. */
+export function resolveVideoSourceTime(
+  clip: Pick<Clip, 'inPunkt'>,
+  asset: Pick<Asset, 'typ' | 'dauer'> | undefined,
+  elapsedSec: number,
+): number {
+  const inPunkt = Math.max(0, clip.inPunkt ?? 0);
+  const safeElapsed = Math.max(0, elapsedSec);
+  const cycle = videoLoopCycleDuration(clip, asset);
+  if (cycle === null) return inPunkt + safeElapsed;
+  return inPunkt + (safeElapsed % cycle);
+}
+
+const roundMs = (n: number) => Math.round(n * 1000) / 1000;
+
+/**
+ * Slices a clip's timeline span into DAW-style loop segments (`[original, loop 2, loop 3, ...]`).
+ * Returns a single non-loop segment when the clip fits within one source cycle.
+ */
+export function computeVideoLoopSegments(
+  clip: Pick<Clip, 'dauer' | 'inPunkt'>,
+  asset: Pick<Asset, 'typ' | 'dauer'> | undefined,
+): VideoLoopSegment[] {
+  const cycle = videoLoopCycleDuration(clip, asset);
+  if (cycle === null || clip.dauer <= cycle + DURATION_TOLERANCE_SECONDS) {
+    return [{ index: 0, offsetSec: 0, durationSec: roundMs(clip.dauer), isLoop: false }];
+  }
+
+  const segments: VideoLoopSegment[] = [];
+  let offset = 0;
+  let index = 0;
+  while (offset < clip.dauer - DURATION_TOLERANCE_SECONDS) {
+    const remaining = clip.dauer - offset;
+    if (remaining <= cycle + DURATION_TOLERANCE_SECONDS) {
+      segments.push({
+        index,
+        offsetSec: roundMs(offset),
+        durationSec: roundMs(remaining),
+        isLoop: index > 0,
+      });
+      break;
+    }
+    segments.push({
+      index,
+      offsetSec: roundMs(offset),
+      durationSec: roundMs(cycle),
+      isLoop: index > 0,
+    });
+    offset += cycle;
+    index += 1;
+  }
+  return segments;
 }

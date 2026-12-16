@@ -1,7 +1,8 @@
 import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AdminCleanupResult } from '@videowand/shared';
+import type { AdminArchiveCleanupResult, AdminCleanupResult } from '@videowand/shared';
 import type { AppContext } from '../app.js';
+import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
 
 export const DRAFT_RETENTION_MS = 7 * 86_400_000;
 export const REJECTED_RETENTION_MS = 14 * 86_400_000;
@@ -84,4 +85,51 @@ export function runCleanup(ctx: AppContext): AdminCleanupResult {
     deletedStaleUploads,
     freedBytes,
   };
+}
+
+/**
+ * Immediately and permanently delete all archived and rejected contributions from the server
+ * (DB rows, media, previews, rendered files). Already exported archive folders under
+ * `ctx.archiveRoot` are never touched.
+ */
+export function purgeArchivedAndRejected(ctx: AppContext): AdminArchiveCleanupResult {
+  let deletedArchived = 0;
+  let deletedRejected = 0;
+  let deletedFiles = 0;
+  let freedBytes = 0;
+
+  const removeTrackedFile = (path: string): void => {
+    try {
+      const st = lstatSync(path);
+      const size = st.isFile() ? st.size : 0;
+      ctx.storage.deleteFile(path);
+      deletedFiles += 1;
+      freedBytes += size;
+    } catch {
+      /* already missing or invalid path */
+    }
+  };
+
+  const purge = (item: BeitragMitAssets): boolean => {
+    ctx.queue.remove(item.id);
+    if (ctx.einstellungen.get().notfallBeitragId === item.id) ctx.einstellungen.update({ notfallBeitragId: null });
+    for (const asset of item.assets) {
+      removeTrackedFile(asset.pfad);
+      removeTrackedFile(ctx.storage.videoPreviewPath(asset.id));
+      removeTrackedFile(ctx.storage.videoPosterPath(asset.id));
+      ctx.videoPreviews.cancelAndDelete(asset.id);
+    }
+    const preview = ctx.storage.findPreview(item.id);
+    if (preview) removeTrackedFile(preview.path);
+    const rendered = ctx.beitraege.getRenderedPath(item.id);
+    if (rendered) removeTrackedFile(rendered);
+    return ctx.beitraege.deleteById(item.id);
+  };
+
+  const archived = ctx.beitraege.listByStatus('archiviert');
+  const rejected = ctx.beitraege.listByStatus('abgelehnt');
+  for (const item of archived) if (purge(item)) deletedArchived += 1;
+  for (const item of rejected) if (purge(item)) deletedRejected += 1;
+
+  return { deletedArchived, deletedRejected, deletedFiles, freedBytes };
 }

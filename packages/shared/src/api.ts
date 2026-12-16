@@ -27,6 +27,8 @@ export interface CreateBeitragRequest {
   titel?: string;
   einreicherName?: string;
   kontakt?: string;
+  abspielVon?: string | null;
+  abspielBis?: string | null;
 }
 
 export interface UpdateBeitragRequest {
@@ -34,6 +36,13 @@ export interface UpdateBeitragRequest {
   einreicherName?: string;
   kontakt?: string;
   timeline?: Timeline;
+  abspielVon?: string | null;
+  abspielBis?: string | null;
+}
+
+export interface AdminUpdateBeitragRequest {
+  abspielVon?: string | null;
+  abspielBis?: string | null;
 }
 
 export interface BeitragDetailResponse {
@@ -88,6 +97,13 @@ export interface AdminCleanupResult {
   deletedDrafts: number;
   cleanedRejectedAssets: number;
   deletedStaleUploads: number;
+  freedBytes: number;
+}
+
+export interface AdminArchiveCleanupResult {
+  deletedArchived: number;
+  deletedRejected: number;
+  deletedFiles: number;
   freedBytes: number;
 }
 
