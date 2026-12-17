@@ -47,11 +47,13 @@ export function DatenschutzPage() {
             Anzeige auf der Videowand. Die Daten liegen auf einem Server der Hochschule.
           </p>
           <p className={P}>
-            Nach den bestehenden Aufräumregeln gilt: Nie abgesendete Entwürfe werden nach 7 Tagen
-            gelöscht. Die Originale abgelehnter Beiträge werden nach 14 Tagen gelöscht. Archivierte
-            Beiträge werden in das Archiv der Hochschule exportiert (Originaldateien, gerendertes Video,
-            Vorschaubild und eine Datei mit Titel, Name, Timeline und Laufzeitraum). Danach werden die
-            Dateien auf dem Server gelöscht.
+            Aufbewahrung: Beiträge, die du nie einreichst (Entwürfe), werden 7 Tage nach der letzten
+            Änderung gelöscht. Bei abgelehnten Beiträgen werden die hochgeladenen Dateien und das
+            Vorschaubild 14 Tage nach der Ablehnung gelöscht. Der Eintrag selbst (Titel, Name, Kontakt,
+            Timeline) bleibt bestehen. Archivierte Beiträge werden in das Archiv der Hochschule
+            exportiert: Originaldateien, gerendertes Video, Vorschaubild und eine Datei mit Titel, Name,
+            Kontakt (falls angegeben), Timeline sowie Erstellungs- und Archivierungsdatum. Danach werden
+            die Dateien auf dem Server gelöscht.
           </p>
         </section>
 
@@ -59,8 +61,8 @@ export function DatenschutzPage() {
           <h2 id="ds-status" className={H2}>Privater Status-Link</h2>
           <p className={P}>
             Zu jedem Beitrag gibt es einen privaten Status-Link. Wer diesen Link kennt, kann den Beitrag
-            sehen. Gib ihn nur weiter, wenn du das möchtest. Über den Link kannst du deinen Beitrag
-            zurückziehen. Dabei werden die hochgeladenen Medien und die Timeline-Daten des Beitrags
+            sehen. Gib ihn nur weiter, wenn du das möchtest. Solange dein Beitrag noch ein Entwurf ist oder auf
+            Freigabe wartet, kannst du ihn über den Link zurückziehen. Danach ist das nicht mehr möglich. Dabei werden die hochgeladenen Medien und die Timeline-Daten des Beitrags
             gelöscht.
           </p>
         </section>
