@@ -5,6 +5,7 @@ export interface PlaybackState {
   playing: boolean;
   seek: (t: number) => void;
   rewind: () => void;
+  play: () => void;
   pause: () => void;
   togglePlay: () => void;
 }
@@ -67,6 +68,16 @@ export function usePlayback(totalDuration: number): PlaybackState {
     setPlaying(false);
   }, []);
 
+  const play = useCallback(() => {
+    const max = totalRef.current;
+    if (max <= 0) return;
+    if (timeRef.current >= max) {
+      timeRef.current = 0;
+      setCurrentTime(0);
+    }
+    setPlaying(true);
+  }, []);
+
   const togglePlay = useCallback(() => {
     setPlaying((was) => {
       if (was) return false;
@@ -80,5 +91,5 @@ export function usePlayback(totalDuration: number): PlaybackState {
     });
   }, []);
 
-  return { currentTime, playing, seek, rewind, pause, togglePlay };
+  return { currentTime, playing, seek, rewind, play, pause, togglePlay };
 }

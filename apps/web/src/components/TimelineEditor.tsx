@@ -64,6 +64,8 @@ export interface TimelineEditorProps {
   onClearExternalConflict?: () => void;
   compactMobile?: boolean;
   onChange?: (next: Timeline) => void;
+  /** Steuert die Wiedergabe von außen (z. B. Tutorial); reagiert nur auf Wertwechsel. */
+  playbackCommand?: 'play-from-start' | 'stop' | null;
 }
 
 export const CONFLICT_MESSAGE =
@@ -672,6 +674,7 @@ export function TimelineEditor({
   onClearExternalConflict,
   compactMobile = false,
   onChange,
+  playbackCommand,
 }: TimelineEditorProps) {
   const [uncontrolledSelectedId, setUncontrolledSelectedId] = useState<string | null>(null);
   const selectedClipId = controlledSelectedId !== undefined ? controlledSelectedId : uncontrolledSelectedId;
@@ -721,6 +724,18 @@ export function TimelineEditor({
   const viewDuration =
     effectiveTotal > TIMELINE_BASE_DURATION ? Math.ceil((effectiveTotal + 5) / 5) * 5 : TIMELINE_BASE_DURATION;
   const playback = usePlayback(total);
+  const playbackRef = useRef(playback);
+  playbackRef.current = playback;
+  useEffect(() => {
+    // Läuft nur bei Wertwechsel; total/play lesen über Refs, damit ein gleichzeitig getauschter Timeline-Stand zählt.
+    if (playbackCommand === 'play-from-start') {
+      playbackRef.current.seek(0);
+      playbackRef.current.play();
+    } else if (playbackCommand === 'stop') {
+      playbackRef.current.pause();
+      playbackRef.current.seek(0);
+    }
+  }, [playbackCommand]);
   const playheadPercent = Math.min(100, Math.max(0, (playback.currentTime / viewDuration) * 100));
   const ticks = useMemo(() => buildTicks(viewDuration), [viewDuration]);
 
@@ -1106,18 +1121,20 @@ export function TimelineEditor({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Zentrale Bühne */}
-      <WallPreviewCanvas
-        bezelPx={bezelPx}
-        timeline={timeline}
-        assets={assets}
-        currentTime={playback.currentTime}
-        playing={playback.playing}
-        selectedClipId={selectedClipId}
-        readOnly={readOnly}
-        onDropAssetOnMonitor={readOnly ? undefined : (assetId, bereich) => dropAssetAt(assetId, bereich)}
-        onSelectClip={setSelectedClipId}
-        onUpdateClip={readOnly ? undefined : updateClip}
-      />
+      <div data-tour="wand" className="flex min-h-0 flex-1 flex-col">
+        <WallPreviewCanvas
+          bezelPx={bezelPx}
+          timeline={timeline}
+          assets={assets}
+          currentTime={playback.currentTime}
+          playing={playback.playing}
+          selectedClipId={selectedClipId}
+          readOnly={readOnly}
+          onDropAssetOnMonitor={readOnly ? undefined : (assetId, bereich) => dropAssetAt(assetId, bereich)}
+          onSelectClip={setSelectedClipId}
+          onUpdateClip={readOnly ? undefined : updateClip}
+        />
+      </div>
 
       {/* Mobil: Zeitleiste erst ab Tablet; Vorlagen liegen in der Seitenleiste */}
       {compactMobile && !readOnly && (
@@ -1175,6 +1192,7 @@ export function TimelineEditor({
 
       {/* Integriertes 3-Zeilen-Timeline-Dock (Sweetsplat-Stil) */}
       <section
+        data-tour="timeline"
         className={cn(
           'flex shrink-0 flex-col border-t border-white/10 bg-[#09090b]',
           compactMobile && 'hidden md:flex',

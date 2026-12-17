@@ -2,7 +2,7 @@ import { act, createEvent, fireEvent, render, screen, within } from '@testing-li
 import userEvent from '@testing-library/user-event';
 import type { Asset, Timeline } from '@videowand/shared';
 import { useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TimelineEditor } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 
@@ -537,5 +537,40 @@ describe('TimelineEditor', () => {
     render(<TimelineEditor timeline={timeline} assets={[vid]} bezelPx={99} />);
     expect(screen.getAllByTestId('clip-loop-segment')).toHaveLength(4);
     expect(screen.getByTestId('duration-warning')).toBeInTheDocument();
+  });
+  describe('externe Wiedergabe-Steuerung', () => {
+    const demo: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'v1', bereich: 'alle', projektion: 'wand', start: 0, dauer: 10, einpassung: 'füllen' }],
+    };
+    const assets = [asset('v1', 'video', 10)];
+
+    beforeEach(() => {
+      vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+      vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    });
+
+    it('starts playback from 0 when playbackCommand switches to play-from-start', () => {
+      const { rerender } = render(
+        <TimelineEditor timeline={demo} assets={assets} bezelPx={99} playbackCommand="stop" />,
+      );
+      expect(screen.getByRole('button', { name: 'Abspielen' })).toBeInTheDocument();
+      rerender(<TimelineEditor timeline={demo} assets={assets} bezelPx={99} playbackCommand="play-from-start" />);
+      expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+      rerender(<TimelineEditor timeline={demo} assets={assets} bezelPx={99} playbackCommand="stop" />);
+      expect(screen.getByRole('button', { name: 'Abspielen' })).toBeInTheDocument();
+    });
+
+    it('starts playback when timeline and command arrive in the same render', () => {
+      const { rerender } = render(<TimelineEditor timeline={empty} assets={assets} bezelPx={99} playbackCommand={null} />);
+      rerender(<TimelineEditor timeline={demo} assets={assets} bezelPx={99} playbackCommand="play-from-start" />);
+      expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+    });
+
+    it('markiert Wand-Vorschau und Timeline-Dock für die Tour', () => {
+      const { container } = render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+      expect(container.querySelector('[data-tour="wand"]')).not.toBeNull();
+      expect(container.querySelector('[data-tour="timeline"]')).not.toBeNull();
+    });
   });
 });
