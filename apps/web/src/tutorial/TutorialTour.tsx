@@ -71,6 +71,13 @@ function cardPosition(target: Box | null, cardW: number, cardH: number): { top: 
   };
 }
 
+// Portal-Events bubbeln durch den React-Baum zum Renderer (z. B. Drag&Drop-Handler der Seite).
+const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+const stopAndPrevent = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
+  e.preventDefault();
+  e.stopPropagation();
+};
+
 export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip }: TutorialTourProps) {
   const step = steps[stepIndex];
   const total = steps.length;
@@ -199,12 +206,21 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
   const cardStyle = desktop && pos ? { top: pos.top, left: pos.left } : undefined;
 
   return createPortal(
-    <div className="fixed inset-0 z-[100]">
+    <div
+      className="fixed inset-0 z-[100]"
+      onPointerDown={stop}
+      onMouseDown={stop}
+      onClick={stop}
+      onDoubleClick={stop}
+      onKeyDown={stop}
+      onContextMenu={stop}
+      onTouchStart={stop}
+      onDragOver={stopAndPrevent}
+      onDrop={stopAndPrevent}
+    >
       <div
         data-testid="tutorial-backdrop"
         className={cn('absolute inset-0', !box && 'bg-black/75')}
-        onClick={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.preventDefault()}
       />
       {box && (

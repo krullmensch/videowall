@@ -69,16 +69,44 @@ describe('TutorialTour', () => {
     expect(screen.getByRole('button', { name: 'Weiter' })).toHaveFocus();
   });
 
-  it('Enter und Klick auf die Abdunklung erreichen Elemente dahinter nicht', () => {
-    const spy = vi.fn();
+  it('Enter/Space auf Elementen außerhalb der Karte werden verhindert, in der Karte nicht', () => {
     const outside = document.createElement('button');
-    outside.onclick = spy;
     document.body.appendChild(outside);
     setup(0);
-    fireEvent.keyDown(window, { key: 'Enter' });
-    fireEvent.keyDown(outside, { key: 'Enter' });
-    fireEvent.click(screen.getByTestId('tutorial-backdrop'));
-    expect(spy).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(outside, { key: 'Enter' })).toBe(false);
+    expect(fireEvent.keyDown(outside, { key: ' ' })).toBe(false);
+    expect(fireEvent.keyDown(window, { key: 'Enter' })).toBe(false);
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Weiter' }), { key: 'Enter' })).toBe(true);
+  });
+
+  it('Events von Abdunklung und Karte erreichen Handler des Renderers nicht', () => {
+    const parent = vi.fn();
+    render(
+      <div
+        onClick={parent}
+        onPointerDown={parent}
+        onMouseDown={parent}
+        onKeyDown={parent}
+        onDrop={parent}
+        onDragOver={parent}
+        onContextMenu={parent}
+      >
+        <TutorialTour steps={TUTORIAL_STEPS} stepIndex={0} onStepChange={vi.fn()} onFinish={vi.fn()} onSkip={vi.fn()} />
+      </div>,
+    );
+    const backdrop = screen.getByTestId('tutorial-backdrop');
+    const card = screen.getByRole('dialog');
+    for (const el of [backdrop, card]) {
+      fireEvent.click(el);
+      fireEvent.pointerDown(el);
+      fireEvent.mouseDown(el);
+      fireEvent.contextMenu(el);
+      fireEvent.keyDown(el, { key: 'a' });
+      fireEvent.drop(el);
+    }
+    expect(fireEvent.dragOver(backdrop)).toBe(false);
+    expect(fireEvent.drop(backdrop)).toBe(false);
+    expect(parent).not.toHaveBeenCalled();
   });
 
   it('gibt den Fokus beim Unmount zurück', () => {
