@@ -43,7 +43,7 @@ describe('tutorial demo data', () => {
 
   it('has the demo form values', () => {
     expect(TUTORIAL_DEMO_FORM).toEqual({
-      titel: 'Werkschau Gestaltung',
+      titel: 'Beispiel Clip',
       einreicherName: 'Alex Beispiel',
       kontakt: '',
       abspielVon: '',

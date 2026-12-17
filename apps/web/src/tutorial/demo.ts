@@ -40,7 +40,7 @@ export function createTutorialDemoTimeline(asset: Asset): { timeline: Timeline; 
 }
 
 export const TUTORIAL_DEMO_FORM = {
-  titel: 'Werkschau Gestaltung',
+  titel: 'Beispiel Clip',
   einreicherName: 'Alex Beispiel',
   kontakt: '',
   abspielVon: '',

@@ -91,7 +91,7 @@ describe('UploadPage tutorial', () => {
     await user.type(screen.getByLabelText(/Titel/i), 'Mein Titel');
     await user.click(screen.getByRole('button', { name: 'Tutorial starten' }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByLabelText(/Titel/i)).toHaveValue('Werkschau Gestaltung');
+    expect(screen.getByLabelText(/Titel/i)).toHaveValue('Beispiel Clip');
     await user.click(screen.getByRole('button', { name: 'Überspringen' }));
     expect(screen.getByLabelText(/Titel/i)).toHaveValue('Mein Titel');
     expectNoWrites();
