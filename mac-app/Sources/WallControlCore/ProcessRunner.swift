@@ -134,8 +134,7 @@ private final class Execution: @unchecked Sendable {
                 DispatchQueue.global().async { [self] in
                     // A grandchild that inherited the pipes could keep them open; do not wait forever.
                     if eofGroup.wait(timeout: .now() + LiveProcessRunner.drainTimeout) == .timedOut {
-                        stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                        stderrPipe.fileHandleForReading.readabilityHandler = nil
+                        releasePipes()
                     }
                     let tails = finish()
                     for (stream, line) in tails { onLine?(stream, line) }
@@ -147,6 +146,7 @@ private final class Execution: @unchecked Sendable {
             if cancelled {
                 finished = true
                 lock.unlock()
+                releasePipes()
                 continuation.resume(throwing: CancellationError())
                 return
             }
@@ -157,6 +157,7 @@ private final class Execution: @unchecked Sendable {
             } catch {
                 finished = true
                 lock.unlock()
+                releasePipes()
                 continuation.resume(throwing: ProcessRunnerError.launchFailed(error.localizedDescription))
                 return
             }
@@ -176,6 +177,17 @@ private final class Execution: @unchecked Sendable {
                 return
             }
             for line in append(data, to: stream) { onLine?(stream, line) }
+        }
+    }
+
+    /// Detaches the read handlers (breaking their strong capture of `self`), balances the EOF group
+    /// and closes both pipes. Idempotent; safe whether or not EOF was seen.
+    private func releasePipes() {
+        for (pipe, stream) in [(stdoutPipe, ProcessStream.stdout), (stderrPipe, .stderr)] {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            markEOF(stream)
+            try? pipe.fileHandleForReading.close()
+            try? pipe.fileHandleForWriting.close()
         }
     }
 

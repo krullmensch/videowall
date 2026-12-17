@@ -26,6 +26,13 @@ final class ErrorClassifierTests: XCTestCase {
         XCTAssertFalse(e.title.contains("Node"))
     }
 
+    func testNodePackageNamesDoNotTriggerNodeTooOld() {
+        let sharp = classify(["gyp info using node-gyp@9.4.1", "Error: Could not load the \"sharp\" module using the darwin-arm64 runtime"])
+        XCTAssertTrue(sharp.title.contains("sharp"))
+        let net = classify(["+ node-fetch 2.7.0", "node-addon-api 7.1.0", "getaddrinfo ENOTFOUND registry.npmjs.org"])
+        XCTAssertTrue(net.title.lowercased().contains("netz"))
+    }
+
     func testPnpmNetworkOffline() {
         let e = classify(["ERR_PNPM_META_FETCH_FAIL GET https://registry.npmjs.org/x: getaddrinfo ENOTFOUND registry.npmjs.org"])
         XCTAssertTrue(e.title.lowercased().contains("netz"))

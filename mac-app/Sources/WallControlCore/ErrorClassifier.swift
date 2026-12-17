@@ -52,9 +52,9 @@ public enum ErrorClassifier {
         return { line in re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil }
     }
 
-    /// Any `node` / `Node.js` mention followed by a version whose major is below 20.
+    /// Any standalone `node` / `Node.js` (not `node-gyp`, `node-fetch`, `node_modules`, ...) followed by a version whose major is below 20.
     private static let nodeTooOld: @Sendable (String) -> Bool = {
-        let re = try! NSRegularExpression(pattern: #"\bnode(?:\.js)?\b[^0-9\n]{0,20}v?(\d+)\.\d+"#, options: [.caseInsensitive])
+        let re = try! NSRegularExpression(pattern: #"\bnode(?:\.js)?(?![-\w@/.])[^0-9\n]{0,20}v?(\d+)\.\d+"#, options: [.caseInsensitive])
         return { line in
             re.matches(in: line, range: NSRange(line.startIndex..., in: line)).contains { match in
                 guard let r = Range(match.range(at: 1), in: line), let major = Int(line[r]) else { return false }

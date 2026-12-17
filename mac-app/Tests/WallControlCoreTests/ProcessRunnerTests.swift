@@ -96,4 +96,39 @@ final class ProcessRunnerTests: XCTestCase {
                                          workingDirectory: nil, environment: [:], onLine: nil)
         XCTAssertEqual(probe.exitCode, 1)
     }
+
+    /// A backgrounded grandchild keeps the pipes open after the child exits; the run must not hang.
+    func testReturnsPromptlyWhenGrandchildHoldsPipesOpen() async throws {
+        let started = Date()
+        let out = try await LiveProcessRunner().run(
+            executable: "/bin/sh", arguments: ["-c", "sleep 3.1234 & echo hi"],
+            workingDirectory: nil, environment: [:], onLine: nil)
+        defer { killStray("sleep 3.1234") }
+        XCTAssertEqual(out.stdout, "hi\n")
+        XCTAssertEqual(out.exitCode, 0)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2.5)
+    }
+
+    /// SIGTERM only reaches `sh`; the `sleep` grandchild keeps the pipes open. Cancel must still return fast.
+    func testCancellationReturnsPromptlyWhenGrandchildSurvives() async throws {
+        let runner = LiveProcessRunner()
+        let task = Task {
+            try await runner.run(executable: "/bin/sh", arguments: ["-c", "sleep 30.5555; true"],
+                                 workingDirectory: nil, environment: [:], onLine: nil)
+        }
+        defer { killStray("sleep 30.5555") }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let started = Date()
+        task.cancel()
+        do { _ = try await task.value; XCTFail("expected CancellationError") } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3.0)
+    }
+
+    private func killStray(_ pattern: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        p.arguments = ["-f", pattern]
+        try? p.run()
+        p.waitUntilExit()
+    }
 }
