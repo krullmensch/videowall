@@ -6,8 +6,6 @@ import WallControlCore
 struct StatusDashboardView: View {
     let appState: AppState
 
-    static let kioskCommand = "sudo pmset -a sleep 0 displaysleep 0 disksleep 0 autorestart 1"
-
     private let columns = [GridItem(.adaptive(minimum: 340, maximum: 720), spacing: 16, alignment: .top)]
 
     var body: some View {
@@ -297,7 +295,7 @@ struct StatusDashboardView: View {
                         Text("Für den Dauerbetrieb im Terminal ausführen:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        CopyableCommand(command: Self.kioskCommand)
+                        CopyableCommand(command: InstallerPipeline.kioskCommand)
                     }
                 }
             } else {

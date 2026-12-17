@@ -194,47 +194,95 @@ struct LogFeedPanel: View {
 }
 
 /// Lazily rendered log lines with bottom-following auto-scroll.
+/// Uses `onScrollGeometryChange` on macOS 15+ and a `GeometryReader` + `PreferenceKey` fallback on macOS 14
+/// so scrolling up pauses auto-scroll (and scrolling back to the bottom resumes it) on every target OS.
 struct LogFeedView: View {
     let entries: [LogEntry]
     let detail: Bool
     @Binding var autoScroll: Bool
+    @State private var lastScrollMetrics: ScrollMetrics?
 
     private static let bottomID = "log-feed-bottom"
+    private static let scrollSpace = "videowand.logFeed.scroll"
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: detail ? 0 : 2) {
-                    if entries.isEmpty {
-                        Text("Keine Log-Einträge")
-                            .font(.callout)
-                            .foregroundStyle(.tertiary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 24)
-                    }
-                    ForEach(entries) { entry in
-                        if detail { LogRawRow(entry: entry) } else { LogCompactRow(entry: entry) }
-                    }
-                    Color.clear.frame(height: 1).id(Self.bottomID)
+            scrollContainer
+                .background(RoundedRectangle(cornerRadius: 8).fill(StudioStyle.insetBackground))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(StudioStyle.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .onAppear { scrollToBottom(proxy, animated: false) }
+                .onChange(of: entries.last?.id) {
+                    if autoScroll { scrollToBottom(proxy, animated: false) }
                 }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 8)
+                .onChange(of: detail) {
+                    if autoScroll { scrollToBottom(proxy, animated: false) }
+                }
+                .onChange(of: autoScroll) { _, enabled in
+                    if enabled { scrollToBottom(proxy, animated: true) }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var scrollContainer: some View {
+        if #available(macOS 15.0, *) {
+            ScrollView {
+                logStack
             }
-            .modifier(ScrollFollowDetector(autoScroll: $autoScroll))
-            .background(RoundedRectangle(cornerRadius: 8).fill(StudioStyle.insetBackground))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(StudioStyle.border, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .onAppear { scrollToBottom(proxy, animated: false) }
-            .onChange(of: entries.last?.id) {
-                if autoScroll { scrollToBottom(proxy, animated: false) }
+            .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+                ScrollMetrics.make(offset: geometry.contentOffset.y,
+                                   contentHeight: geometry.contentSize.height,
+                                   containerHeight: geometry.containerSize.height)
+            } action: { old, new in
+                ScrollMetrics.applyTransition(from: old, to: new, autoScroll: &autoScroll)
             }
-            .onChange(of: detail) {
-                if autoScroll { scrollToBottom(proxy, animated: false) }
-            }
-            .onChange(of: autoScroll) { _, enabled in
-                if enabled { scrollToBottom(proxy, animated: true) }
+        } else {
+            GeometryReader { outer in
+                ScrollView {
+                    logStack
+                        .background(
+                            GeometryReader { inner in
+                                let frame = inner.frame(in: .named(Self.scrollSpace))
+                                Color.clear.preference(
+                                    key: ScrollMetricsPreferenceKey.self,
+                                    value: ScrollMetrics.make(
+                                        offset: -frame.minY,
+                                        contentHeight: frame.height,
+                                        containerHeight: outer.size.height
+                                    )
+                                )
+                            }
+                        )
+                }
+                .coordinateSpace(name: Self.scrollSpace)
+                .onPreferenceChange(ScrollMetricsPreferenceKey.self) { metrics in
+                    guard let metrics else { return }
+                    if let previous = lastScrollMetrics {
+                        ScrollMetrics.applyTransition(from: previous, to: metrics, autoScroll: &autoScroll)
+                    }
+                    lastScrollMetrics = metrics
+                }
             }
         }
+    }
+
+    private var logStack: some View {
+        LazyVStack(alignment: .leading, spacing: detail ? 0 : 2) {
+            if entries.isEmpty {
+                Text("Keine Log-Einträge")
+                    .font(.callout)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 24)
+            }
+            ForEach(entries) { entry in
+                if detail { LogRawRow(entry: entry) } else { LogCompactRow(entry: entry) }
+            }
+            Color.clear.frame(height: 1).id(Self.bottomID)
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -246,36 +294,38 @@ struct LogFeedView: View {
     }
 }
 
-/// Pauses auto-scroll when the user scrolls up and resumes it when they scroll back to the bottom.
-/// Only offset changes with unchanged content height count as user scrolling, so appended lines never pause it.
-/// Needs `onScrollGeometryChange` (macOS 15); on macOS 14 the toggle is manual only.
-private struct ScrollFollowDetector: ViewModifier {
-    @Binding var autoScroll: Bool
+private struct ScrollMetrics: Equatable, Sendable {
+    let offset: CGFloat
+    let contentHeight: CGFloat
+    let atBottom: Bool
 
-    func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
-            content.onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
-                let maxOffset = max(0, geometry.contentSize.height - geometry.containerSize.height)
-                return ScrollMetrics(offset: geometry.contentOffset.y, contentHeight: geometry.contentSize.height,
-                                     atBottom: geometry.contentOffset.y >= maxOffset - 24)
-            } action: { old, new in
-                guard abs(new.contentHeight - old.contentHeight) < 0.5 else { return }
-                if autoScroll, new.offset < old.offset - 0.5, !new.atBottom {
-                    autoScroll = false
-                } else if !autoScroll, new.offset > old.offset + 0.5, new.atBottom, !old.atBottom {
-                    autoScroll = true
-                }
-            }
-        } else {
-            content
+    static func make(offset: CGFloat, contentHeight: CGFloat, containerHeight: CGFloat) -> ScrollMetrics {
+        let roundedOffset = offset.rounded()
+        let roundedContentHeight = contentHeight.rounded()
+        let maxOffset = max(0, roundedContentHeight - containerHeight.rounded())
+        return ScrollMetrics(
+            offset: roundedOffset,
+            contentHeight: roundedContentHeight,
+            atBottom: roundedOffset >= maxOffset - 24
+        )
+    }
+
+    /// Only offset changes with unchanged content height count as user scrolling, so appended lines never pause it.
+    static func applyTransition(from old: ScrollMetrics, to new: ScrollMetrics, autoScroll: inout Bool) {
+        guard abs(new.contentHeight - old.contentHeight) < 0.5 else { return }
+        if autoScroll, new.offset < old.offset - 0.5, !new.atBottom {
+            autoScroll = false
+        } else if !autoScroll, new.offset > old.offset + 0.5, new.atBottom, !old.atBottom {
+            autoScroll = true
         }
     }
 }
 
-private struct ScrollMetrics: Equatable {
-    let offset: CGFloat
-    let contentHeight: CGFloat
-    let atBottom: Bool
+private struct ScrollMetricsPreferenceKey: PreferenceKey {
+    static let defaultValue: ScrollMetrics? = nil
+    static func reduce(value: inout ScrollMetrics?, nextValue: () -> ScrollMetrics?) {
+        if let next = nextValue() { value = next }
+    }
 }
 
 // MARK: - Rows
