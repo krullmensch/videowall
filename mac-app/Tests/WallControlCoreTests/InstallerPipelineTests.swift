@@ -3,7 +3,7 @@ import XCTest
 
 /// Simulates the tools of a Mac mini. Side effects (deploy dir, built player binary, app marker) happen on disk
 /// so the pipeline sees the same results a real run would produce.
-private final class FakeMac: ProcessRunning, @unchecked Sendable {
+final class FakeMac: ProcessRunning, @unchecked Sendable {
     struct Call: Equatable {
         let executable: String
         let arguments: [String]
@@ -153,7 +153,7 @@ private final class IsolatedFileManager: FileManager, @unchecked Sendable {
     }
 }
 
-private final class TransportProbe: @unchecked Sendable {
+final class TransportProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var reachable = true
