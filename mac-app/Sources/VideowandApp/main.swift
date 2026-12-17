@@ -97,10 +97,10 @@ case .gui, .menubar:
 struct VideowandGUIApp: App {
     @NSApplicationDelegateAdaptor(MenuBarController.self) private var menuBar
 
-    /// Content of the main window. Task 8 swaps the placeholder for `MainWindowView(appState:menuBar:)`.
+    /// Content of the main window.
     @MainActor
     static func makeRootView(appState: AppState, menuBar: MenuBarController) -> AnyView {
-        AnyView(PlaceholderMainView(appState: appState, menuBar: menuBar))
+        AnyView(MainWindowView(appState: appState, menuBar: menuBar))
     }
 
     var body: some Scene {
@@ -117,26 +117,5 @@ struct VideowandGUIApp: App {
                         .keyboardShortcut("m", modifiers: .command)
                 }
             }
-    }
-}
-
-/// Minimal stand-in until the real main window views arrive (Task 8).
-private struct PlaceholderMainView: View {
-    let appState: AppState
-    let menuBar: MenuBarController
-
-    var body: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 10) {
-                StatusDot(color: appState.menuBarHealth.color, size: 12)
-                Text(appState.menuBarHealth.headline).font(.title2.weight(.semibold))
-            }
-            Text(appState.snapshot.statusSummary).foregroundStyle(.secondary)
-            Text("Bereich: \(appState.selectedTab.title)").font(.caption).foregroundStyle(.tertiary)
-            Button("In Menubar") { menuBar.moveToMenuBar() }
-        }
-        .padding(40)
-        .frame(minWidth: 860, minHeight: 560)
-        .preferredColorScheme(.dark)
     }
 }

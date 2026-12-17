@@ -19,7 +19,7 @@ enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .status: return "Status"
-        case .installer: return "Installation"
+        case .installer: return "Installation / Update"
         case .logs: return "Logs"
         case .settings: return "Einstellungen"
         }
@@ -52,6 +52,8 @@ struct ConfigurationDraft: Equatable, Sendable {
     var mediaDir: String
     var encoder: WorkerEncoder
     var rotations: [MonitorRotation]
+    /// `config.json` `fps` (1...60, validated by `wall-player`).
+    var fps: Int
 }
 
 extension ServerTestResult {
@@ -108,6 +110,8 @@ final class AppState {
     var snapshot: RuntimeSnapshot
     /// `false` until the first real poll arrived (`snapshot` is a placeholder before).
     private(set) var hasLiveSnapshot = false
+    /// When the last real poll arrived (for "zuletzt aktualisiert vor …").
+    private(set) var lastSnapshotAt: Date?
     private(set) var isForegroundActive = false
     /// Labels with a restart/stop in flight.
     private(set) var serviceActionsInProgress: Set<String> = []
@@ -508,6 +512,7 @@ final class AppState {
                 player.mediaDir = Self.expand(draft.mediaDir)
             }
             player.rotations = draft.rotations
+            player.fps = min(max(draft.fps, 1), 60)
             if env != originalEnv { try configStore.saveWorkerEnv(env) }
             if player != originalPlayer { try configStore.savePlayerConfig(player) }
             let changed = env != originalEnv || player != originalPlayer
@@ -530,10 +535,16 @@ final class AppState {
         configurationDraft = savedConfiguration
     }
 
+    /// Tests the URL/token of the Einstellungen draft.
     func testServerConnection() {
+        testServerConnection(serverURL: configurationDraft.serverURL, token: configurationDraft.deviceToken)
+    }
+
+    /// Tests explicit values (e.g. the installer form). The token is registered for redaction before anything runs.
+    func testServerConnection(serverURL: String, token: String) {
         guard !isTestingConnection else { return }
-        let url = configurationDraft.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = configurationDraft.deviceToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         registerSecret(token)
         isTestingConnection = true
         connectionTestResult = nil
@@ -656,6 +667,7 @@ final class AppState {
 
     private func apply(_ snapshot: RuntimeSnapshot) {
         hasLiveSnapshot = true
+        lastSnapshotAt = Date()
         if snapshot != self.snapshot { self.snapshot = snapshot }
     }
 
@@ -774,10 +786,10 @@ final class AppState {
             let player = try store.loadPlayerConfig()
             return (ConfigurationDraft(serverURL: env.serverUrl, deviceToken: env.deviceToken,
                                        mediaDir: env.mediaDir.isEmpty ? player.mediaDir : env.mediaDir,
-                                       encoder: env.encoder, rotations: player.rotations), nil)
+                                       encoder: env.encoder, rotations: player.rotations, fps: player.fps), nil)
         } catch {
             let draft = ConfigurationDraft(serverURL: "", deviceToken: "", mediaDir: fallbackMediaDir,
-                                           encoder: .videotoolbox, rotations: [.cw, .cw, .cw])
+                                           encoder: .videotoolbox, rotations: [.cw, .cw, .cw], fps: 30)
             return (draft, AppNotice(kind: .error, title: "Konfiguration nicht lesbar",
                                      message: "worker.env oder config.json konnte nicht gelesen werden (\(error.localizedDescription)). "
                                          + "Speichern ist blockiert, bis die Datei repariert ist."))
