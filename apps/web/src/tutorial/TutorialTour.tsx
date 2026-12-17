@@ -102,6 +102,7 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
   const nextRef = useRef<HTMLButtonElement>(null);
   const [box, setBox] = useState<Box | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [dockTop, setDockTop] = useState(false);
   const [desktop, setDesktop] = useState(() => media('(min-width: 768px)'));
   const [reducedMotion] = useState(() => media('(prefers-reduced-motion: reduce)'));
 
@@ -117,6 +118,8 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
     const w = card?.offsetWidth || FALLBACK_CARD.w;
     const h = card?.offsetHeight || FALLBACK_CARD.h;
     setDesktop(media('(min-width: 768px)'));
+    // Kleine Screens: liegt das Ziel in der unteren Viewport-Hälfte, oben andocken.
+    setDockTop(!!next && next.top + next.height / 2 > window.innerHeight / 2);
     setBox(next);
     setPos(cardPosition(next, w, h));
   }, [step]);
@@ -254,12 +257,15 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={bodyId}
+        data-dock={desktop ? undefined : dockTop ? 'top' : 'bottom'}
         style={cardStyle}
         className={cn(
           'border border-white/15 bg-[#111114] p-4 shadow-2xl shadow-black/80',
           desktop
             ? 'absolute w-[360px] max-w-[calc(100vw-24px)] rounded-lg'
-            : 'fixed inset-x-0 bottom-0 rounded-t-lg pb-[max(1rem,env(safe-area-inset-bottom))]',
+            : dockTop
+              ? 'fixed inset-x-0 top-0 rounded-b-lg pt-[max(1rem,env(safe-area-inset-top))]'
+              : 'fixed inset-x-0 bottom-0 rounded-t-lg pb-[max(1rem,env(safe-area-inset-bottom))]',
           desktop && !pos && 'invisible',
         )}
       >

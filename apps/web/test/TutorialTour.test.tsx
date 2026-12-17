@@ -151,4 +151,34 @@ describe('TutorialTour', () => {
     expect(scrollFallback).toHaveBeenCalled();
     expect(scrollPrimary).not.toHaveBeenCalled();
   });
+  describe('Dock-Position auf kleinen Screens', () => {
+    const rect = (top: number, height: number) =>
+      ({ top, left: 20, width: 300, height, right: 320, bottom: top + height, x: 20, y: top, toJSON: () => ({}) }) as DOMRect;
+    const origMM = window.matchMedia;
+    const origH = window.innerHeight;
+    beforeEach(() => {
+      window.matchMedia = ((q: string) => ({ matches: false, media: q, addListener: vi.fn(), removeListener: vi.fn() })) as unknown as typeof window.matchMedia;
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
+    });
+    afterEach(() => {
+      window.matchMedia = origMM;
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origH });
+    });
+
+    it('dockt oben, wenn das Ziel in der unteren Viewport-Hälfte liegt', () => {
+      const wand = document.querySelector('[data-tour="wand"]') as HTMLElement;
+      wand.getBoundingClientRect = () => rect(613, 237);
+      wand.scrollIntoView = vi.fn();
+      setup(2);
+      expect(screen.getByRole('dialog')).toHaveAttribute('data-dock', 'top');
+    });
+
+    it('dockt unten, wenn das Ziel in der oberen Viewport-Hälfte liegt', () => {
+      const wand = document.querySelector('[data-tour="wand"]') as HTMLElement;
+      wand.getBoundingClientRect = () => rect(100, 100);
+      wand.scrollIntoView = vi.fn();
+      setup(2);
+      expect(screen.getByRole('dialog')).toHaveAttribute('data-dock', 'bottom');
+    });
+  });
 });
