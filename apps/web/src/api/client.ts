@@ -19,6 +19,7 @@ import type {
   UpdateInstagramChannelRequest,
   UpdateInstagramSettingsRequest,
 } from '@videowand/shared';
+import { TUTORIAL_DEMO_POSTER_URL, TUTORIAL_DEMO_VIDEO_URL, isTutorialDemoAsset } from '../tutorial/demoIds';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -97,9 +98,11 @@ export const deleteAsset = (beitragId: string, assetId: string) =>
   request<{ ok: true }>('DELETE', `/api/beitraege/${enc(beitragId)}/assets/${enc(assetId)}`);
 
 export function assetFileUrl(assetId: string): string {
+  if (isTutorialDemoAsset(assetId)) return TUTORIAL_DEMO_VIDEO_URL;
   return `/api/assets/${enc(assetId)}/file`;
 }
 export function assetVideoPreviewUrl(assetId: string): string {
+  if (isTutorialDemoAsset(assetId)) return TUTORIAL_DEMO_VIDEO_URL;
   return `/api/assets/${enc(assetId)}/preview`;
 }
 export function assetVideoPreviewStatusUrl(assetId: string): string {
@@ -115,6 +118,7 @@ export interface VideoPreviewStatusResponse {
 export const getAssetPreviewStatus = (assetId: string) =>
   request<VideoPreviewStatusResponse>('GET', assetVideoPreviewStatusUrl(assetId));
 export function assetVideoPosterUrl(assetId: string): string {
+  if (isTutorialDemoAsset(assetId)) return TUTORIAL_DEMO_POSTER_URL;
   return `/api/assets/${enc(assetId)}/poster`;
 }
 export function beitragPreviewUrl(id: string): string {

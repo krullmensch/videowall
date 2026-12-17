@@ -14,3 +14,8 @@ dist/
 *.sqlite-wal
 .env
 
+
+# tutorial clip: Schrift-Kopien, raea-Medienspiegel, Renderausgaben
+tools/tutorial-clip/.fonts/
+tools/tutorial-clip/media/
+tools/tutorial-clip/out/

@@ -651,6 +651,12 @@ export function StatusPage() {
         </div>
       )}
 
+      <div className="shrink-0 border-t border-white/10 bg-[#09090b] px-4 py-2">
+        <Link to="/datenschutz" className="text-[11px] text-zinc-500 underline">
+          Datenschutz
+        </Link>
+      </div>
+
       <ConfirmDialog
         open={confirmWithdrawOpen}
         onOpenChange={setConfirmWithdrawOpen}

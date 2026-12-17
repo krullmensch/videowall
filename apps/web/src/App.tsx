@@ -5,6 +5,7 @@ import { HeaderSlotContext } from './components/HeaderSlot';
 import { Toaster } from './components/ui/Toaster';
 import { cn, ui } from './lib/ui';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { DatenschutzPage } from './pages/DatenschutzPage';
 import { StatusPage } from './pages/StatusPage';
 import { UploadPage } from './pages/UploadPage';
 
@@ -62,6 +63,7 @@ export function App() {
             <Route path="/" element={<UploadPage />} />
             <Route path="/beitrag/:id" element={<StatusPage />} />
             <Route path="/admin" element={<AdminDashboardPage />} />
+            <Route path="/datenschutz" element={<DatenschutzPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </div>

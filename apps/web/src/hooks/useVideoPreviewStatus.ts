@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isTutorialDemoAsset } from '../tutorial/demoIds';
 import { getAssetPreviewStatus, type VideoPreviewStatusValue } from '../api/client';
 
 export interface VideoPreviewStatusState {
@@ -16,6 +17,7 @@ export interface UseVideoPreviewStatusOptions {
 }
 
 const MAX_NETWORK_ERRORS = 3;
+const READY_STATE: VideoPreviewStatusState = { status: 'ready' };
 
 /**
  * Polls `GET /api/assets/:assetId/preview/status` until the browser preview proxy is `ready`, `direct` or `failed`.
@@ -25,9 +27,11 @@ export function useVideoPreviewStatus(
   assetId: string | null | undefined,
   { enabled = true, intervalMs = 1500, maxPolls = 800 }: UseVideoPreviewStatusOptions = {},
 ): VideoPreviewStatusState {
-  const [state, setState] = useState<VideoPreviewStatusState>({ status: 'unknown' });
+  const isDemo = isTutorialDemoAsset(assetId);
+  const [state, setState] = useState<VideoPreviewStatusState>({ status: isDemo ? 'ready' : 'unknown' });
 
   useEffect(() => {
+    if (isDemo) return;
     setState({ status: 'unknown' });
     if (!assetId || !enabled) return;
 
@@ -68,7 +72,7 @@ export function useVideoPreviewStatus(
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [assetId, enabled, intervalMs, maxPolls]);
+  }, [assetId, enabled, intervalMs, maxPolls, isDemo]);
 
-  return state;
+  return isDemo ? READY_STATE : state;
 }
