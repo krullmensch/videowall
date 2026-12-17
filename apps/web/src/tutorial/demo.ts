@@ -17,7 +17,7 @@ export function createTutorialDemoAsset(bezelPx: number): Asset {
   return {
     id: TUTORIAL_DEMO_ASSET_ID,
     beitragId: '',
-    originalName: 'werkschau-beispiel.mp4',
+    originalName: 'beispiel-clip.mp4',
     typ: 'video',
     mimeType: 'video/mp4',
     breite: size.width,

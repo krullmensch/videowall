@@ -310,11 +310,11 @@ export function UploadPage() {
           data-tour="einreichen"
           aria-label={busy ? 'Wird eingereicht…' : 'Beitrag einreichen'}
           title={
-            !titel.trim()
+            !shownTitel.trim()
               ? 'Titel angeben'
-              : !einreicherName.trim()
+              : !shownName.trim()
                 ? 'Namen angeben'
-                : timeline.clips.length === 0
+                : shownTimeline.clips.length === 0
                   ? 'Mindestens einen Clip anlegen'
                   : 'Beitrag einreichen'
           }

@@ -52,7 +52,7 @@ describe('UploadPage tutorial', () => {
   it('starts on first visit with the demo asset', async () => {
     renderApp();
     expect(await screen.findByRole('dialog', { name: /Medien hochladen/ })).toBeInTheDocument();
-    expect(screen.getAllByText('werkschau-beispiel.mp4').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('beispiel-clip.mp4').length).toBeGreaterThan(0);
   });
 
   it('does not start when the flag is set', async () => {
@@ -80,7 +80,7 @@ describe('UploadPage tutorial', () => {
     await user.click(screen.getByRole('button', { name: 'Fertig' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(localStorage.getItem(KEY)).toBe('done');
-    expect(screen.queryByText('werkschau-beispiel.mp4')).not.toBeInTheDocument();
+    expect(screen.queryByText('beispiel-clip.mp4')).not.toBeInTheDocument();
     expectNoWrites();
   });
 

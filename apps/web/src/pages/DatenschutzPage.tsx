@@ -62,8 +62,8 @@ export function DatenschutzPage() {
           <p className={P}>
             Zu jedem Beitrag gibt es einen privaten Status-Link. Wer diesen Link kennt, kann den Beitrag
             sehen. Gib ihn nur weiter, wenn du das möchtest. Solange dein Beitrag noch ein Entwurf ist oder auf
-            Freigabe wartet, kannst du ihn über den Link zurückziehen. Danach ist das nicht mehr möglich. Dabei werden die hochgeladenen Medien und die Timeline-Daten des Beitrags
-            gelöscht.
+            Freigabe wartet, kannst du ihn über den Link zurückziehen. Dabei werden die hochgeladenen Medien und die
+            Timeline-Daten des Beitrags gelöscht. Danach ist ein Zurückziehen nicht mehr möglich.
           </p>
         </section>
 
@@ -73,8 +73,9 @@ export function DatenschutzPage() {
             Die Seite speichert in deinem Browser nur einen Eintrag im <code>localStorage</code> mit dem
             Schlüssel <code className="font-mono text-zinc-100">videowand.tutorial.v1</code>. Er merkt
             sich, dass du das Tutorial auf der Startseite gesehen oder übersprungen hast, damit es nicht
-            bei jedem Besuch erneut startet. Es werden keine Cookies gesetzt, kein Tracking eingesetzt und
-            keine Daten an Dritte weitergegeben.
+            bei jedem Besuch erneut startet. Für Einreichende werden keine Cookies gesetzt; nur der
+            Admin-Bereich nutzt ein Anmelde-Cookie. Es wird kein Tracking eingesetzt und keine Daten an
+            Dritte weitergegeben.
           </p>
           <p className={P}>
             Die Speicherung ist für den von dir gewünschten Dienst unbedingt erforderlich (§ 25 Abs. 2
