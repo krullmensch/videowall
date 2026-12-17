@@ -450,9 +450,9 @@ final class AppState {
         reloadSteps()
         // The pipeline replaced LogEngine's redactor with its own; restore the cumulative one.
         applyRedactor()
-        reloadInstallRequest()
-        reloadConfigurationFromDisk()
         if outcome.overallSuccess {
+            reloadInstallRequest()
+            reloadConfigurationFromDisk()
             // The pipeline wrote the autostart LaunchAgent; remember the choice like the Settings toggle does.
             if installRequest.enableMenuBarAutostart, !launchAtLoginInMenuBar,
                updateControlSettings({ $0.launchAtLoginInMenuBar = true }) {
@@ -460,6 +460,11 @@ final class AppState {
             }
             settingsNeedServiceRestart = false
             connectionTestResult = nil
+        } else if let configStep = steps.first(where: { $0.id == .configuration }),
+                  configStep.state == .succeeded || configStep.state == .warning,
+                  !hasUnsavedConfiguration {
+            // Step 2 persisted config before a later step failed: refresh Settings without wiping installRequest.
+            reloadConfigurationFromDisk()
         }
         refreshStatusNow()
         recheckPrerequisites()
