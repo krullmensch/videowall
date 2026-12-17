@@ -49,4 +49,9 @@ PY
 if [ "$MAX_SENT" -le 100 ]; then
   echo "FAIL: no stats line with sent > 100 (max sent: $MAX_SENT)"; exit 1
 fi
+python3 - "$WORK/media/.player-status.json" <<'PY' || { echo "FAIL: .player-status.json missing, invalid, or lacks a valid sinkKind"; exit 1; }
+import json, sys
+status = json.load(open(sys.argv[1]))
+assert status.get("sinkKind") in ("ndi", "null"), status.get("sinkKind")
+PY
 echo "PASS: exit 0, max sent = $MAX_SENT"

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceBeitragRenderJob, DeviceInstagramStoryRenderJob, DeviceRenderJobResponse } from '@videowand/shared';
@@ -8,6 +8,7 @@ import { DeviceApiError } from '../src/deviceClient.js';
 import { StoryRenderer } from '../src/storyRenderer.js';
 import { StoryExpiryStore } from '../src/storyExpiryStore.js';
 import { WorkerLoop } from '../src/workerLoop.js';
+import { WorkerStatusStore } from '../src/workerStatusStore.js';
 
 let mediaDir: string;
 
@@ -321,6 +322,58 @@ describe('WorkerLoop', () => {
 
     missingCase.client.getNextArchiveUpload!.mockRejectedValueOnce(new Error('offline'));
     await expect(missingCase.loop.tickArchive()).resolves.toBeUndefined();
+  });
+
+  it('updatesWorkerStatusOnHeartbeatAndJobs', async () => {
+    const readStatus = () => JSON.parse(readFileSync(join(mediaDir, '.worker-status.json'), 'utf8'));
+    const statusStore = new WorkerStatusStore(mediaDir);
+    const gate = deferred();
+    const queue: DeviceRenderJobResponse[] = [{ job: beitragJob() }, { job: storyJob() }, { job: beitragJob({ beitragId: 'b2' }) }];
+    const client = {
+      getNextRenderJob: vi.fn(async () => queue.shift() ?? null),
+      getPlaylist: vi.fn(),
+    };
+    const heartbeat = { report: vi.fn(async () => {}) };
+    const beitragRenderer = {
+      renderJob: vi.fn(async (job: DeviceBeitragRenderJob) => {
+        if (job.beitragId === 'b2') throw new Error('render kaputt');
+        await gate.promise;
+      }),
+    };
+    const renderer = { renderJob: vi.fn(async () => {}) };
+    const loop = new WorkerLoop({
+      config: config(),
+      client: client as never,
+      renderer: renderer as never,
+      beitragRenderer: beitragRenderer as never,
+      heartbeat: heartbeat as never,
+      playlistSync: { syncFromServer: vi.fn(), enforceLocalExpiry: vi.fn(() => 0) } as never,
+      statusStore,
+      log: silentLog,
+    });
+
+    heartbeat.report.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await loop.tickHeartbeat();
+    expect(readStatus()).toMatchObject({ serverReachable: false, lastHeartbeatOkAt: null });
+    expect(readStatus().lastServerError).toContain('ECONNREFUSED');
+    await loop.tickHeartbeat();
+    expect(readStatus()).toMatchObject({ serverReachable: true, lastServerError: null });
+    expect(readStatus().lastHeartbeatOkAt).not.toBeNull();
+
+    const running = loop.tickJob();
+    await vi.waitFor(() => expect(beitragRenderer.renderJob).toHaveBeenCalledTimes(1));
+    expect(readStatus().activeJob).toMatchObject({ id: 'b1', jobType: 'beitrag' });
+    gate.resolve();
+    await running;
+    expect(readStatus().activeJob).toBeNull();
+    expect(readStatus().lastCompletedJob).toMatchObject({ id: 'b1', jobType: 'beitrag', ok: true });
+
+    await loop.tickJob();
+    expect(readStatus().lastCompletedJob).toMatchObject({ id: 's1', jobType: 'instagram_story', ok: true });
+
+    await loop.tickJob();
+    expect(readStatus().activeJob).toBeNull();
+    expect(readStatus().lastCompletedJob).toMatchObject({ id: 'b2', jobType: 'beitrag', ok: false });
   });
 
   it('start() schedules all ticks including heartbeat and archive, and stop() ends them', async () => {

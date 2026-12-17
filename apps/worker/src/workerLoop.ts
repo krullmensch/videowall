@@ -7,6 +7,7 @@ import type { DeviceClient } from './deviceClient.js';
 import type { HeartbeatReporter } from './heartbeat.js';
 import type { PlaylistSyncManager } from './playlistSync.js';
 import type { StoryRenderer } from './storyRenderer.js';
+import type { WorkerStatusStore } from './workerStatusStore.js';
 
 export interface WorkerLoopLogger {
   info(message: string): void;
@@ -22,6 +23,7 @@ export interface WorkerLoopOptions {
   beitragRenderer?: Pick<BeitragRenderer, 'renderJob'>;
   heartbeat?: Pick<HeartbeatReporter, 'report'>;
   playlistSync: Pick<PlaylistSyncManager, 'syncFromServer' | 'enforceLocalExpiry'>;
+  statusStore?: Pick<WorkerStatusStore, 'recordHeartbeatOk' | 'recordHeartbeatError' | 'recordJobStarted' | 'recordJobFinished'>;
   now?: () => Date;
   log?: WorkerLoopLogger;
 }
@@ -53,6 +55,7 @@ export class WorkerLoop {
   private readonly beitragRenderer?: WorkerLoopOptions['beitragRenderer'];
   private readonly heartbeat?: WorkerLoopOptions['heartbeat'];
   private readonly playlistSync: WorkerLoopOptions['playlistSync'];
+  private readonly statusStore?: WorkerLoopOptions['statusStore'];
   private readonly now: () => Date;
   private readonly log: WorkerLoopLogger;
   private jobBusy = false;
@@ -69,6 +72,7 @@ export class WorkerLoop {
     this.beitragRenderer = options.beitragRenderer;
     this.heartbeat = options.heartbeat;
     this.playlistSync = options.playlistSync;
+    this.statusStore = options.statusStore;
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? console;
   }
@@ -87,19 +91,34 @@ export class WorkerLoop {
         ) {
           return;
         }
-        await this.renderer.renderJob(job as DeviceInstagramStoryRenderJob, this.abort?.signal);
+        await this.trackJob(job.storyId, 'instagram_story', () =>
+          this.renderer.renderJob(job as DeviceInstagramStoryRenderJob, this.abort?.signal),
+        );
         return;
       }
       if (!this.beitragRenderer) {
         this.log.info('Überspringe Nicht-Story-Job.');
         return;
       }
-      await this.beitragRenderer.renderJob(job, this.abort?.signal);
+      const beitragRenderer = this.beitragRenderer;
+      await this.trackJob(job.beitragId, 'beitrag', () => beitragRenderer.renderJob(job, this.abort?.signal));
     } catch (error) {
       this.log.error(`Render-Tick fehlgeschlagen: ${errorMessage(error)}`);
     } finally {
       this.jobBusy = false;
     }
+  }
+
+  /** Mirrors a render's start/end into the status file; rethrows so `tickJob` error handling is unchanged. */
+  private async trackJob(id: string, jobType: 'beitrag' | 'instagram_story', run: () => Promise<void>): Promise<void> {
+    this.statusStore?.recordJobStarted(id, jobType);
+    try {
+      await run();
+    } catch (error) {
+      this.statusStore?.recordJobFinished(id, jobType, false, error);
+      throw error;
+    }
+    this.statusStore?.recordJobFinished(id, jobType, true);
   }
 
   async tickPlaylist(): Promise<void> {
@@ -128,7 +147,9 @@ export class WorkerLoop {
     this.heartbeatBusy = true;
     try {
       await this.heartbeat.report();
+      this.statusStore?.recordHeartbeatOk();
     } catch (error) {
+      this.statusStore?.recordHeartbeatError(error);
       this.log.warn(`Heartbeat fehlgeschlagen: ${errorMessage(error)}`);
     } finally {
       this.heartbeatBusy = false;
