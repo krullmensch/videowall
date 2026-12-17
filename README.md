@@ -61,7 +61,7 @@ Ausführlich: **[docs/INSTALLATION.md](docs/INSTALLATION.md)**.
 ```bash
 cd deploy/server
 cp .env.example .env   # ADMIN_PASSWORD und DEVICE_TOKEN setzen (openssl rand -hex 32)
-mkdir -p archive && chown 1000:1000 archive
+mkdir -p archive && sudo chown 1000:1000 archive   # ohne sudo, falls UID 1000 / root
 docker compose up -d --build
 curl http://localhost:3000/api/health   # {"ok":true}
 ```

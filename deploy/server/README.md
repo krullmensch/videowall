@@ -11,7 +11,7 @@ Die vollständige Installationsanleitung für Server **und** Mac mini steht in [
 cd deploy/server
 cp .env.example .env
 # .env bearbeiten: ADMIN_PASSWORD und DEVICE_TOKEN setzen (Token z. B. mit: openssl rand -hex 32)
-mkdir -p archive && chown 1000:1000 archive   # falls Archiv-Mount genutzt wird (Container-User: node)
+mkdir -p archive && sudo chown 1000:1000 archive   # falls Archiv-Mount genutzt wird (Container-User: node; ohne sudo als UID 1000 / root)
 ```
 
 ## Umgebungsvariablen
@@ -55,6 +55,7 @@ curl http://localhost:3000/api/health   # {"ok":true}
 ```
 
 Die Web-App ist danach unter `http://<server>:3000/` erreichbar, der Admin-Bereich unter `/admin`.
+
 ## Reverse Proxy
 
 Für Internetzugriff einen Reverse-Proxy mit TLS (z. B. Caddy, nginx) vorschalten. Dabei beachten:

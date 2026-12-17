@@ -79,7 +79,7 @@ Ein Token erzeugen:
 openssl rand -hex 32
 ```
 
-> **Wichtig – `ADMIN_PASSWORD` gilt nur beim Erststart.** Der Server legt das Passwort beim ersten Start gehasht in der Datenbank an (`INSERT OR IGNORE`). Wird `ADMIN_PASSWORD` später in der `.env` geändert, hat das bei einer bestehenden Datenbank **keine Wirkung**. Eine Oberfläche oder API zum Ändern des Passworts gibt es derzeit nicht. Das Passwort also vor dem ersten Start sorgfältig wählen.
+> **Wichtig – `ADMIN_PASSWORD` gilt nur beim Erststart.** Der Server legt das Passwort beim ersten Start gehasht in der Datenbank an (`INSERT OR IGNORE`). Bleibt `ADMIN_PASSWORD=change-me` aus `.env.example` unverändert, wird genau `change-me` beim ersten Start übernommen. Wird `ADMIN_PASSWORD` später in der `.env` geändert, hat das bei einer bestehenden Datenbank **keine Wirkung**; eine Oberfläche oder API zum Ändern des Passworts gibt es derzeit nicht. Das Passwort also vor dem ersten Start sorgfältig wählen.
 >
 > Der `DEVICE_TOKEN` wird dagegen nicht gespeichert, sondern bei jeder Anfrage mit dem aktuellen Wert aus der Umgebung verglichen. Ein neuer Token wirkt, sobald der Container mit `docker compose up -d` neu erzeugt wurde (ein bloßes `docker compose restart` liest die `.env` nicht neu ein); danach muss er auch auf dem Mac mini eingetragen werden.
 
@@ -88,7 +88,7 @@ openssl rand -hex 32
 Der Container läuft als Benutzer `node` (UID/GID 1000). Der Archivordner muss für diesen Benutzer beschreibbar sein, sonst schlägt der Archiv-Export fehl:
 
 ```bash
-mkdir -p archive && chown 1000:1000 archive
+mkdir -p archive && sudo chown 1000:1000 archive   # ohne sudo, falls bereits root oder UID 1000
 docker compose up -d --build
 curl http://localhost:3000/api/health   # erwartet: {"ok":true}
 ```
@@ -133,6 +133,8 @@ Die Daten liegen in den Volumes `wall-db` (SQLite) und `wall-media` (Uploads, Vo
 ## 3. Mac mini einrichten (`wall-player`, `wall-worker` & `Videowand.app`)
 
 Alle Wege installieren dasselbe: `wall-player` und `wall-worker` landen **ohne `sudo`** in `~/Library/Application Support/videowand/bin/`, beide erhalten einen eigenen LaunchAgent, und die Kontroll-App liegt unter `~/Applications/Videowand.app`.
+
+> **Tipp vorab – NDI SDK for Apple zuerst installieren:** Wenn die Videowand direkt mit echter NDI-Ausgabe starten soll, das [NDI SDK for Apple](#41-ndi-sdk-for-apple) vor dem ersten Installer-Lauf nach `/Library/NDI SDK for Apple` installieren. Fehlt das SDK bei Schritt 5, läuft der Player zunächst im `NullSink`-Testmodus (`sinkKind: null`) und muss nach der SDK-Installation neu gebaut werden.
 
 ### Weg A (empfohlen): `Install Videowand.command` per Doppelklick
 
@@ -214,7 +216,7 @@ Flags haben Vorrang vor Umgebungsvariablen. Fehlen URL oder Token, fragt die CLI
 | Exit-Code | Bedeutung |
 |---|---|
 | `0` | Erfolg (auch mit Warnungen, z. B. ohne NDI SDK) |
-| `1` | Technischer Fehler (Details in `~/Library/Logs/wall-installer.log`) oder Repo-Ordner nicht gefunden |
+| `1` | Technischer Fehler (Details in `~/Library/Logs/wall-installer.log`), Repo-Ordner nicht gefunden oder Command Line Tools fehlen (`install-mac.sh`) |
 | `2` | Manuelle Voraussetzung fehlt: Homebrew, oder mit `--require-ndi` das NDI SDK |
 | `64` | Ungültige Argumente oder kein Repo-Pfad bekannt (dann einmalig mit `--repo <pfad>` aufrufen) |
 
@@ -255,9 +257,19 @@ Schritt 7 des Installers und die Statusseite der App prüfen die `pmset`-Werte u
 
 ### 4.3 Kalibrierung
 
-- **Drehrichtung:** Im Admin-Bereich unter **Einstellungen → Drehrichtung je Monitor** wird für jeden Monitor `CW` oder `CCW` gewählt. Der Worker übernimmt diese Werte (ebenso wie die Bildrate) vom Server in die `playlist.json`; dort haben sie beim Player Vorrang vor Drehung und FPS aus der lokalen `config.json`, die in der App bzw. im Installer eingestellt werden.
+- **Drehrichtung & Bildrate:** Im Admin-Bereich unter **Einstellungen → Drehrichtung je Monitor** wird für jeden Monitor `CW` oder `CCW` gewählt; die Bildrate lässt sich dort im Bereich **15–60 FPS** einstellen. Der Worker übernimmt diese Werte vom Server in die `playlist.json`; dort haben sie beim Player Vorrang vor Drehung und FPS (`1–60`) aus der lokalen `config.json`, die in der App bzw. im Installer eingestellt werden.
 - **Testbild:** Das Panel **Kalibrierung & Steg-Testbild** schaltet ein Testbild auf die Wand. Solange es aktiv ist, zeigt „Jetzt läuft“ den Hinweis „Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv“ mit einem Knopf zum Beenden.
-- **Stegbreite `bezelPx`:** Für die Stegbreite zwischen den Monitoren gibt es **noch kein Eingabefeld** in `/admin`. Sie wird über die Admin-API `PATCH /api/admin/einstellungen` gesetzt (Feld `bezelPx`, ganze Zahl `0–500`, Standard `99`). Die Anfrage braucht eine gültige Admin-Sitzung (Cookie aus dem Login unter `/admin`). Eine Änderung von `bezelPx` oder der Bildrate plant alle freigegebenen Beiträge neu und rendert sie neu.
+- **Stegbreite `bezelPx`:** Für die Stegbreite zwischen den Monitoren gibt es **noch kein Eingabefeld** in `/admin`. Sie wird über die Admin-API `PATCH /api/admin/einstellungen` gesetzt (Feld `bezelPx`, ganze Zahl `0–500`, Standard `99`). Die Anfrage braucht eine gültige Admin-Sitzung (`wall_admin_session`-Cookie aus `POST /api/admin/login`):
+
+  ```bash
+  curl -fsS -c /tmp/wall-cookie.txt -X POST -H "Content-Type: application/json" \
+    -d '{"password":"<ADMIN_PASSWORD>"}' https://wall.example.org/api/admin/login
+  curl -fsS -b /tmp/wall-cookie.txt -X PATCH -H "Content-Type: application/json" \
+    -d '{"bezelPx":99}' https://wall.example.org/api/admin/einstellungen
+  rm -f /tmp/wall-cookie.txt
+  ```
+
+  Eine Änderung von `bezelPx` oder der Bildrate plant alle freigegebenen Beiträge neu und rendert sie neu.
 
 ### 4.4 Alltag mit `Videowand.app`
 
@@ -349,8 +361,9 @@ Schlägt ein Installer-Schritt fehl, ordnet die App die Meldung einer bekannten 
 | Homebrew fehlt (CLI-Exit-Code `2`) | Homebrew ist nicht installiert | Offiziellen Befehl von brew.sh ausführen: `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`, danach „Erneut prüfen“ |
 | Command Line Tools fehlen | Xcode CLT nicht installiert | `xcode-select --install`, danach `Install Videowand.command` erneut starten |
 | Node.js zu alt (< 20) | Alte Node-Version im `PATH` | `brew install node`; nvm oder alte Node-Installer aus dem `PATH` entfernen |
-| `pnpm install` scheitert an `better-sqlite3` / `node-gyp` (z. B. unter Node 26) | Natives Server-Modul ohne passendes Prebuild | Auf dem Mac nur gefiltert installieren, so wie es der Installer tut (siehe [README](../README.md#entwicklung--tests)) |
+| `pnpm install` scheitert an `better-sqlite3` / `node-gyp` (z. B. unter Node 26) | Natives Server-Modul ohne passendes Prebuild | Auf dem Mac nur gefiltert installieren: `pnpm --filter '@videowand/worker...' --filter '{.}' install --frozen-lockfile` (für Web-Entwicklung zusätzlich `--filter '@videowand/web...'`, siehe [README](../README.md#entwicklung--tests)) |
 | Natives `sharp`-Modul fehlt oder passt nicht zur Architektur | Falsches Binary (Intel/Apple Silicon) oder Node-Wechsel | `pnpm --filter '@videowand/worker...' --filter '{.}' install --force` oder `pnpm rebuild sharp`, danach Schritt wiederholen |
+| Server startet nicht oder liefert HTTP 5xx | Fehlerhafte `.env`, Teilkonfiguration der Instagram-Variablen oder Container-Problem | In `deploy/server/` mit `docker compose logs -f wall-server` die Server-Logs prüfen |
 | HTTP 401 bei „Verbindung testen“ oder im Worker | Geräte-Token passt nicht zum `DEVICE_TOKEN` des Servers | Token in der App bzw. `worker.env` mit der Server-`.env` abgleichen oder neu erzeugen |
 | TLS-/Zertifikatsfehler | Falsche URL, falsche Uhrzeit am Mac oder Zertifikat des Proxys | URL, Datum/Uhrzeit des Mac mini und Zertifikat prüfen |
 | Netzwerkfehler beim Laden von Paketen (`ERR_PNPM_FETCH`, `ENOTFOUND`, `ETIMEDOUT` …) | Keine Internetverbindung oder Proxy blockiert | Netzwerk prüfen, Schritt wiederholen |
