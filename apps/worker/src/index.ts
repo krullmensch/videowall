@@ -6,6 +6,7 @@ import { PlaylistSyncManager } from './playlistSync.js';
 import { StoryExpiryStore } from './storyExpiryStore.js';
 import { StoryRenderer } from './storyRenderer.js';
 import { WorkerLoop } from './workerLoop.js';
+import { WorkerStatusStore } from './workerStatusStore.js';
 
 /** Freshly rendered `story_*.mp4` / `<beitragId>.mp4` must survive until `fertig` reaches a server playlist. */
 const ORPHAN_GRACE_MS = 10 * 60_000;
@@ -18,7 +19,8 @@ function main(): void {
   const renderer = new StoryRenderer({ config, client, expiryStore, playlistSync });
   const beitragRenderer = new BeitragRenderer({ config, client, playlistSync });
   const heartbeat = new HeartbeatReporter({ mediaDir: config.mediaDir, client, playlistSync });
-  const loop = new WorkerLoop({ config, client, renderer, beitragRenderer, heartbeat, playlistSync });
+  const statusStore = new WorkerStatusStore(config.mediaDir);
+  const loop = new WorkerLoop({ config, client, renderer, beitragRenderer, heartbeat, playlistSync, statusStore });
 
   const shutdown = (signal: string): void => {
     console.log(`${signal} empfangen, beende wall-worker.`);

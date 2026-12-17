@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Template: install-player.sh replaces __HOME__ with the user's home directory. -->
+<!-- Template: install-player.sh fills in the home-directory and launcher-directory placeholders. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
     <string>de.hochschule.wall-player</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/wall-player</string>
+        <string>__BIN_DIR__/wall-player</string>
         <string>--config</string>
         <string>__HOME__/Library/Application Support/wall-player/config.json</string>
     </array>

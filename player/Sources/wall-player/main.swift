@@ -73,6 +73,14 @@ func writeAtomic(_ data: Data, to destination: URL) {
     }
 }
 
+func currentSinkKind() -> String {
+    #if WALL_PLAYER_NDI
+    return "ndi"
+    #else
+    return "null"
+    #endif
+}
+
 func writePlayerStatus(mediaDir: String, stats: Stats, previewJPEG: Data?) {
     let mediaURL = URL(fileURLWithPath: mediaDir, isDirectory: true)
     let position = stats.positionSeconds.isFinite ? stats.positionSeconds : 0
@@ -86,6 +94,7 @@ func writePlayerStatus(mediaDir: String, stats: Stats, previewJPEG: Data?) {
         "repeated": stats.repeated,
         "skippedFiles": stats.skippedFiles,
         "blackFrames": stats.blackFrames,
+        "sinkKind": currentSinkKind(),
     ]
     if let jsonData = try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]) {
         writeAtomic(jsonData, to: mediaURL.appendingPathComponent(".player-status.json"))

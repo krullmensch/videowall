@@ -50,15 +50,24 @@ docker compose up -d --build
 
 ### 2. Mac mini (Player & Render-Worker)
 
-Das kombinierte Installationsskript baut und installiert sowohl `wall-player` (`/usr/local/bin/wall-player`) als auch `wall-worker` (`/usr/local/bin/wall-worker`) inklusive der beiden LaunchAgents (`de.hochschule.wall-player` und `de.hochschule.wall-worker`):
+Unterstützt werden Mac mini 2018 (Intel) und Apple Silicon unter macOS 14+. Es genügen die Xcode Command Line Tools; Homebrew wird für Node/ffmpeg benötigt und fehlt es, nennt die App den offiziellen Installationsbefehl. Alles wird **ohne `sudo`** nach `~/Library/Application Support/videowand/bin/` (`wall-player`, `wall-worker`) installiert, jeweils mit eigenem LaunchAgent (`de.hochschule.wall-player`, `de.hochschule.wall-worker`).
 
-```bash
-deploy/mac/install-mac.sh \
-  --server-url https://wall.example.org \
-  --device-token '<DEVICE_TOKEN>'
-```
+- **Doppelklick (empfohlen):** Repo auf den Mac mini kopieren bzw. klonen und im Finder `Install Videowand.command` doppelklicken. Fehlen die Command Line Tools, wird deren Installation angestoßen. Danach wird `~/Applications/Videowand.app` gebaut (nur beim ersten Mal bzw. nach Repo-Updates) und gestartet; die App führt durch die Installation in 7 Schritten und zeigt anschließend das Status-Dashboard.
+- **Leerer Mac mini:** `deploy/mac/bootstrap.sh` klont/aktualisiert das Repo nach `~/Videowand` (`VIDEOWAND_DIR` bzw. `--dir`, Quelle über `VIDEOWAND_REPO_URL`), baut die App und öffnet sie:
 
-Alternativ lassen sich Player und Worker getrennt über `deploy/mac/install-player.sh` bzw. `deploy/mac/install-worker.sh` installieren oder aktualisieren. Details zur Player-Konfiguration stehen in [player/README.md](player/README.md).
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/krullmensch/videowall/main/deploy/mac/bootstrap.sh | bash
+  ```
+
+- **SSH / Skript (ohne Fenster):** `deploy/mac/install-mac.sh` ist ein dünner Wrapper um `VideowandApp --cli` (baut die App bei Bedarf selbst) und gibt dessen Exit-Code zurück (`0` ok, `1` Fehler, `2` Homebrew bzw. mit `--require-ndi` das NDI SDK fehlt). Das Token besser per Umgebungsvariable `WALL_DEVICE_TOKEN` übergeben, da Argumente per `ps` sichtbar sind:
+
+  ```bash
+  WALL_DEVICE_TOKEN='<DEVICE_TOKEN>' deploy/mac/install-mac.sh \
+    --server-url https://wall.example.org --non-interactive
+  ```
+
+  Weitere Optionen (`--media-dir`, `--bin-dir`, `--skip-connection-test`, `--require-ndi`, `--verbose`): `deploy/mac/install-mac.sh --help`. Das Detail-Log liegt in `~/Library/Logs/wall-installer.log`.
+- **Entwickler-Einzelskripte:** `deploy/mac/install-player.sh` bzw. `deploy/mac/install-worker.sh` bauen/installieren nur eine Komponente. Mit `--bin-dir <PFAD>` lässt sich ein anderer Zielordner wählen (`sudo` nur, falls dieser nicht beschreibbar ist). Details zur Player-Konfiguration: [player/README.md](player/README.md).
 
 ## Hardware- & Externe Akzeptanz-Gates
 

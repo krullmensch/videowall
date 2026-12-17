@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Builds @videowand/shared and @videowand/worker, deploys the production bundle,
-# installs /usr/local/bin/wall-worker and sets up the LaunchAgent de.hochschule.wall-worker.
+# installs the wall-worker launcher into ~/Library/Application Support/videowand/bin (or --bin-dir)
+# and sets up the LaunchAgent de.hochschule.wall-worker. Developer single-component script; the full
+# install runs via deploy/mac/install-mac.sh.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LABEL="de.hochschule.wall-worker"
-BIN_TARGET="/usr/local/bin/wall-worker"
 CONFIG_DIR="$HOME/Library/Application Support/wall-worker"
 APP_DIR="$CONFIG_DIR/app"
 STAGE_DIR="$CONFIG_DIR/app.new"
@@ -15,6 +17,11 @@ ENV_FILE="$CONFIG_DIR/worker.env"
 MEDIA_DIR="$HOME/WallMedia"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
+BIN_DIR="$HOME/Library/Application Support/videowand/bin"
+
+# shellcheck source=deploy/mac/lib.sh
+. "$SCRIPT_DIR/lib.sh"
+parse_bin_dir_args "$(basename "$0")" "$@"
 
 require_cmd() {
   local cmd="$1"
@@ -42,9 +49,12 @@ if [ "$NODE_MAJOR" -lt 20 ]; then
   exit 1
 fi
 
-if [ ! -d "$REPO/node_modules" ]; then
-  echo "==> pnpm install --frozen-lockfile"
-  pnpm --dir "$REPO" install --frozen-lockfile
+# .modules.yaml is written only by a completed install, so a failed partial install is retried.
+# Filtered to the worker graph + workspace root: server-only native deps (better-sqlite3) have no
+# prebuilds for every Node version (e.g. Node 26) and are not needed on the Mac mini.
+if [ ! -f "$REPO/node_modules/.modules.yaml" ]; then
+  echo "==> pnpm install --frozen-lockfile (@videowand/worker + workspace root)"
+  pnpm --dir "$REPO" --filter '@videowand/worker...' --filter '{.}' install --frozen-lockfile
 fi
 
 echo "==> Building @videowand/shared and @videowand/worker"
@@ -66,9 +76,10 @@ if ! "$NODE_BIN" -e "import('$APP_DIR/node_modules/sharp/lib/index.js')" >/dev/n
   fi
 fi
 
-echo "==> Installing launcher $BIN_TARGET"
+echo "==> Installing launcher $BIN_DIR/wall-worker"
 LAUNCHER_TMP="$(mktemp)"
-trap 'rm -f "$LAUNCHER_TMP"' EXIT
+RENDERED_PLIST="$(mktemp)"
+trap 'rm -f "$LAUNCHER_TMP" "$RENDERED_PLIST"' EXIT
 cat > "$LAUNCHER_TMP" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
@@ -84,11 +95,7 @@ exec "$NODE_BIN" "$APP_DIR/dist/index.js" "\$@"
 EOF
 chmod 755 "$LAUNCHER_TMP"
 
-if [ -w "$(dirname "$BIN_TARGET")" ]; then
-  install -m 755 "$LAUNCHER_TMP" "$BIN_TARGET"
-else
-  sudo install -m 755 "$LAUNCHER_TMP" "$BIN_TARGET"
-fi
+install_bin "$LAUNCHER_TMP" wall-worker
 
 if [ ! -f "$ENV_FILE" ]; then
   echo "==> Writing env template $ENV_FILE"
@@ -109,8 +116,9 @@ fi
 chmod 600 "$ENV_FILE"
 
 echo "==> Installing LaunchAgent $PLIST"
-sed "s|__HOME__|$HOME|g" "$REPO/deploy/mac/$LABEL.plist" > "$PLIST"
-plutil -lint "$PLIST" >/dev/null
+render_plist "$REPO/deploy/mac/$LABEL.plist" > "$RENDERED_PLIST"
+plutil -lint "$RENDERED_PLIST" >/dev/null
+install -m 644 "$RENDERED_PLIST" "$PLIST"
 
 CONFIGURED=0
 if (

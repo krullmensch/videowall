@@ -1,0 +1,521 @@
+import Foundation
+
+public enum OverallHealth: String, Equatable, Sendable {
+    case healthy, warning, error
+}
+
+public enum PlayerSinkKind: String, Codable, Equatable, Sendable {
+    case ndi, null, unknown
+}
+
+public struct PlayerTelemetry: Equatable, Sendable {
+    public let currentFile: String?
+    public let positionSeconds: Double
+    /// Only `true` for a fresh status: a stale file can no longer vouch for running NDI senders.
+    public let ndiActive: Bool
+    public let sinkKind: PlayerSinkKind
+    public let calibrationActive: Bool
+    public let sent: Int
+    public let repeated: Int
+    public let skippedFiles: Int
+    public let blackFrames: Int
+    public let isFresh: Bool
+
+    public init(currentFile: String?, positionSeconds: Double, ndiActive: Bool, sinkKind: PlayerSinkKind,
+                calibrationActive: Bool, sent: Int, repeated: Int, skippedFiles: Int, blackFrames: Int,
+                isFresh: Bool) {
+        self.currentFile = currentFile
+        self.positionSeconds = positionSeconds
+        self.ndiActive = ndiActive
+        self.sinkKind = sinkKind
+        self.calibrationActive = calibrationActive
+        self.sent = sent
+        self.repeated = repeated
+        self.skippedFiles = skippedFiles
+        self.blackFrames = blackFrames
+        self.isFresh = isFresh
+    }
+}
+
+public struct WorkerTelemetry: Equatable, Sendable {
+    public let serverReachable: Bool
+    public let lastHeartbeatOkAt: Date?
+    /// Already passed through `SecretRedactor`; `wall-worker` writes it unredacted.
+    public let lastServerError: String?
+    public let activeJobDescription: String?
+    public let isFresh: Bool
+
+    public init(serverReachable: Bool, lastHeartbeatOkAt: Date?, lastServerError: String?,
+                activeJobDescription: String?, isFresh: Bool) {
+        self.serverReachable = serverReachable
+        self.lastHeartbeatOkAt = lastHeartbeatOkAt
+        self.lastServerError = lastServerError
+        self.activeJobDescription = activeJobDescription
+        self.isFresh = isFresh
+    }
+}
+
+public struct RuntimeSnapshot: Equatable, Sendable {
+    public let playerService: ServiceState
+    public let workerService: ServiceState
+    public let player: PlayerTelemetry?
+    public let worker: WorkerTelemetry?
+    public let playlistCount: Int
+    public let playlistRevision: Int
+    public let mediaUsedBytes: UInt64
+    public let diskFreeBytes: UInt64
+    public let previewImageData: Data?
+    public let previewModifiedAt: Date?
+    public let overallHealth: OverallHealth
+    public let statusSummary: String
+
+    public init(playerService: ServiceState, workerService: ServiceState, player: PlayerTelemetry?,
+                worker: WorkerTelemetry?, playlistCount: Int, playlistRevision: Int, mediaUsedBytes: UInt64,
+                diskFreeBytes: UInt64, previewImageData: Data?, previewModifiedAt: Date?,
+                overallHealth: OverallHealth, statusSummary: String) {
+        self.playerService = playerService
+        self.workerService = workerService
+        self.player = player
+        self.worker = worker
+        self.playlistCount = playlistCount
+        self.playlistRevision = playlistRevision
+        self.mediaUsedBytes = mediaUsedBytes
+        self.diskFreeBytes = diskFreeBytes
+        self.previewImageData = previewImageData
+        self.previewModifiedAt = previewModifiedAt
+        self.overallHealth = overallHealth
+        self.statusSummary = statusSummary
+    }
+}
+
+/// Polls the launchd services, the status files in the media directory and the player/worker logs.
+/// Everything is local and read-only; a missing, corrupt or stale file degrades the snapshot, it never throws.
+/// Poll interval: `activeInterval` while a window/popover is visible, `backgroundInterval` otherwise (only the
+/// traffic-light status is needed then, so the preview image is neither read nor decoded).
+public final class RuntimeStatusMonitor: @unchecked Sendable {
+    public static let statusMaxAge: TimeInterval = 30
+    static let mediaSizeCacheSeconds: TimeInterval = 60
+    /// How far back the sink fallback looks into `wall-player.log` for the latest start.
+    static let sinkFallbackLogBytes = 256 * 1024
+
+    public let activeInterval: TimeInterval
+    public let backgroundInterval: TimeInterval
+
+    private let paths: ControlPaths
+    private let logEngine: LogEngine
+    private let tailer: LogFileTailer
+    private let now: @Sendable () -> Date
+    private let serviceStatus: @Sendable (String) async -> ServiceState
+
+    private let lock = NSLock()
+    private var redactor: SecretRedactor
+    private var foregroundActive = false
+    private var loopTask: Task<Void, Never>?
+    private var storedLatest: RuntimeSnapshot?
+    private var storedHandler: (@Sendable (RuntimeSnapshot) -> Void)?
+
+    // Event baselines (the first fresh observation is a baseline, not an event).
+    private var seenPlayerStatus = false
+    private var lastCurrentFile: String?
+    private var lastSinkKind: PlayerSinkKind = .unknown
+    private var seenWorkerStatus = false
+    private var lastActiveJobID: String?
+    private var lastServerReachable = false
+
+    private var previewCache: (data: Data, modifiedAt: Date)?
+    private var mediaSizeCache: (bytes: UInt64, at: Date)?
+    private var sinkFallbackCache: (size: UInt64, modifiedAt: Date, kind: PlayerSinkKind)?
+
+    public convenience init(paths: ControlPaths, serviceManager: ServiceManager, logEngine: LogEngine,
+                            redactor: SecretRedactor = SecretRedactor(),
+                            activeInterval: TimeInterval = 5, backgroundInterval: TimeInterval = 25) {
+        self.init(paths: paths, logEngine: logEngine, redactor: redactor,
+                  activeInterval: activeInterval, backgroundInterval: backgroundInterval,
+                  now: { Date() }, serviceStatus: { await serviceManager.status(label: $0) })
+    }
+
+    init(paths: ControlPaths, logEngine: LogEngine, redactor: SecretRedactor = SecretRedactor(),
+         activeInterval: TimeInterval = 5, backgroundInterval: TimeInterval = 25,
+         now: @escaping @Sendable () -> Date,
+         serviceStatus: @escaping @Sendable (String) async -> ServiceState) {
+        self.paths = paths
+        self.logEngine = logEngine
+        self.redactor = redactor
+        self.tailer = LogFileTailer(redactor: redactor)
+        self.activeInterval = activeInterval
+        self.backgroundInterval = backgroundInterval
+        self.now = now
+        self.serviceStatus = serviceStatus
+    }
+
+    // MARK: - Public control
+
+    public var latestSnapshot: RuntimeSnapshot? {
+        lock.lock(); defer { lock.unlock() }
+        return storedLatest
+    }
+
+    /// Called after every poll of `start()` (not for manual `refreshOnce()` calls), on an arbitrary thread.
+    public var onSnapshot: (@Sendable (RuntimeSnapshot) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return storedHandler }
+        set { lock.lock(); storedHandler = newValue; lock.unlock() }
+    }
+
+    /// Call with `true` while the main window or the menu bar popover is visible.
+    public func setForegroundActive(_ active: Bool) {
+        lock.lock()
+        let changed = foregroundActive != active
+        foregroundActive = active
+        let running = loopTask != nil
+        lock.unlock()
+        if changed && running { restartLoop() } // pick up the new interval immediately
+    }
+
+    public func updateRedactor(_ redactor: SecretRedactor) {
+        lock.lock(); defer { lock.unlock() }
+        self.redactor = redactor
+        tailer.updateRedactor(redactor)
+    }
+
+    public func start() {
+        lock.lock(); defer { lock.unlock() }
+        guard loopTask == nil else { return }
+        loopTask = makeLoop()
+    }
+
+    public func stop() {
+        lock.lock()
+        let task = loopTask
+        loopTask = nil
+        lock.unlock()
+        task?.cancel()
+    }
+
+    private func restartLoop() {
+        lock.lock()
+        let old = loopTask
+        loopTask = makeLoop()
+        lock.unlock()
+        old?.cancel()
+    }
+
+    /// Lock must be held.
+    private func makeLoop() -> Task<Void, Never> {
+        Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let snapshot = await self.refreshOnce()
+                if Task.isCancelled { return }
+                self.onSnapshot?(snapshot)
+                let interval = self.currentInterval()
+                try? await Task.sleep(nanoseconds: UInt64(max(0.01, interval) * 1_000_000_000))
+            }
+        }
+    }
+
+    private func currentInterval() -> TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return foregroundActive ? activeInterval : backgroundInterval
+    }
+
+    // MARK: - Polling
+
+    public func refreshOnce() async -> RuntimeSnapshot {
+        async let playerService = serviceStatus(ControlPaths.playerLabel)
+        async let workerService = serviceStatus(ControlPaths.workerLabel)
+        let services = await (playerService, workerService)
+        return captureSnapshot(playerService: services.0, workerService: services.1)
+    }
+
+    /// Synchronous so the lock is never held in an async context; serialises overlapping refreshes.
+    private func captureSnapshot(playerService: ServiceState, workerService: ServiceState) -> RuntimeSnapshot {
+        lock.lock(); defer { lock.unlock() }
+        let snapshot = buildSnapshot(playerService: playerService, workerService: workerService)
+        storedLatest = snapshot
+        return snapshot
+    }
+
+    // MARK: - Snapshot (lock held)
+
+    private func buildSnapshot(playerService: ServiceState, workerService: ServiceState) -> RuntimeSnapshot {
+        let current = now()
+        let media = paths.mediaDirectory
+        forwardLogLines(source: .player, url: paths.playerLogURL)
+        forwardLogLines(source: .worker, url: paths.workerLogURL)
+
+        let player = readPlayer(media.appendingPathComponent(".player-status.json"), now: current)
+        let worker = readWorker(media.appendingPathComponent(".worker-status.json"), now: current)
+        emitPlayerEvents(player)
+        emitWorkerEvents(worker)
+
+        let playlist = readPlaylist(media.appendingPathComponent("playlist.json"))
+        let preview = foregroundActive ? loadPreview(media.appendingPathComponent(".player-preview.jpg")) : nil
+        let (health, summary) = evaluate(playerService: playerService, workerService: workerService,
+                                         player: player?.telemetry, worker: worker?.telemetry)
+        return RuntimeSnapshot(
+            playerService: playerService, workerService: workerService,
+            player: player?.telemetry, worker: worker?.telemetry,
+            playlistCount: playlist.count, playlistRevision: playlist.revision,
+            mediaUsedBytes: mediaUsedBytes(media, now: current), diskFreeBytes: diskFreeBytes(media),
+            previewImageData: preview?.data, previewModifiedAt: preview?.modifiedAt,
+            overallHealth: health, statusSummary: summary)
+    }
+
+    // MARK: Status files
+
+    private struct PlayerStatusFile: Decodable {
+        var updatedAt: String?
+        var currentFile: String?
+        var positionSeconds: Double?
+        var ndiActive: Bool?
+        var calibrationActive: Bool?
+        var sent: Int?
+        var repeated: Int?
+        var skippedFiles: Int?
+        var blackFrames: Int?
+        var sinkKind: String?
+    }
+
+    private struct WorkerJobFile: Decodable {
+        var id: String?
+        var jobType: String?
+        var ok: Bool?
+    }
+
+    private struct WorkerStatusFile: Decodable {
+        var updatedAt: String?
+        var serverReachable: Bool?
+        var lastHeartbeatOkAt: String?
+        var lastServerError: String?
+        var activeJob: WorkerJobFile?
+        var lastCompletedJob: WorkerJobFile?
+    }
+
+    private struct PlayerRead {
+        let telemetry: PlayerTelemetry
+    }
+
+    private struct WorkerRead {
+        let telemetry: WorkerTelemetry
+        let activeJob: WorkerJobFile?
+        let lastCompletedJob: WorkerJobFile?
+    }
+
+    /// `nil` for a missing, unreadable or wrongly shaped file (e.g. caught mid-write by a non-atomic writer).
+    private func decode<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func readPlayer(_ url: URL, now: Date) -> PlayerRead? {
+        guard let status = decode(PlayerStatusFile.self, at: url) else { return nil }
+        let updated = status.updatedAt.flatMap(InstallerPipeline.parseISODate)
+        let fresh = updated.map { abs(now.timeIntervalSince($0)) <= Self.statusMaxAge } ?? false
+        var sink = status.sinkKind.flatMap(PlayerSinkKind.init(rawValue:)) ?? .unknown
+        if sink == .unknown { sink = sinkKindFromPlayerLog() }
+        return PlayerRead(telemetry: PlayerTelemetry(
+            currentFile: status.currentFile, positionSeconds: status.positionSeconds ?? 0,
+            ndiActive: fresh && (status.ndiActive ?? false), sinkKind: sink,
+            calibrationActive: status.calibrationActive ?? false, sent: status.sent ?? 0,
+            repeated: status.repeated ?? 0, skippedFiles: status.skippedFiles ?? 0,
+            blackFrames: status.blackFrames ?? 0, isFresh: fresh))
+    }
+
+    private func readWorker(_ url: URL, now: Date) -> WorkerRead? {
+        guard let status = decode(WorkerStatusFile.self, at: url) else { return nil }
+        let updated = status.updatedAt.flatMap(InstallerPipeline.parseISODate)
+        let fresh = updated.map { abs(now.timeIntervalSince($0)) <= Self.statusMaxAge } ?? false
+        let job = status.activeJob
+        let description = job.map { [$0.jobType, $0.id].compactMap { $0 }.joined(separator: " ") }
+            .flatMap { $0.isEmpty ? nil : redactor.redact($0) }
+        return WorkerRead(
+            telemetry: WorkerTelemetry(
+                serverReachable: status.serverReachable ?? false,
+                lastHeartbeatOkAt: status.lastHeartbeatOkAt.flatMap(InstallerPipeline.parseISODate),
+                lastServerError: status.lastServerError.map { redactor.redact($0) },
+                activeJobDescription: description, isFresh: fresh),
+            activeJob: job, lastCompletedJob: status.lastCompletedJob)
+    }
+
+    private func readPlaylist(_ url: URL) -> (count: Int, revision: Int) {
+        guard let data = try? Data(contentsOf: url),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, 0) }
+        return ((object["items"] as? [Any])?.count ?? 0, (object["revision"] as? Int) ?? 0)
+    }
+
+    // MARK: Sink fallback for older player binaries
+
+    /// Older `wall-player` binaries have no `sinkKind`. They print the NullSink warning right before
+    /// `wall-player: starting`, so the latest start decides: warning before it → null, none → ndi.
+    private func sinkKindFromPlayerLog() -> PlayerSinkKind {
+        let url = paths.playerLogURL
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.uint64Value,
+              let modified = attributes[.modificationDate] as? Date else { return .unknown }
+        if let cache = sinkFallbackCache, cache.size == size, cache.modifiedAt == modified { return cache.kind }
+
+        var kind = PlayerSinkKind.unknown
+        if let handle = try? FileHandle(forReadingFrom: url) {
+            defer { try? handle.close() }
+            let window = UInt64(Self.sinkFallbackLogBytes)
+            try? handle.seek(toOffset: size > window ? size - window : 0)
+            let text = String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self)
+            var warned = false
+            for line in text.split(separator: "\n") {
+                if line.contains("NullSink") {
+                    warned = true
+                } else if line.contains("wall-player: starting") {
+                    kind = warned ? .null : .ndi
+                    warned = false
+                }
+            }
+        }
+        sinkFallbackCache = (size, modified, kind)
+        return kind
+    }
+
+    // MARK: Preview, sizes
+
+    private func loadPreview(_ url: URL) -> (data: Data, modifiedAt: Date)? {
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        else {
+            previewCache = nil
+            return nil
+        }
+        if let cache = previewCache, cache.modifiedAt == modified { return cache }
+        guard let data = try? Data(contentsOf: url) else { return previewCache }
+        previewCache = (data, modified)
+        return previewCache
+    }
+
+    private func mediaUsedBytes(_ directory: URL, now: Date) -> UInt64 {
+        if let cache = mediaSizeCache, now.timeIntervalSince(cache.at) < Self.mediaSizeCacheSeconds,
+           now >= cache.at { return cache.bytes }
+        var total: UInt64 = 0
+        if let enumerator = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
+            for case let url as URL in enumerator {
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                      values.isRegularFile == true else { continue }
+                total += UInt64(values.fileSize ?? 0)
+            }
+        }
+        mediaSizeCache = (total, now)
+        return total
+    }
+
+    private func diskFreeBytes(_ directory: URL) -> UInt64 {
+        let attributes = try? FileManager.default.attributesOfFileSystem(forPath: directory.path)
+        return (attributes?[.systemFreeSize] as? NSNumber)?.uint64Value ?? 0
+    }
+
+    // MARK: Log events
+
+    private func forwardLogLines(source: LogSource, url: URL) {
+        for line in tailer.readNewLines(from: url) {
+            guard let level = LogFileTailer.level(for: line) else { continue } // periodic stats noise
+            logEngine.appendRaw(source: source, level: level, line: line)
+            if level == .warning || level == .error {
+                logEngine.appendCompact(source: source, level: level, message: line)
+            }
+        }
+    }
+
+    private func emitPlayerEvents(_ read: PlayerRead?) {
+        guard let player = read?.telemetry, player.isFresh else { return }
+        defer {
+            seenPlayerStatus = true
+            lastCurrentFile = player.currentFile
+            lastSinkKind = player.sinkKind
+        }
+        guard seenPlayerStatus else { return }
+        if let file = player.currentFile, file != lastCurrentFile {
+            logEngine.appendCompact(source: .player, level: .info, message: "Wiedergabe gewechselt: \(file)")
+        }
+        if player.sinkKind != lastSinkKind {
+            switch player.sinkKind {
+            case .ndi: logEngine.appendCompact(source: .player, level: .info, message: "NDI aktiv (WALL-1..3)")
+            case .null:
+                logEngine.appendCompact(source: .player, level: .warning,
+                                        message: "NullSink: Player läuft ohne NDI SDK, Frames werden verworfen")
+            case .unknown: break
+            }
+        }
+    }
+
+    private func emitWorkerEvents(_ read: WorkerRead?) {
+        guard let read, read.telemetry.isFresh else { return }
+        let worker = read.telemetry
+        let activeID = read.activeJob?.id
+        defer {
+            seenWorkerStatus = true
+            lastActiveJobID = activeID
+            lastServerReachable = worker.serverReachable
+        }
+        guard seenWorkerStatus else { return }
+        if let activeID, activeID != lastActiveJobID {
+            logEngine.appendCompact(source: .worker, level: .info,
+                                    message: "Render-Job gestartet: \(worker.activeJobDescription ?? redactor.redact(activeID))")
+        } else if activeID == nil, let finished = lastActiveJobID {
+            let completed = read.lastCompletedJob?.id == finished ? read.lastCompletedJob : nil
+            let name = redactor.redact(finished)
+            if completed?.ok == false {
+                logEngine.appendCompact(source: .worker, level: .warning, message: "Render-Job fehlgeschlagen: \(name)")
+            } else {
+                logEngine.appendCompact(source: .worker, level: .info, message: "Render-Job fertig: \(name)")
+            }
+        }
+        if worker.serverReachable != lastServerReachable {
+            if worker.serverReachable {
+                logEngine.appendCompact(source: .worker, level: .info, message: "Server erreichbar")
+            } else {
+                let reason = worker.lastServerError.map { ": \($0)" } ?? ""
+                logEngine.appendCompact(source: .worker, level: .warning, message: "Server nicht erreichbar\(reason)")
+            }
+        }
+    }
+
+    // MARK: Health
+
+    private func evaluate(playerService: ServiceState, workerService: ServiceState,
+                          player: PlayerTelemetry?, worker: WorkerTelemetry?) -> (OverallHealth, String) {
+        var errors: [String] = []
+        var warnings: [String] = []
+
+        if playerService.runState == .crashLoop { errors.append("Player stürzt wiederholt ab") }
+        if workerService.runState == .crashLoop { errors.append("Worker stürzt wiederholt ab") }
+        if playerService.runState != .running, playerService.runState != .crashLoop {
+            warnings.append("Player \(playerService.runState == .notInstalled ? "nicht installiert" : "gestoppt")")
+        }
+        if workerService.runState != .running, workerService.runState != .crashLoop {
+            warnings.append("Worker \(workerService.runState == .notInstalled ? "nicht installiert" : "gestoppt")")
+        }
+
+        var detail = "Videowand läuft"
+        if let player {
+            if !player.isFresh {
+                warnings.append("Player-Status veraltet")
+            } else if player.sinkKind == .null {
+                warnings.append("NullSink (kein NDI SDK)")
+            } else if !player.ndiActive {
+                warnings.append("NDI inaktiv")
+            } else {
+                detail += " · NDI aktiv"
+            }
+        } else if playerService.runState == .running {
+            warnings.append("Player-Status fehlt")
+        }
+        // A missing worker status is fine (older worker build); a stale one on a running worker is not.
+        if let worker, workerService.runState == .running {
+            if !worker.isFresh {
+                warnings.append("Worker-Status veraltet")
+            } else if !worker.serverReachable {
+                warnings.append("Server nicht erreichbar")
+            }
+        }
+
+        if !errors.isEmpty { return (.error, (errors + warnings).joined(separator: " · ")) }
+        if !warnings.isEmpty { return (.warning, warnings.joined(separator: " · ")) }
+        return (.healthy, detail)
+    }
+}
