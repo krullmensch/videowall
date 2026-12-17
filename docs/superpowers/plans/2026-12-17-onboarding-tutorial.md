@@ -16,7 +16,7 @@
 - Demo-Asset-ID exakt `__tutorial_demo__`; Video-URL `/tutorial/werkschau.mp4`, Poster `/tutorial/werkschau-poster.jpg`.
 - Während der Tour: kein Aufruf von `createBeitrag`, `updateBeitrag`, `einreichen`, `deleteAsset`, `uploadAssetWithTus`.
 - Echter State (assets, selectedAssetIds, timeline, selectedClipId, titel, einreicherName, kontakt, abspielVon, abspielBis) wird durch die Tour nie geschrieben.
-- Demo-Formularwerte: Titel `Werkschau Gestaltung`, Name `Alex Beispiel`, Kontakt leer, Zeitraum leer.
+- Demo-Formularwerte: Titel `Beispiel Clip`, Name `Alex Beispiel`, Kontakt leer, Zeitraum leer.
 - UI-Texte Deutsch, du-Form. Neue Abhängigkeiten: keine.
 - Tests: `pnpm --filter @videowand/web exec vitest run <file> --reporter=dot`; Typecheck: `pnpm --filter @videowand/web typecheck`.
 - Commits auf Branch `feat/onboarding-tutorial`, conventional commits (`feat(web): …`).
@@ -190,7 +190,7 @@ Inhalt (Überschriften, Text knapp und sachlich, Abschnitt 4 der Spec): Banner o
 - Schrift HSBI Lausanne aus `$HSBI_FONT_DIR` (Default im `render.sh`: entpackte `…/FH Dokumente/Ressourcen/Corporate Design/Hausschrift/HSBI_Lausanne_OTFs.zip` nach `tools/tutorial-clip/.fonts/`, gitignored). OTFs nie committen.
 - Logo: `…/Ressourcen/Corporate Design/Logos/HSBI-Logos/HSBI_Logo_RGB_weiss.svg` bzw. `_schwarz.svg` nach `assets/` kopieren.
 - Farben: `#78232D`, `#6EAFC8`, `#9BAF87`, `#C8A591`, `#D7D2C3`, `#000000`, `#FFFFFF`, `#F2F2F2`, `#7F7F7F`.
-- Inhalt: „Werkschau Gestaltung“ · „Do, 21. Januar 2027“ · „18 Uhr“ · „Campus Bielefeld“ · „Eintritt frei“ · Kennzeichnung „Beispiel“ klein, aber in jeder Szene sichtbar. 3–4 Szenen à 7–10 s, ruhige Bewegung; letzter Frame ≈ erster (loopbar).
+- Inhalt: „Beispiel Clip“ · „Do, 21. Januar 2027“ · „18 Uhr“ · „Lampingstraße 3“ · „Eintritt frei“. Kein separater „Beispiel“-Marker nötig (Titel kennzeichnet). 3–4 Szenen à 7–10 s; Texte und Farbflächen gleiten (Slide) herein und hinaus, alle Bewegungen mit In-Out-Easing (z. B. easeInOutCubic), ruhiges Tempo; letzter Frame ≈ erster (loopbar).
 - Ausgabe: Vollauflösung rendern, dann `raea media ffmpeg` (oder ffmpeg): `scale=1720:960`, `libx264 -profile:v high -pix_fmt yuv420p -r 30 -an -movflags +faststart`, Bitrate so wählen, dass Datei ≤ 5 MB. Poster = Frame mit Titel lesbar, JPEG 1720 × 960, ≤ 300 KB.
 
 - [ ] **Step 1:** raea-Skill laden, Projekt anlegen, Komposition bauen.
