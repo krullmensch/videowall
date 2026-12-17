@@ -475,6 +475,11 @@ export function UploadPage() {
               />
             </div>
           </div>
+          <div className="shrink-0 border-t border-white/[0.08] px-4 py-2">
+            <Link to="/datenschutz" className="text-[11px] text-zinc-500 underline">
+              Datenschutz
+            </Link>
+          </div>
         </aside>
       </div>
 
