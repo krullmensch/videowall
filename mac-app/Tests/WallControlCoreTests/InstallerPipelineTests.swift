@@ -14,6 +14,7 @@ private final class FakeMac: ProcessRunning, @unchecked Sendable {
     struct Knobs {
         var brewPresent = true
         var nodeVersion = "v20.11.1"
+        var upgradedNodeVersion: String?
         var swiftBuildFails = false
         var headCommit = "abc123"
         var blockOnPnpmInstall = false
@@ -81,6 +82,9 @@ private final class FakeMac: ProcessRunning, @unchecked Sendable {
         case "/usr/bin/xcode-select": return ok("/Library/Developer/CommandLineTools\n")
         case "/opt/homebrew/bin/brew":
             guard k.brewPresent else { throw ProcessRunnerError.executableNotFound(executable) }
+            if first == "upgrade", args.contains("node"), let next = k.upgradedNodeVersion {
+                lock.lock(); storedKnobs.nodeVersion = next; lock.unlock()
+            }
             return ok("Homebrew 4.4.0\n")
         case "/usr/local/bin/brew": throw ProcessRunnerError.executableNotFound(executable)
         case "/usr/bin/pmset": return ok(" sleep 0\n displaysleep 0\n disksleep 0\n")
@@ -378,10 +382,45 @@ final class InstallerPipelineTests: XCTestCase {
         mac.knobs.nodeVersion = "v18.19.0"
         let pipeline = makePipeline()
         _ = await pipeline.run(request: request())
+        XCTAssertTrue(mac.calls.contains { $0.line == "/opt/homebrew/bin/brew upgrade node" })
         XCTAssertTrue(mac.calls.contains { $0.line == "/opt/homebrew/bin/brew install node" })
         // The fake keeps reporting Node 18, so the re-check fails the step with a clear hint.
         XCTAssertEqual(step(pipeline, .prerequisites).state, .failed)
         XCTAssertEqual(step(pipeline, .prerequisites).actionableError?.title, "Node.js ist zu alt (benötigt ≥ 20)")
+    }
+
+    func testOutdatedNodeRunsBrewUpgradeBeforeInstall() async {
+        mac.knobs.nodeVersion = "v18.19.0"
+        mac.knobs.upgradedNodeVersion = "v22.14.0"
+        let pipeline = makePipeline()
+        let outcome = await pipeline.run(request: request())
+        XCTAssertTrue(outcome.overallSuccess)
+        XCTAssertEqual(step(pipeline, .prerequisites).state, .succeeded)
+        XCTAssertTrue(mac.calls.contains { $0.line == "/opt/homebrew/bin/brew upgrade node" })
+        XCTAssertFalse(mac.calls.contains { $0.line.hasPrefix("/opt/homebrew/bin/brew install") })
+    }
+
+    func testPrefilledRequestPreservesStoredEncoderAndRotationsDuringUpdate() async throws {
+        let store = ConfigStore(paths: paths)
+        try store.saveWorkerEnv(WorkerEnvConfig(
+            serverUrl: "https://wall.hs-example.de", deviceToken: token,
+            mediaDir: mediaDir.path, encoder: .libx264))
+        var initialPlayer = PlayerConfigDocument(mediaDir: mediaDir.path)
+        initialPlayer.rotations = [.cw, .ccw, .cw]
+        try store.savePlayerConfig(initialPlayer)
+
+        let prefilled = InstallRequest.prefilled(repoURL: repo, configStore: store)
+        XCTAssertEqual(prefilled.encoder, .libx264)
+        XCTAssertEqual(prefilled.rotations, [.cw, .ccw, .cw])
+
+        let pipeline = makePipeline()
+        let outcome = await pipeline.run(request: prefilled)
+        XCTAssertTrue(outcome.overallSuccess)
+
+        let savedEnv = try store.loadWorkerEnv()
+        let savedPlayer = try store.loadPlayerConfig()
+        XCTAssertEqual(savedEnv.encoder, .libx264)
+        XCTAssertEqual(savedPlayer.rotations, [.cw, .ccw, .cw])
     }
 
     func testMissingNdiProducesWarningByDefaultAndFailsWhenRequireNdiIsSet() async {

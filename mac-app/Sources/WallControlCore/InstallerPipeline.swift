@@ -55,8 +55,10 @@ public struct InstallRequest: Equatable, Sendable {
     public var enableMenuBarAutostart: Bool
 
     /// An empty `serverURL` / `deviceToken` / `mediaDir` keeps the value already stored in `worker.env`.
+    /// `encoder` and `rotations` must be supplied explicitly (use `prefilled(repoURL:configStore:)` for updates)
+    /// so callers never overwrite an existing wall calibration with defaults by omission.
     public init(repoURL: URL, serverURL: String = "", deviceToken: String = "", mediaDir: String = "",
-                encoder: WorkerEncoder = .videotoolbox, rotations: [MonitorRotation] = [.cw, .cw, .cw],
+                encoder: WorkerEncoder, rotations: [MonitorRotation],
                 runGitPull: Bool = false, forcePnpmInstall: Bool = false, skipConnectionTest: Bool = false,
                 requireNDI: Bool = false, enableMenuBarAutostart: Bool = false) {
         self.repoURL = repoURL
@@ -70,6 +72,28 @@ public struct InstallRequest: Equatable, Sendable {
         self.skipConnectionTest = skipConnectionTest
         self.requireNDI = requireNDI
         self.enableMenuBarAutostart = enableMenuBarAutostart
+    }
+
+    /// Loads `serverURL`, `deviceToken`, `mediaDir`, `encoder` and `rotations` from `worker.env` and `config.json`
+    /// (falling back to empty strings / `.videotoolbox` / `[.cw, .cw, .cw]` when missing or unreadable).
+    public static func prefilled(repoURL: URL, configStore: ConfigStore, runGitPull: Bool = false,
+                                 forcePnpmInstall: Bool = false, skipConnectionTest: Bool = false,
+                                 requireNDI: Bool = false, enableMenuBarAutostart: Bool = false) -> InstallRequest {
+        let env = try? configStore.loadWorkerEnv()
+        let player = try? configStore.loadPlayerConfig()
+        return InstallRequest(
+            repoURL: repoURL,
+            serverURL: env?.serverUrl ?? "",
+            deviceToken: env?.deviceToken ?? "",
+            mediaDir: env?.mediaDir ?? "",
+            encoder: env?.encoder ?? .videotoolbox,
+            rotations: player?.rotations ?? [.cw, .cw, .cw],
+            runGitPull: runGitPull,
+            forcePnpmInstall: forcePnpmInstall,
+            skipConnectionTest: skipConnectionTest,
+            requireNDI: requireNDI,
+            enableMenuBarAutostart: enableMenuBarAutostart
+        )
     }
 }
 
@@ -295,7 +319,14 @@ public final class InstallerPipeline: @unchecked Sendable {
         }
         note(ctx, "Homebrew: \(brew)")
 
-        let missing = report.brewMissingTools
+        var missing = report.brewMissingTools
+        if report.nodeVersion != nil && !report.nodeSupported && missing.contains("node") {
+            note(ctx, "Aktualisiere Node.js (\(report.nodeVersion ?? "")) per Homebrew: brew upgrade node")
+            try await command(ctx, brew, ["upgrade", "node"], check: false)
+            report = await checker.checkAll()
+            try Task.checkCancellation()
+            missing = report.brewMissingTools
+        }
         if !missing.isEmpty {
             note(ctx, "Installiere per Homebrew: \(missing.joined(separator: ", "))")
             try await command(ctx, brew, ["install"] + missing)
