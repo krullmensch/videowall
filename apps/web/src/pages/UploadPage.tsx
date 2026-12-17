@@ -223,10 +223,22 @@ export function UploadPage() {
     }
   };
 
-  const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
-  const selectedAsset = selectedClip ? assets.find((a) => a.id === selectedClip.assetId) : undefined;
+  const shownAssets = demo ? [demo.asset] : assets;
+  const shownTimeline = demo ? (tutorial.stepIndex >= 1 ? demo.timeline : EMPTY_TIMELINE) : timeline;
+  const shownSelectedAssetIds = demo ? [] : selectedAssetIds;
+  const shownSelectedClipId = demo ? null : selectedClipId;
+  const shownTitel = demo ? TUTORIAL_DEMO_FORM.titel : titel;
+  const shownName = demo ? TUTORIAL_DEMO_FORM.einreicherName : einreicherName;
+  const shownKontakt = demo ? TUTORIAL_DEMO_FORM.kontakt : kontakt;
+  const shownVon = demo ? TUTORIAL_DEMO_FORM.abspielVon : abspielVon;
+  const shownBis = demo ? TUTORIAL_DEMO_FORM.abspielBis : abspielBis;
+  const playbackCommand = tourActive && tutorial.stepIndex >= 2 ? 'play-from-start' : 'stop';
+
+  const selectedClip = shownTimeline.clips.find((c) => c.id === shownSelectedClipId) ?? null;
+  const selectedAsset = selectedClip ? shownAssets.find((a) => a.id === selectedClip.assetId) : undefined;
 
   const updateInspectorClip = (next: Clip): boolean => {
+    if (tourActive) return false;
     if (hasClipConflict(next, timeline.clips)) {
       setInspectorConflict(CONFLICT_MESSAGE);
       return false;
@@ -237,6 +249,7 @@ export function UploadPage() {
   };
 
   const removeInspectorClip = () => {
+    if (tourActive) return;
     if (!selectedClip) return;
     setInspectorConflict(null);
     setTimeline((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== selectedClip.id) }));
@@ -261,17 +274,6 @@ export function UploadPage() {
   const handleThreeMonitorTemplate = () =>
     !tourActive &&
     applyTemplateResult(applyThreeMonitorTemplate(timeline, assets, selectedAssetIds));
-
-  const shownAssets = demo ? [demo.asset] : assets;
-  const shownTimeline = demo ? (tutorial.stepIndex >= 1 ? demo.timeline : EMPTY_TIMELINE) : timeline;
-  const shownSelectedAssetIds = demo ? [] : selectedAssetIds;
-  const shownSelectedClipId = demo ? null : selectedClipId;
-  const shownTitel = demo ? TUTORIAL_DEMO_FORM.titel : titel;
-  const shownName = demo ? TUTORIAL_DEMO_FORM.einreicherName : einreicherName;
-  const shownKontakt = demo ? TUTORIAL_DEMO_FORM.kontakt : kontakt;
-  const shownVon = demo ? TUTORIAL_DEMO_FORM.abspielVon : abspielVon;
-  const shownBis = demo ? TUTORIAL_DEMO_FORM.abspielBis : abspielBis;
-  const playbackCommand = tourActive && tutorial.stepIndex >= 2 ? 'play-from-start' : 'stop';
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -374,12 +376,12 @@ export function UploadPage() {
             playbackCommand={playbackCommand}
             selectedAssetIds={shownSelectedAssetIds}
             selectedClipId={shownSelectedClipId}
-            onSelectClip={handleSelectClip}
+            onSelectClip={tourActive ? undefined : handleSelectClip}
             renderInspectorExternally
             externalConflict={inspectorConflict}
             onClearExternalConflict={() => setInspectorConflict(null)}
             compactMobile
-            onChange={setTimeline}
+            onChange={tourActive ? undefined : setTimeline}
           />
         </section>
 

@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import * as api from '../src/api/client';
+import type { Asset, Beitrag } from '@videowand/shared';
 import { App } from '../src/App';
 
 vi.mock('../src/api/client', async (importOriginal) => {
@@ -93,6 +94,58 @@ describe('UploadPage tutorial', () => {
     expect(screen.getByLabelText(/Titel/i)).toHaveValue('Werkschau Gestaltung');
     await user.click(screen.getByRole('button', { name: 'Überspringen' }));
     expect(screen.getByLabelText(/Titel/i)).toHaveValue('Mein Titel');
+    expectNoWrites();
+  });
+
+  it('keeps real asset, clip and selection untouched across a manually started tour', async () => {
+    localStorage.setItem(KEY, 'done');
+    const user = userEvent.setup();
+    const asset: Asset = {
+      id: 'asset-1',
+      beitragId: 'b-1',
+      originalName: 'plakat.png',
+      typ: 'bild',
+      mimeType: 'image/png',
+      breite: 3438,
+      hoehe: 1920,
+      groesseBytes: 123456,
+      pfad: '/tmp/plakat.png',
+      erstelltAm: '2026-12-09T10:00:00.000Z',
+    };
+    const beitrag: Beitrag = {
+      id: 'b-1',
+      titel: '',
+      einreicherName: '',
+      status: 'entwurf',
+      erstelltAm: '2026-12-09T10:00:00.000Z',
+      aktualisiertAm: '2026-12-09T10:00:00.000Z',
+      timeline: { version: 1, clips: [] },
+      renderStatus: 'ausstehend',
+      sofortRendern: false,
+      dauer: 0,
+    };
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag, assets: [] });
+    vi.mocked(api.uploadAssetWithTus).mockReturnValue({ promise: Promise.resolve(asset.id), abort: vi.fn() });
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag, assets: [asset] });
+    renderApp();
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      new File(['x'], 'plakat.png', { type: 'image/png' }),
+    );
+    await screen.findByText('plakat.png');
+    await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
+    expect(screen.queryByText('Kein Clip ausgewählt')).not.toBeInTheDocument();
+    vi.mocked(api.createBeitrag).mockClear();
+    vi.mocked(api.uploadAssetWithTus).mockClear();
+
+    await user.click(screen.getByRole('button', { name: 'Tutorial starten' }));
+    await screen.findByRole('dialog');
+    expect(screen.queryByText('plakat.png')).not.toBeInTheDocument();
+    expect(screen.getByText('Kein Clip ausgewählt')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Überspringen' }));
+
+    expect(screen.getAllByText('plakat.png').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Kein Clip ausgewählt')).not.toBeInTheDocument();
     expectNoWrites();
   });
 
