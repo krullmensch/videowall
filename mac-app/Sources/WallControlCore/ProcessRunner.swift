@@ -94,9 +94,10 @@ private final class Execution: @unchecked Sendable {
     private var cancelled = false
     private var launched = false
     private var finished = false
-    private var buffers: [ProcessStream: (all: Data, pending: Data)] = [
-        .stdout: (Data(), Data()), .stderr: (Data(), Data()),
-    ]
+    private var stdoutAll = Data()
+    private var stdoutPending = Data()
+    private var stderrAll = Data()
+    private var stderrPending = Data()
     private var eofSeen: Set<ProcessStream> = []
 
     init(process: Process, onLine: (@Sendable (ProcessStream, String) -> Void)?) {
@@ -131,10 +132,14 @@ private final class Execution: @unchecked Sendable {
             install(stderrPipe, as: .stderr)
 
             process.terminationHandler = { [self] proc in
+                proc.terminationHandler = nil
                 DispatchQueue.global().async { [self] in
                     // A grandchild that inherited the pipes could keep them open; do not wait forever.
                     if eofGroup.wait(timeout: .now() + LiveProcessRunner.drainTimeout) == .timedOut {
                         releasePipes()
+                    } else {
+                        try? stdoutPipe.fileHandleForReading.close()
+                        try? stderrPipe.fileHandleForReading.close()
                     }
                     let tails = finish()
                     for (stream, line) in tails { onLine?(stream, line) }
@@ -146,6 +151,7 @@ private final class Execution: @unchecked Sendable {
             if cancelled {
                 finished = true
                 lock.unlock()
+                process.terminationHandler = nil
                 releasePipes()
                 continuation.resume(throwing: CancellationError())
                 return
@@ -157,6 +163,7 @@ private final class Execution: @unchecked Sendable {
             } catch {
                 finished = true
                 lock.unlock()
+                process.terminationHandler = nil
                 releasePipes()
                 continuation.resume(throwing: ProcessRunnerError.launchFailed(error.localizedDescription))
                 return
@@ -200,15 +207,22 @@ private final class Execution: @unchecked Sendable {
 
     private func append(_ data: Data, to stream: ProcessStream) -> [String] {
         lock.lock(); defer { lock.unlock() }
-        var buf = buffers[stream]!
-        buf.all.append(data)
-        buf.pending.append(data)
-        var lines: [String] = []
-        while let newline = buf.pending.firstIndex(of: 0x0A) {
-            lines.append(Self.decodeLine(buf.pending[buf.pending.startIndex..<newline]))
-            buf.pending.removeSubrange(buf.pending.startIndex...newline)
+        switch stream {
+        case .stdout:
+            return Self.appendChunk(data, all: &stdoutAll, pending: &stdoutPending)
+        case .stderr:
+            return Self.appendChunk(data, all: &stderrAll, pending: &stderrPending)
         }
-        buffers[stream] = buf
+    }
+
+    private static func appendChunk(_ data: Data, all: inout Data, pending: inout Data) -> [String] {
+        all.append(data)
+        pending.append(data)
+        var lines: [String] = []
+        while let newline = pending.firstIndex(of: 0x0A) {
+            lines.append(decodeLine(pending[pending.startIndex..<newline]))
+            pending.removeSubrange(pending.startIndex...newline)
+        }
         return lines
     }
 
@@ -217,11 +231,13 @@ private final class Execution: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         finished = true
         var tails: [(ProcessStream, String)] = []
-        for stream in [ProcessStream.stdout, .stderr] {
-            if let pending = buffers[stream]?.pending, !pending.isEmpty {
-                tails.append((stream, Self.decodeLine(pending)))
-                buffers[stream]?.pending = Data()
-            }
+        if !stdoutPending.isEmpty {
+            tails.append((.stdout, Self.decodeLine(stdoutPending)))
+            stdoutPending.removeAll(keepingCapacity: false)
+        }
+        if !stderrPending.isEmpty {
+            tails.append((.stderr, Self.decodeLine(stderrPending)))
+            stderrPending.removeAll(keepingCapacity: false)
         }
         return tails
     }
@@ -230,8 +246,8 @@ private final class Execution: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return CommandOutput(
             exitCode: exitCode,
-            stdout: String(decoding: buffers[.stdout]!.all, as: UTF8.self),
-            stderr: String(decoding: buffers[.stderr]!.all, as: UTF8.self))
+            stdout: String(decoding: stdoutAll, as: UTF8.self),
+            stderr: String(decoding: stderrAll, as: UTF8.self))
     }
 
     private static func decodeLine(_ bytes: Data) -> String {

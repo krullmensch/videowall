@@ -124,6 +124,24 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 3.0)
     }
 
+    func testDoesNotLeakFileDescriptorsAcrossRepeatedRuns() async throws {
+        let runner = LiveProcessRunner()
+        for _ in 0..<5 {
+            _ = try await runner.run(executable: "/usr/bin/true", arguments: [], workingDirectory: nil, environment: [:], onLine: nil)
+        }
+        let before = try openFdCount()
+        for _ in 0..<100 {
+            let out = try await runner.run(executable: "/usr/bin/true", arguments: [], workingDirectory: nil, environment: [:], onLine: nil)
+            XCTAssertEqual(out.exitCode, 0)
+        }
+        let after = try openFdCount()
+        XCTAssertLessThanOrEqual(after - before, 8, "fd count grew from \(before) to \(after)")
+    }
+
+    private func openFdCount() throws -> Int {
+        try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
+    }
+
     private func killStray(_ pattern: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
