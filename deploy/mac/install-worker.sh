@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Builds @videowand/shared and @videowand/worker, deploys the production bundle,
-# installs /usr/local/bin/wall-worker and sets up the LaunchAgent de.hochschule.wall-worker.
+# installs the wall-worker launcher into ~/Library/Application Support/videowand/bin (or --bin-dir)
+# and sets up the LaunchAgent de.hochschule.wall-worker. Developer single-component script; the full
+# install runs via deploy/mac/install-mac.sh.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LABEL="de.hochschule.wall-worker"
-BIN_TARGET="/usr/local/bin/wall-worker"
 CONFIG_DIR="$HOME/Library/Application Support/wall-worker"
 APP_DIR="$CONFIG_DIR/app"
 STAGE_DIR="$CONFIG_DIR/app.new"
@@ -15,7 +16,69 @@ ENV_FILE="$CONFIG_DIR/worker.env"
 MEDIA_DIR="$HOME/WallMedia"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
+BIN_DIR="$HOME/Library/Application Support/videowand/bin"
 
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bin-dir)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "FEHLER: --bin-dir benötigt ein Argument." >&2
+        exit 1
+      fi
+      BIN_DIR="$2"
+      shift 2
+      ;;
+    --bin-dir=*)
+      BIN_DIR="${1#--bin-dir=}"
+      if [ -z "$BIN_DIR" ]; then
+        echo "FEHLER: --bin-dir benötigt ein Argument." >&2
+        exit 1
+      fi
+      shift
+      ;;
+    -h|--help)
+      echo "Verwendung: $(basename "$0") [--bin-dir <PFAD>]"
+      echo "  --bin-dir <PFAD>  Zielordner für den Launcher (Standard: ~/Library/Application Support/videowand/bin, ohne sudo)"
+      exit 0
+      ;;
+    *)
+      echo "FEHLER: Unbekannte Option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# Substitutes __HOME__ and __BIN_DIR__ literally (XML-escaped); safe for spaces, '&', '|' and '\' in paths.
+render_plist() {
+  HOME_VALUE="$HOME" BIN_VALUE="$BIN_DIR" awk '
+    function replace_all(text, pattern, value,    out, pos) {
+      out = ""
+      while ((pos = index(text, pattern)) > 0) {
+        out = out substr(text, 1, pos - 1) value
+        text = substr(text, pos + length(pattern))
+      }
+      return out text
+    }
+    function xml_escape(text) {
+      text = replace_all(text, "&", "&amp;")
+      text = replace_all(text, "<", "&lt;")
+      return replace_all(text, ">", "&gt;")
+    }
+    BEGIN { home = xml_escape(ENVIRON["HOME_VALUE"]); bin = xml_escape(ENVIRON["BIN_VALUE"]) }
+    { line = replace_all($0, "__HOME__", home); print replace_all(line, "__BIN_DIR__", bin) }
+  ' "$1"
+}
+
+# install_bin <src> <dest-name>: sudo-free for the default dir; sudo only if BIN_DIR is not creatable/writable.
+install_bin() {
+  if mkdir -p "$BIN_DIR" 2>/dev/null && [ -w "$BIN_DIR" ]; then
+    install -m 755 "$1" "$BIN_DIR/$2"
+  else
+    echo "==> $BIN_DIR nicht beschreibbar, verwende sudo"
+    sudo mkdir -p "$BIN_DIR"
+    sudo install -m 755 "$1" "$BIN_DIR/$2"
+  fi
+}
 require_cmd() {
   local cmd="$1"
   local hint="$2"
@@ -66,9 +129,10 @@ if ! "$NODE_BIN" -e "import('$APP_DIR/node_modules/sharp/lib/index.js')" >/dev/n
   fi
 fi
 
-echo "==> Installing launcher $BIN_TARGET"
+echo "==> Installing launcher $BIN_DIR/wall-worker"
 LAUNCHER_TMP="$(mktemp)"
-trap 'rm -f "$LAUNCHER_TMP"' EXIT
+RENDERED_PLIST="$(mktemp)"
+trap 'rm -f "$LAUNCHER_TMP" "$RENDERED_PLIST"' EXIT
 cat > "$LAUNCHER_TMP" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
@@ -84,11 +148,7 @@ exec "$NODE_BIN" "$APP_DIR/dist/index.js" "\$@"
 EOF
 chmod 755 "$LAUNCHER_TMP"
 
-if [ -w "$(dirname "$BIN_TARGET")" ]; then
-  install -m 755 "$LAUNCHER_TMP" "$BIN_TARGET"
-else
-  sudo install -m 755 "$LAUNCHER_TMP" "$BIN_TARGET"
-fi
+install_bin "$LAUNCHER_TMP" wall-worker
 
 if [ ! -f "$ENV_FILE" ]; then
   echo "==> Writing env template $ENV_FILE"
@@ -109,8 +169,9 @@ fi
 chmod 600 "$ENV_FILE"
 
 echo "==> Installing LaunchAgent $PLIST"
-sed "s|__HOME__|$HOME|g" "$REPO/deploy/mac/$LABEL.plist" > "$PLIST"
-plutil -lint "$PLIST" >/dev/null
+render_plist "$REPO/deploy/mac/$LABEL.plist" > "$RENDERED_PLIST"
+plutil -lint "$RENDERED_PLIST" >/dev/null
+install -m 644 "$RENDERED_PLIST" "$PLIST"
 
 CONFIGURED=0
 if (
