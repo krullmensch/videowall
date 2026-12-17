@@ -7,7 +7,8 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LABEL="de.hochschule.wall-worker"
 CONFIG_DIR="$HOME/Library/Application Support/wall-worker"
 APP_DIR="$CONFIG_DIR/app"
@@ -18,67 +19,10 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
 BIN_DIR="$HOME/Library/Application Support/videowand/bin"
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --bin-dir)
-      if [ $# -lt 2 ] || [ -z "$2" ]; then
-        echo "FEHLER: --bin-dir benötigt ein Argument." >&2
-        exit 1
-      fi
-      BIN_DIR="$2"
-      shift 2
-      ;;
-    --bin-dir=*)
-      BIN_DIR="${1#--bin-dir=}"
-      if [ -z "$BIN_DIR" ]; then
-        echo "FEHLER: --bin-dir benötigt ein Argument." >&2
-        exit 1
-      fi
-      shift
-      ;;
-    -h|--help)
-      echo "Verwendung: $(basename "$0") [--bin-dir <PFAD>]"
-      echo "  --bin-dir <PFAD>  Zielordner für den Launcher (Standard: ~/Library/Application Support/videowand/bin, ohne sudo)"
-      exit 0
-      ;;
-    *)
-      echo "FEHLER: Unbekannte Option: $1" >&2
-      exit 1
-      ;;
-  esac
-done
+# shellcheck source=deploy/mac/lib.sh
+. "$SCRIPT_DIR/lib.sh"
+parse_bin_dir_args "$(basename "$0")" "$@"
 
-# Substitutes __HOME__ and __BIN_DIR__ literally (XML-escaped); safe for spaces, '&', '|' and '\' in paths.
-render_plist() {
-  HOME_VALUE="$HOME" BIN_VALUE="$BIN_DIR" awk '
-    function replace_all(text, pattern, value,    out, pos) {
-      out = ""
-      while ((pos = index(text, pattern)) > 0) {
-        out = out substr(text, 1, pos - 1) value
-        text = substr(text, pos + length(pattern))
-      }
-      return out text
-    }
-    function xml_escape(text) {
-      text = replace_all(text, "&", "&amp;")
-      text = replace_all(text, "<", "&lt;")
-      return replace_all(text, ">", "&gt;")
-    }
-    BEGIN { home = xml_escape(ENVIRON["HOME_VALUE"]); bin = xml_escape(ENVIRON["BIN_VALUE"]) }
-    { line = replace_all($0, "__HOME__", home); print replace_all(line, "__BIN_DIR__", bin) }
-  ' "$1"
-}
-
-# install_bin <src> <dest-name>: sudo-free for the default dir; sudo only if BIN_DIR is not creatable/writable.
-install_bin() {
-  if mkdir -p "$BIN_DIR" 2>/dev/null && [ -w "$BIN_DIR" ]; then
-    install -m 755 "$1" "$BIN_DIR/$2"
-  else
-    echo "==> $BIN_DIR nicht beschreibbar, verwende sudo"
-    sudo mkdir -p "$BIN_DIR"
-    sudo install -m 755 "$1" "$BIN_DIR/$2"
-  fi
-}
 require_cmd() {
   local cmd="$1"
   local hint="$2"
