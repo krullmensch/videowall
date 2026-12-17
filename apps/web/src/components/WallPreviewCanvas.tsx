@@ -25,6 +25,7 @@ import {
 } from '@videowand/shared';
 import { Eye } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
+import { isTutorialDemoAsset } from '../tutorial/demoIds';
 import { cn, ui } from '../lib/ui';
 import { computePositionSnap, computeRotationSnap, type SnapGuide } from '../lib/canvasSnapping';
 import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
@@ -232,6 +233,12 @@ export function WallPreviewCanvas({
       pollTimersRef.current.delete(assetId);
       if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
       if (pollingActiveRef.current.has(assetId)) return;
+      if (isTutorialDemoAsset(assetId)) {
+        // Static bundled file: never "processing", so no HEAD polling.
+        setVideoStatus(assetId, 'error');
+        ensurePoster(assetId);
+        return;
+      }
       pollingActiveRef.current.add(assetId);
       try {
         const res = await fetch(assetVideoPreviewUrl(assetId), { method: 'HEAD', cache: 'no-store' });

@@ -1,15 +1,16 @@
 import { canvasSize, type Asset, type Timeline } from '@videowand/shared';
 import { applyFullWallTemplate } from '../components/TimelineEditor';
 
-export const TUTORIAL_DEMO_ASSET_ID = '__tutorial_demo__';
-export const TUTORIAL_DEMO_VIDEO_URL = '/tutorial/werkschau.mp4';
-export const TUTORIAL_DEMO_POSTER_URL = '/tutorial/werkschau-poster.jpg';
+import { TUTORIAL_DEMO_ASSET_ID } from './demoIds';
+
+export {
+  TUTORIAL_DEMO_ASSET_ID,
+  TUTORIAL_DEMO_VIDEO_URL,
+  TUTORIAL_DEMO_POSTER_URL,
+  isTutorialDemoAsset,
+} from './demoIds';
 
 const DEMO_DAUER = 30;
-
-export function isTutorialDemoAsset(id: string | null | undefined): boolean {
-  return id === TUTORIAL_DEMO_ASSET_ID;
-}
 
 export function createTutorialDemoAsset(bezelPx: number): Asset {
   const size = canvasSize(bezelPx);
