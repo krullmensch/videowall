@@ -3,12 +3,14 @@
 Ein Container (`wall-server`) liefert API, tus-Uploads und die Web-App (Upload-Seite, Status-Link, `/admin`) aus.
 Das Image enthält `ffmpeg`/`ffprobe` (für die Prüfung hochgeladener Medien).
 
+Die vollständige Installationsanleitung für Server **und** Mac mini steht in [docs/INSTALLATION.md](../../docs/INSTALLATION.md).
+
 ## Einrichtung
 
 ```bash
 cd deploy/server
 cp .env.example .env
-# .env bearbeiten: ADMIN_PASSWORD und DEVICE_TOKEN setzen
+# .env bearbeiten: ADMIN_PASSWORD und DEVICE_TOKEN setzen (Token z. B. mit: openssl rand -hex 32)
 mkdir -p archive && chown 1000:1000 archive   # falls Archiv-Mount genutzt wird (Container-User: node)
 ```
 
@@ -16,10 +18,11 @@ mkdir -p archive && chown 1000:1000 archive   # falls Archiv-Mount genutzt wird 
 
 | Variable | Pflicht | Standard im Container | Bedeutung |
 |---|---|---|---|
-| `ADMIN_PASSWORD` | ja | – | Passwort für `/admin` (wird beim ersten Start gehasht in der DB gespeichert) |
-| `DEVICE_TOKEN` | ja | – | Bearer-Token für Player/Render-Worker (`/api/device/*`) |
+| `ADMIN_PASSWORD` | ja | – | Passwort für `/admin`. Wird **nur beim ersten Start** gehasht in der DB gespeichert (siehe unten) |
+| `DEVICE_TOKEN` | ja | – | Bearer-Token für den Render-Worker auf dem Mac mini (`/api/device/*`); muss dem Geräte-Token auf dem Mac entsprechen |
 | `HOST_PORT` | nein | `3000` | Nur Compose: Host-Port, der auf Container-Port 3000 zeigt |
 | `PORT` | nein | `3000` | Port im Container |
+| `HOST` | nein | `0.0.0.0` | Bind-Adresse des Servers im Container |
 | `TZ` | nein | `Europe/Berlin` | Zeitzone für Server-Prozesse und Zeitstempel |
 | `DATA_DIR` | nein | `/data/media` | Uploads, Vorschaubilder (Volume `wall-media`) |
 | `DB_PATH` | nein | `/data/db/wall.sqlite` | SQLite-Datei (Volume `wall-db`) |
@@ -31,9 +34,18 @@ mkdir -p archive && chown 1000:1000 archive   # falls Archiv-Mount genutzt wird 
 | `PUBLIC_BASE_URL` | nur IG | – | Öffentliche HTTPS-Basis-URL für Instagram-OAuth (`.../oauth/callback`) |
 | `IG_APP_ID` | nur IG | – | Meta-App-ID (Instagram API with Instagram Login) |
 | `IG_APP_SECRET` | nur IG | – | Meta-App-Secret |
-| `IG_TOKEN_ENCRYPTION_KEY` | nur IG | – | 32-Byte-Schlüssel (64 Hex-Zeichen) für Token-Verschlüsselung (AES-256-GCM) |
+| `IG_CONFIG_ID` | nein | – | Optional: Konfigurations-ID für Meta **Unified Login**. Gesetzt → Autorisierung über `facebook.com/dialog/oauth` und API über `graph.facebook.com`; leer → klassisches Instagram Login (`graph.instagram.com`) |
+| `IG_TOKEN_ENCRYPTION_KEY` | nur IG | – | 32-Byte-Schlüssel (64 Hex-Zeichen) für Token-Verschlüsselung (AES-256-GCM); nach dem Setzen nicht mehr ändern |
 
-Die vier Instagram-Variablen (`PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY`) müssen entweder gemeinsam oder gar nicht gesetzt sein. Ohne sie läuft der Server regulär ohne Instagram-Anbindung.
+Die vier Instagram-Variablen (`PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY`) müssen entweder gemeinsam oder gar nicht gesetzt sein. Ohne sie läuft der Server regulär ohne Instagram-Anbindung; eine Teilkonfiguration bricht den Start ab. `IG_CONFIG_ID` ist zusätzlich optional. Die OAuth-Redirect-URI für die Meta-App lautet `<PUBLIC_BASE_URL>/api/admin/instagram/oauth/callback`.
+
+### `ADMIN_PASSWORD` gilt nur beim Erststart
+
+Das Admin-Passwort wird beim ersten Start mit `INSERT OR IGNORE` in die Datenbank geschrieben. Eine spätere Änderung von `ADMIN_PASSWORD` in der `.env` hat bei einer bestehenden Datenbank **keine Wirkung**; eine Oberfläche zum Ändern des Passworts gibt es derzeit nicht. Das Passwort deshalb vor dem ersten `docker compose up` festlegen.
+
+### `DEVICE_TOKEN` und der Mac mini
+
+Der `DEVICE_TOKEN` wird nicht in der Datenbank gespeichert, sondern bei jeder Geräte-Anfrage mit dem aktuellen Wert aus der Umgebung verglichen. Derselbe Wert muss auf dem Mac mini als **Geräte-Token** eingetragen sein: im Installer bzw. in den Einstellungen von `Videowand.app` oder als `WALL_DEVICE_TOKEN` in `~/Library/Application Support/wall-worker/worker.env`. Bei einem Wechsel des Tokens den Container mit `docker compose up -d` neu erzeugen (ein bloßes `docker compose restart` liest die `.env` nicht neu ein) und den Wert auf dem Mac anpassen; sonst meldet der Worker HTTP 401.
 
 ## Starten
 
@@ -43,8 +55,13 @@ curl http://localhost:3000/api/health   # {"ok":true}
 ```
 
 Die Web-App ist danach unter `http://<server>:3000/` erreichbar, der Admin-Bereich unter `/admin`.
-Für Internetzugriff einen Reverse-Proxy mit TLS (z. B. Caddy, nginx) vorschalten. Uploads können groß sein:
-Request-Body-Limits im Proxy entsprechend erhöhen bzw. abschalten (tus sendet Chunks).
+## Reverse Proxy
+
+Für Internetzugriff einen Reverse-Proxy mit TLS (z. B. Caddy, nginx) vorschalten. Dabei beachten:
+
+- **Upload-Limit:** Eine einzelne Datei darf bis zu **4 GB** groß sein. Das Request-Body-Limit des Proxys (mindestens für `/api/uploads`) auf **≥ 4 GB** setzen oder abschalten (tus sendet Chunks).
+- **Header:** Der tus-Server wertet `X-Forwarded-Proto` und `X-Forwarded-Host` aus, um korrekte Upload-URLs zu erzeugen. Der Proxy muss diese Header setzen; `X-Forwarded-For` wie üblich ebenfalls weitergeben.
+- **HTTPS:** Für Instagram Stories muss `PUBLIC_BASE_URL` eine öffentliche `https://`-Adresse dieses Proxys sein.
 
 ## Update
 
@@ -70,6 +87,8 @@ for v in wall-db wall-media; do
 done
 docker compose start wall-server
 ```
+
+Der Archivordner (`ARCHIVE_HOST_DIR`) ist ein Bind-Mount und wird von diesen Befehlen nicht erfasst; er muss bei Bedarf separat gesichert werden.
 
 Wiederherstellen (in leeres Volume, Container gestoppt):
 
