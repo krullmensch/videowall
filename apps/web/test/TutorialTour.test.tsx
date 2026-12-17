@@ -131,4 +131,24 @@ describe('TutorialTour', () => {
     setup(1);
     expect(screen.getByRole('dialog', { name: 'Auf der Wand anordnen' })).toBeInTheDocument();
   });
+
+  it('nutzt das Fallback-Ziel, wenn das Hauptziel keine Größe hat', () => {
+    const rect = (top: number, left: number, width: number, height: number) =>
+      ({ top, left, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+    const primary = document.querySelector('[data-tour="timeline"]') as HTMLElement;
+    const fallback = document.querySelector('[data-tour="wand"]') as HTMLElement;
+    primary.getBoundingClientRect = () => rect(0, 0, 0, 0);
+    fallback.getBoundingClientRect = () => rect(100, 50, 300, 200);
+    const scrollPrimary = vi.fn();
+    const scrollFallback = vi.fn();
+    primary.scrollIntoView = scrollPrimary;
+    fallback.scrollIntoView = scrollFallback;
+    setup(2);
+    const spot = document.querySelector('[data-target-id]') as HTMLElement;
+    expect(spot.getAttribute('data-target-id')).toBe('wand');
+    expect(spot.style.top).toBe('94px');
+    expect(spot.style.left).toBe('44px');
+    expect(scrollFallback).toHaveBeenCalled();
+    expect(scrollPrimary).not.toHaveBeenCalled();
+  });
 });

@@ -16,6 +16,7 @@ interface Box {
   left: number;
   width: number;
   height: number;
+  targetId?: string;
 }
 
 const PAD = 6;
@@ -30,11 +31,23 @@ function media(query: string): boolean {
   }
 }
 
-function measureTarget(id: string): Box | null {
-  const el = document.querySelector(`[data-tour="${id}"]`);
-  if (!el) return null;
+function isVisible(el: Element): boolean {
   const r = el.getBoundingClientRect();
-  if (r.width <= 0 || r.height <= 0) return null;
+  return r.width > 0 && r.height > 0;
+}
+
+/** Hauptziel, sonst Fallback-Ziel – jeweils nur wenn sichtbar (Größe > 0). */
+function resolveTarget(step: TutorialStep): { id: string; el: Element } | null {
+  for (const id of [step.id, step.fallbackId]) {
+    if (!id) continue;
+    const el = document.querySelector(`[data-tour="${id}"]`);
+    if (el && isVisible(el)) return { id, el };
+  }
+  return null;
+}
+
+function toBox(el: Element): Box {
+  const r = el.getBoundingClientRect();
   return { top: r.top - PAD, left: r.left - PAD, width: r.width + PAD * 2, height: r.height + PAD * 2 };
 }
 
@@ -98,7 +111,8 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
 
   const reposition = useCallback(() => {
     if (!step) return;
-    const next = measureTarget(step.id);
+    const resolved = resolveTarget(step);
+    const next = resolved ? { ...toBox(resolved.el), targetId: resolved.id } : null;
     const card = cardRef.current;
     const w = card?.offsetWidth || FALLBACK_CARD.w;
     const h = card?.offsetHeight || FALLBACK_CARD.h;
@@ -110,7 +124,7 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
   // Ziel in Sicht holen und Position neu berechnen (resize/scroll/ResizeObserver, per rAF gebündelt).
   useLayoutEffect(() => {
     if (!step) return;
-    const target = document.querySelector(`[data-tour="${step.id}"]`);
+    const target = resolveTarget(step)?.el ?? null;
     target?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
     reposition();
     let raf = 0;
@@ -226,6 +240,7 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
       {box && (
         <div
           aria-hidden="true"
+          data-target-id={box.targetId}
           className={cn(
             'pointer-events-none absolute rounded-lg ring-1 ring-white/40 shadow-[0_0_0_9999px_rgba(0,0,0,0.75)]',
             !reducedMotion && 'transition-[top,left,width,height] duration-200 ease-out',

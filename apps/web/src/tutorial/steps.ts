@@ -4,6 +4,8 @@ export interface TutorialStep {
   id: TutorialStepId;
   title: string;
   body: string;
+  /** Ziel, falls das Hauptziel nicht sichtbar ist (z. B. Timeline unterhalb md). */
+  fallbackId?: TutorialStepId;
 }
 
 /** Ziel-Element je Schritt: `document.querySelector('[data-tour="<id>"]')`. */
@@ -22,6 +24,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     id: 'timeline',
     title: 'Zeitablauf festlegen',
     body: 'In der Timeline bestimmst du, wann und wie lange etwas läuft. Clips lassen sich verschieben und in der Länge ziehen.',
+    fallbackId: 'wand',
   },
   {
     id: 'details',
