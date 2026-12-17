@@ -152,6 +152,7 @@ struct MainWindowView: View {
             }
             Spacer(minLength: 8)
             Button("App jetzt neu starten") { menuBar.relaunchUpdatedApp() }
+                .disabled(appState.isInstalling)
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
         }

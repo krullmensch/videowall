@@ -133,29 +133,45 @@ guard let image = ctx.makeImage(),
 CGImageDestinationAddImage(destination, image, nil)
 exit(CGImageDestinationFinalize(destination) ? 0 : 1)
 SWIFT
-swiftc -O "$WORK_DIR/icon.swift" -o "$WORK_DIR/render-icon"
-"$WORK_DIR/render-icon" "$WORK_DIR/icon-1024.png"
-
-ICONSET="$WORK_DIR/AppIcon.iconset"
-mkdir -p "$ICONSET"
-for spec in "16 icon_16x16" "32 icon_16x16@2x" "32 icon_32x32" "64 icon_32x32@2x" \
-            "128 icon_128x128" "256 icon_128x128@2x" "256 icon_256x256" "512 icon_256x256@2x" \
-            "512 icon_512x512" "1024 icon_512x512@2x"; do
-  px="${spec%% *}"
-  name="${spec#* }"
-  sips -z "$px" "$px" "$WORK_DIR/icon-1024.png" --out "$ICONSET/$name.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$WORK_DIR/AppIcon.icns"
+# Icon failures are non-fatal: `set -e` is inactive inside a function used as an `if` condition,
+# so every step checks its own status explicitly.
+render_icon() {
+  swiftc -O "$WORK_DIR/icon.swift" -o "$WORK_DIR/render-icon" || return 1
+  "$WORK_DIR/render-icon" "$WORK_DIR/icon-1024.png" || return 1
+  local iconset="$WORK_DIR/AppIcon.iconset" spec px name
+  mkdir -p "$iconset" || return 1
+  for spec in "16 icon_16x16" "32 icon_16x16@2x" "32 icon_32x32" "64 icon_32x32@2x" \
+              "128 icon_128x128" "256 icon_128x128@2x" "256 icon_256x256" "512 icon_256x256@2x" \
+              "512 icon_512x512" "1024 icon_512x512@2x"; do
+    px="${spec%% *}"
+    name="${spec#* }"
+    sips -z "$px" "$px" "$WORK_DIR/icon-1024.png" --out "$iconset/$name.png" >/dev/null || return 1
+  done
+  iconutil -c icns "$iconset" -o "$WORK_DIR/AppIcon.icns" || return 1
+  [ -s "$WORK_DIR/AppIcon.icns" ]
+}
+HAVE_ICON=1
+if ! render_icon; then
+  echo "WARNUNG: App-Icon konnte nicht erzeugt werden – fahre ohne Icon fort." >&2
+  HAVE_ICON=0
+fi
 
 echo "==> Assembling $STAGE_APP"
 mkdir -p "$APPS_DIR"
 rm -rf "$STAGE_APP"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 install -m 755 "$BIN_PATH" "$STAGE_APP/Contents/MacOS/VideowandApp"
-install -m 644 "$WORK_DIR/AppIcon.icns" "$STAGE_APP/Contents/Resources/AppIcon.icns"
+ICON_PLIST_ENTRY=""
+if [ "$HAVE_ICON" = 1 ]; then
+  install -m 644 "$WORK_DIR/AppIcon.icns" "$STAGE_APP/Contents/Resources/AppIcon.icns"
+  ICON_PLIST_ENTRY="    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+"
+fi
 printf '%s\n' "$COMMIT" > "$STAGE_APP/Contents/Resources/.built-commit"
 
-cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
+{
+cat <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -176,8 +192,9 @@ cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
     <string>1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
-    <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
+PLIST
+printf '%s' "$ICON_PLIST_ENTRY"
+cat <<'PLIST'
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -185,6 +202,7 @@ cat > "$STAGE_APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+} > "$STAGE_APP/Contents/Info.plist"
 plutil -lint "$STAGE_APP/Contents/Info.plist" >/dev/null
 
 echo "==> codesign (ad-hoc)"

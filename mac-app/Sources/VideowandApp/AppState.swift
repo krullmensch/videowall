@@ -624,7 +624,13 @@ final class AppState {
 
     /// Starts the freshly built `Videowand.app` and quits this (outdated) instance.
     func relaunchUpdatedApp() {
-        if let error = AppRelauncher.relaunch(fallbackBundleURL: paths.controlAppBundleURL) {
+        guard !isInstalling else {
+            notice = AppNotice(kind: .warning, title: "Neustart nicht möglich",
+                               message: "Während der Installation kann die App nicht neu gestartet werden. Bitte warten, bis die Installation abgeschlossen ist.")
+            return
+        }
+        let inMenuBar = NSApp.activationPolicy() == .accessory
+        if let error = AppRelauncher.relaunch(fallbackBundleURL: paths.controlAppBundleURL, inMenuBar: inMenuBar) {
             notice = AppNotice(kind: .error, title: "Neustart fehlgeschlagen", message: error)
         }
     }
@@ -678,7 +684,7 @@ final class AppState {
                 guard let self else { return }
                 await self.syncLogs()
                 let fast = self.isInstalling || self.isForegroundActive
-                try? await Task.sleep(nanoseconds: fast ? 500_000_000 : 5_000_000_000)
+                try? await Task.sleep(nanoseconds: fast ? 500_000_000 : 25_000_000_000)
             }
         }
     }

@@ -75,7 +75,7 @@ public enum ErrorClassifier {
              matches: nodeTooOld),
         Rule(title: "Natives sharp-Modul fehlt oder passt nicht zur Architektur",
              reason: "Das Bildmodul „sharp“ konnte für diese CPU-Architektur (Intel/Apple Silicon) nicht geladen werden.",
-             suggestedFix: "Im Repo „pnpm install --force“ bzw. „pnpm rebuild sharp“ ausführen und den Schritt wiederholen.",
+             suggestedFix: "Im Repo „pnpm --filter '@videowand/worker...' --filter '{.}' install --force“ bzw. „pnpm rebuild sharp“ ausführen und den Schritt wiederholen.",
              matches: regex(#"(sharp[^\n]*(module|runtime|installation error|prebuilt|could not load|unsupported)|could not load the "sharp"|sharp-darwin)"#)),
         Rule(title: "TLS-/Zertifikatsfehler",
              reason: "Die verschlüsselte Verbindung zum Server konnte nicht aufgebaut werden (Zertifikat ungültig oder nicht vertrauenswürdig).",

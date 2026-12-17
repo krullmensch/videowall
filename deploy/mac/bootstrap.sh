@@ -20,6 +20,19 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Asks a running (now outdated) instance to quit politely – never force-killed, so an in-progress
+# install can still show its quit confirmation – and waits up to 2 s before the new bundle is opened.
+quit_stale_app() {
+  if pgrep -x VideowandApp >/dev/null 2>&1; then
+    echo "Beende die laufende (veraltete) Videowand-App …"
+    osascript -e 'tell application id "de.hochschule.wall-control" to quit' >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      pgrep -x VideowandApp >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+  fi
+}
+
 if ! xcode-select -p >/dev/null 2>&1; then
   xcode-select --install >/dev/null 2>&1 || true
   echo "Die Xcode Command Line Tools fehlen und werden jetzt installiert." >&2
@@ -43,4 +56,6 @@ else
 fi
 
 /bin/bash "$TARGET_DIR/deploy/mac/build-control-app.sh"
+REBUILT=1  # bootstrap always rebuilds, so a running instance is always outdated
+if [ "$REBUILT" = 1 ]; then quit_stale_app; fi
 open "$HOME/Applications/Videowand.app" --args --repo "$TARGET_DIR"

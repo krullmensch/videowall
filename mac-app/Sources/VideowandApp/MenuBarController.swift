@@ -94,8 +94,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSWindowDelegate
         NSApp.terminate(nil)
     }
 
-    /// Starts the freshly built bundle and quits this instance.
+    /// Starts the freshly built bundle and quits this instance (refused while an installation runs).
     func relaunchUpdatedApp() {
+        guard !appState.isInstalling else {
+            appState.notice = AppNotice(kind: .warning, title: "Neustart nicht möglich",
+                                        message: "Während der Installation kann die App nicht neu gestartet werden. Bitte warten, bis die Installation abgeschlossen ist.")
+            return
+        }
         appState.relaunchUpdatedApp()
     }
 
@@ -219,8 +224,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSWindowDelegate
 @MainActor
 enum AppRelauncher {
     /// Spawns `/bin/sh -c 'sleep 0.5; open -n "$1"' _ <bundle>` (path as positional argument, never interpolated
-    /// into the script) and terminates this instance. Returns an error message when the helper could not start.
-    static func relaunch(fallbackBundleURL: URL) -> String? {
+    /// into the script) and terminates this instance. `inMenuBar` preserves `--menubar` mode for the new instance.
+    /// Returns an error message when the helper could not start.
+    static func relaunch(fallbackBundleURL: URL, inMenuBar: Bool) -> String? {
         let running = Bundle.main.bundleURL
         let target = running.pathExtension == "app" ? running : fallbackBundleURL
         guard FileManager.default.fileExists(atPath: target.path) else {
@@ -228,7 +234,8 @@ enum AppRelauncher {
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "sleep 0.5; open -n \"$1\"", "_", target.path]
+        let script = inMenuBar ? "sleep 0.5; open -n \"$1\" --args --menubar" : "sleep 0.5; open -n \"$1\""
+        process.arguments = ["-c", script, "_", target.path]
         do {
             try process.run()
         } catch {

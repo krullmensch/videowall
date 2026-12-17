@@ -375,6 +375,12 @@ public final class InstallerPipeline: @unchecked Sendable {
     // MARK: step 2 – configuration
 
     private func configure(_ ctx: StepContext, _ request: InstallRequest) async throws {
+        let rawMediaDir = request.mediaDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawMediaDir.isEmpty, !Self.isAbsoluteMediaDirInput(rawMediaDir) {
+            throw StepFailure(title: "Medienordner ungültig",
+                              reason: "Relative Pfade wie „\(rawMediaDir)“ sind nicht zulässig.",
+                              fix: "Bitte einen absoluten Pfad (z. B. ~/WallMedia oder /Users/.../WallMedia) angeben.")
+        }
         var env = try configStore.loadWorkerEnv()
         if !request.serverURL.isEmpty { env.serverUrl = request.serverURL }
         if !request.deviceToken.isEmpty { env.deviceToken = request.deviceToken }
@@ -463,7 +469,10 @@ public final class InstallerPipeline: @unchecked Sendable {
             note(ctx, "node_modules ist aktuell – pnpm install übersprungen")
             return
         }
-        try await command(ctx, "pnpm", ["--dir", repo, "install", "--frozen-lockfile"])
+        // Filtered to the worker graph + workspace root: an unfiltered install would also build server-only
+        // native deps (better-sqlite3), which fail on Node versions without prebuilds (e.g. Node 26).
+        try await command(ctx, "pnpm", ["--dir", repo, "--filter", "@videowand/worker...", "--filter", "{.}",
+                                        "install", "--frozen-lockfile"])
         note(ctx, "Abhängigkeiten installiert")
     }
 
@@ -898,7 +907,7 @@ public final class InstallerPipeline: @unchecked Sendable {
 
     /// Request value (with `~` expanded) first, then `worker.env`, then the default `~/WallMedia`.
     private func resolvedMediaDir(_ request: InstallRequest, stored: WorkerEnvConfig?) -> URL {
-        var candidate = request.mediaDir
+        var candidate = request.mediaDir.trimmingCharacters(in: .whitespacesAndNewlines)
         if candidate.isEmpty { candidate = stored?.mediaDir.trimmingCharacters(in: .whitespaces) ?? "" }
         if candidate.isEmpty { return paths.mediaDirectory }
         if candidate == "~" { return paths.homeDirectory }
@@ -906,6 +915,12 @@ public final class InstallerPipeline: @unchecked Sendable {
             return paths.homeDirectory.appendingPathComponent(String(candidate.dropFirst(2)), isDirectory: true)
         }
         return URL(fileURLWithPath: candidate, isDirectory: true)
+    }
+
+    /// True when the path is absolute after `~` expansion (`/…`, `~` or `~/…`); `URL(fileURLWithPath:)` would
+    /// otherwise silently resolve a relative path against the app's working directory.
+    static func isAbsoluteMediaDirInput(_ raw: String) -> Bool {
+        raw.hasPrefix("/") || raw == "~" || raw.hasPrefix("~/")
     }
 
     /// Writes via `<target>.tmp` + `rename(2)`, so a running binary is never half-overwritten.

@@ -192,6 +192,7 @@ struct MenuBarPopoverView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(.orange)
+        .disabled(appState.isInstalling)
     }
 
     private var actions: some View {

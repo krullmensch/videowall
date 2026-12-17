@@ -49,9 +49,12 @@ if [ "$NODE_MAJOR" -lt 20 ]; then
   exit 1
 fi
 
-if [ ! -d "$REPO/node_modules" ]; then
-  echo "==> pnpm install --frozen-lockfile"
-  pnpm --dir "$REPO" install --frozen-lockfile
+# .modules.yaml is written only by a completed install, so a failed partial install is retried.
+# Filtered to the worker graph + workspace root: server-only native deps (better-sqlite3) have no
+# prebuilds for every Node version (e.g. Node 26) and are not needed on the Mac mini.
+if [ ! -f "$REPO/node_modules/.modules.yaml" ]; then
+  echo "==> pnpm install --frozen-lockfile (@videowand/worker + workspace root)"
+  pnpm --dir "$REPO" --filter '@videowand/worker...' --filter '{.}' install --frozen-lockfile
 fi
 
 echo "==> Building @videowand/shared and @videowand/worker"

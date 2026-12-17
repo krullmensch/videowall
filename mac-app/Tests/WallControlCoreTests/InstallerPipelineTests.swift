@@ -339,7 +339,9 @@ final class InstallerPipelineTests: XCTestCase {
         XCTAssertTrue(bootstrapped(ControlPaths.playerLabel))
         XCTAssertTrue(bootstrapped(ControlPaths.workerLabel))
         XCTAssertFalse(mac.calls.contains { $0.line.contains("sudo") })
-        XCTAssertTrue(mac.calls.contains { $0.line == "pnpm --dir \(repo.path) install --frozen-lockfile" })
+        XCTAssertTrue(mac.calls.contains {
+            $0.line == "pnpm --dir \(repo.path) --filter @videowand/worker... --filter {.} install --frozen-lockfile"
+        })
         XCTAssertTrue(mac.calls.contains { $0.executable == "swift" && $0.arguments.starts(with: ["build", "-c", "release"])
             && $0.environment["NDI_SDK_DIR"] == ndiSDK.path })
 
@@ -358,6 +360,44 @@ final class InstallerPipelineTests: XCTestCase {
         XCTAssertTrue(installerLog.contains(SecretRedactor.placeholder))
         XCTAssertFalse(log.rawEntries().contains { $0.message.contains(token) })
         XCTAssertFalse(updates.all.contains { $0.summaryLines.joined().contains(token) })
+    }
+
+    func testDependencyInstallIsFilteredToWorkerGraphAndWorkspaceRoot() async {
+        mac.knobs.echoedSecret = token
+        var forced = request()
+        forced.forcePnpmInstall = true
+        _ = await makePipeline().run(request: forced)
+
+        XCTAssertEqual(StepID.dependencies.number, 3)
+        let installs = mac.calls.filter { $0.executable == "pnpm" && $0.arguments.contains("install") }
+        XCTAssertEqual(installs.count, 1, installs.map(\.line).joined(separator: "\n"))
+        let args = installs.first?.arguments ?? []
+        XCTAssertEqual(args, ["--dir", repo.path, "--filter", "@videowand/worker...", "--filter", "{.}",
+                              "install", "--frozen-lockfile"])
+        // Never an unfiltered workspace install (would build server-only better-sqlite3 on Node 26).
+        XCTAssertFalse(installs.contains { !$0.arguments.contains("--filter") })
+    }
+
+    func testRelativeMediaDirFailsStep2BeforeWritingAnyConfig() async throws {
+        var relative = request()
+        relative.mediaDir = "WallMedia"
+        let pipeline = makePipeline()
+        let outcome = await pipeline.run(request: relative)
+
+        XCTAssertFalse(outcome.overallSuccess)
+        XCTAssertEqual(step(pipeline, .prerequisites).state, .succeeded)
+        XCTAssertEqual(step(pipeline, .configuration).state, .failed)
+        let error = step(pipeline, .configuration).actionableError
+        XCTAssertEqual(error?.title, "Medienordner ungültig")
+        XCTAssertTrue(error?.reason.contains("WallMedia") ?? false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.workerEnvURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.playerConfigURL.path))
+
+        // `~/…` stays valid.
+        XCTAssertTrue(InstallerPipeline.isAbsoluteMediaDirInput("~/WallMedia"))
+        XCTAssertTrue(InstallerPipeline.isAbsoluteMediaDirInput("/Users/x/WallMedia"))
+        XCTAssertFalse(InstallerPipeline.isAbsoluteMediaDirInput("WallMedia"))
+        XCTAssertFalse(InstallerPipeline.isAbsoluteMediaDirInput("~other/WallMedia"))
     }
 
     func testMissingHomebrewFailsStep1WithActionableCommand() async {

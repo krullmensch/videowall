@@ -223,7 +223,7 @@ final class CLIRunnerTests: XCTestCase {
                                 skipConnectionTest: false, requireNDI: false, nonInteractive: true, verbose: false)
         let secondCode = await makeRunner(console: second).run(options: noRepo)
         XCTAssertEqual(secondCode, 0, second.combined)
-        XCTAssertTrue(mac.calls.contains { $0.line == "pnpm --dir \(repo.path) install --frozen-lockfile" })
+        XCTAssertTrue(mac.calls.contains { $0.line == "pnpm --dir \(repo.path) --filter @videowand/worker... --filter {.} install --frozen-lockfile" })
     }
 
     func testReturnsExit1WhenRepoDirectoryDoesNotExist() async {
