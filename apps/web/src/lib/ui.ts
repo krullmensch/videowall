@@ -21,13 +21,13 @@ export const ui = {
   dangerGhost:
     'inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2.5 rounded-md whitespace-nowrap [&_svg]:shrink-0 text-red-400 text-[13px] hover:bg-red-500/10 hover:text-red-300 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40',
   input:
-    'h-10 sm:h-9 w-full rounded-md border border-white/10 bg-black px-3 text-[13px] text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-10 sm:h-9 w-full rounded-md border border-white/10 bg-black px-3 text-[16px] sm:text-[13px] text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   inputSm:
-    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 font-mono text-[12px] text-zinc-100 tabular-nums placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 font-mono text-[16px] sm:text-[12px] text-zinc-100 tabular-nums placeholder:text-zinc-600 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   select:
-    'h-10 sm:h-9 w-full rounded-md border border-white/10 bg-black px-3 text-[13px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-10 sm:h-9 w-full rounded-md border border-white/10 bg-black px-3 text-[16px] sm:text-[13px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   selectSm:
-    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 text-[12px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
+    'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 text-[16px] sm:text-[12px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   /** Wrap a button's text label so it only shows from `sm` up; give the button aria-label + title with the full text. */
   srLabel: 'hidden sm:inline',
   label: 'text-[11px] uppercase tracking-wide font-medium text-zinc-400',

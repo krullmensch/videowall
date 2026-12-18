@@ -1,25 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  DEFAULT_BEZEL_PX,
-  validateAbspielzeitraum,
-  type Asset,
-  type Clip,
-  type Timeline,
-} from '@videowand/shared';
+import type { Clip, Timeline } from '@videowand/shared';
 import { FloppyDisk, HelpCircle, SendDiagonal } from 'iconoir-react';
-import {
-  ApiError,
-  createBeitrag,
-  deleteAsset,
-  einreichen,
-  getBeitrag,
-  getPublicEinstellungen,
-  updateBeitrag,
-} from '../api/client';
 import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
+import { MobileStudio } from '../components/mobile/MobileStudio';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
@@ -30,6 +16,10 @@ import {
   hasClipConflict,
   type TemplateResult,
 } from '../components/TimelineEditor';
+import { showToast } from '../components/ui/Toaster';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { useStudioController } from '../hooks/useStudioController';
+import { useUploadQueue } from '../hooks/useUploadQueue';
 import { cn, ui } from '../lib/ui';
 import { TUTORIAL_STEPS } from '../tutorial/steps';
 import {
@@ -41,54 +31,70 @@ import { TutorialTour } from '../tutorial/TutorialTour';
 import { useTutorial } from '../tutorial/useTutorial';
 
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
+const SETTINGS_FALLBACK_MS = 1500;
 
 export function UploadPage() {
   const navigate = useNavigate();
-  const [bezelPx, setBezelPx] = useState(DEFAULT_BEZEL_PX);
-  const [beitragId, setBeitragId] = useState<string | null>(null);
-  const beitragIdRef = useRef<string | null>(null);
+  const isMobile = useIsMobile();
+  // Shared state lives above the mobile/desktop branch so rotating the device never drops edits or uploads.
+  const controller = useStudioController({ persistDraft: isMobile, autoSaveEnabled: isMobile });
+  const uploadQueue = useUploadQueue({
+    ensureBeitrag: controller.ensureBeitrag,
+    onReloadAssets: () => controller.reloadBeitrag(),
+    onNotifyError: (msg) => showToast({ title: msg }),
+    onNotifyWarning: (msg) => showToast({ title: msg }),
+  });
 
-  const [titel, setTitel] = useState('');
-  const [einreicherName, setEinreicherName] = useState('');
-  const [kontakt, setKontakt] = useState('');
-  const [abspielVon, setAbspielVon] = useState('');
-  const [abspielBis, setAbspielBis] = useState('');
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
-  const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [inspectorConflict, setInspectorConflict] = useState<string | null>(null);
+  const {
+    bezelPx,
+    beitragId,
+    titel,
+    einreicherName,
+    kontakt,
+    abspielVon,
+    abspielBis,
+    setTitel,
+    setEinreicherName,
+    setKontakt,
+    setAbspielVon,
+    setAbspielBis,
+    assets,
+    selectedAssetIds,
+    toggleSelectAsset,
+    timeline,
+    setTimeline,
+    selectedClipId,
+    setSelectedClipId,
+    inspectorConflict,
+    setInspectorConflict,
+    busy,
+    error,
+    notice,
+    draftStatusPath,
+    templateHint,
+    setTemplateHint,
+    setHasActiveUploads,
+    redirectToStatusPath,
+  } = controller;
 
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [draftStatusPath, setDraftStatusPath] = useState<string | null>(null);
-  const [templateHint, setTemplateHint] = useState<string | null>(null);
+  useEffect(() => {
+    setHasActiveUploads(uploadQueue.hasActiveUploads);
+  }, [setHasActiveUploads, uploadQueue.hasActiveUploads]);
 
-  const [einstellungenReady, setEinstellungenReady] = useState(false);
-  const tutorial = useTutorial(einstellungenReady);
+  useEffect(() => {
+    if (redirectToStatusPath) navigate(redirectToStatusPath, { replace: true });
+  }, [navigate, redirectToStatusPath]);
+
+  // Start the tutorial even if the settings request hangs.
+  const [settingsTimedOut, setSettingsTimedOut] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettingsTimedOut(true), SETTINGS_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const tutorial = useTutorial((controller.settingsReady || settingsTimedOut) && !isMobile);
 
   const titelInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    let active = true;
-    const timer = setTimeout(() => setEinstellungenReady(true), 1500);
-    getPublicEinstellungen()
-      .then((res) => {
-        if (active && typeof res.bezelPx === 'number') setBezelPx(res.bezelPx);
-      })
-      .catch(() => {
-        /* fallback to DEFAULT_BEZEL_PX */
-      })
-      .finally(() => {
-        if (active) setEinstellungenReady(true);
-      });
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, []);
 
   const tourActive = tutorial.active;
   const demo = useMemo(() => {
@@ -97,130 +103,45 @@ export function UploadPage() {
     return { asset, ...createTutorialDemoTimeline(asset) };
   }, [tourActive, bezelPx]);
 
+  if (isMobile) {
+    return <MobileStudio controller={controller} uploadQueue={uploadQueue} />;
+  }
+
   const handleSelectClip = (clipId: string | null) => {
     setSelectedClipId(clipId);
   };
 
-  const checkAbspielzeitraum = (): boolean => {
-    const result = validateAbspielzeitraum(abspielVon || null, abspielBis || null);
-    if (!result.valid) {
-      setError(result.error);
-      return false;
-    }
-    return true;
-  };
-
   const ensureBeitrag = async (): Promise<string> => {
     if (tourActive) throw new Error('Tutorial aktiv');
-    if (beitragIdRef.current) return beitragIdRef.current;
-    const created = await createBeitrag({
-      titel: titel.trim(),
-      einreicherName: einreicherName.trim(),
-      kontakt: kontakt.trim() || undefined,
-      abspielVon: abspielVon || null,
-      abspielBis: abspielBis || null,
-    });
-    beitragIdRef.current = created.beitrag.id;
-    setBeitragId(created.beitrag.id);
-    setAssets(created.assets);
-    return created.beitrag.id;
+    return controller.ensureBeitrag();
   };
 
-  const reloadBeitrag = async () => {
-    const id = beitragIdRef.current;
-    if (!id) return;
-    const detail = await getBeitrag(id);
-    setAssets(detail.assets);
+  const reloadBeitrag = async (): Promise<void> => {
+    await controller.reloadBeitrag();
   };
 
-  const handleToggleSelect = (assetId: string) => {
-    setSelectedAssetIds((prev) =>
-      prev.includes(assetId) ? prev.filter((id) => id !== assetId) : [...prev, assetId],
-    );
-  };
-
-  const handleDeleteAsset = async (assetId: string) => {
+  const handleDeleteAsset = async (assetId: string): Promise<void> => {
     if (tourActive) return;
-    const id = beitragIdRef.current;
-    if (!id) return;
-    setError(null);
-    try {
-      await deleteAsset(id, assetId);
-      setSelectedAssetIds((prev) => prev.filter((x) => x !== assetId));
-      await reloadBeitrag();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Datei konnte nicht gelöscht werden.');
-    }
+    await controller.deleteAssetWithPrune(assetId);
   };
 
   const handleSaveDraft = async () => {
     if (tourActive) return;
-    setError(null);
-    setNotice(null);
-    setDraftStatusPath(null);
-    if (!checkAbspielzeitraum()) return;
-    setBusy(true);
-    try {
-      const id = await ensureBeitrag();
-      const updated = await updateBeitrag(id, {
-        titel: titel.trim(),
-        einreicherName: einreicherName.trim(),
-        kontakt: kontakt.trim(),
-        timeline,
-        abspielVon: abspielVon || null,
-        abspielBis: abspielBis || null,
-      });
-      setAssets(updated.assets);
-      setTimeline(updated.beitrag.timeline);
-      setNotice('Entwurf gespeichert.');
-      setDraftStatusPath(`/beitrag/${id}`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Entwurf konnte nicht gespeichert werden.');
-    } finally {
-      setBusy(false);
-    }
+    await controller.saveDraft();
   };
 
   const handleSubmit = async () => {
     if (tourActive) return;
-    setError(null);
-    setNotice(null);
-    setDraftStatusPath(null);
-
-    if (!titel.trim()) {
-      setError('Bitte gib einen Titel an.');
-      titelInputRef.current?.focus();
+    controller.setNotice(null);
+    const validation = controller.validateSubmit();
+    if (!validation.valid) {
+      controller.setError(validation.firstMessage ?? null);
+      if (validation.fieldErrors.titel) titelInputRef.current?.focus();
+      else if (validation.fieldErrors.einreicherName) nameInputRef.current?.focus();
       return;
     }
-    if (!einreicherName.trim()) {
-      setError('Bitte gib deinen Namen an.');
-      nameInputRef.current?.focus();
-      return;
-    }
-    if (timeline.clips.length === 0) {
-      setError('Bitte füge mindestens einen Clip in die Timeline ein.');
-      return;
-    }
-    if (!checkAbspielzeitraum()) return;
-
-    setBusy(true);
-    try {
-      const id = await ensureBeitrag();
-      await updateBeitrag(id, {
-        titel: titel.trim(),
-        einreicherName: einreicherName.trim(),
-        kontakt: kontakt.trim(),
-        timeline,
-        abspielVon: abspielVon || null,
-        abspielBis: abspielBis || null,
-      });
-      const submitted = await einreichen(id);
-      navigate(`/beitrag/${submitted.beitrag.id}`, { state: { justSubmitted: true } });
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Einreichen fehlgeschlagen.');
-    } finally {
-      setBusy(false);
-    }
+    const res = await controller.submit({ hasActiveUploads: uploadQueue.hasActiveUploads });
+    if (res.ok) navigate(`/beitrag/${res.id}`, { state: { justSubmitted: true } });
   };
 
   const shownAssets = demo ? [demo.asset] : assets;
@@ -360,7 +281,7 @@ export function UploadPage() {
             assets={shownAssets}
             readOnly={tourActive}
             selectedAssetIds={shownSelectedAssetIds}
-            onToggleSelect={handleToggleSelect}
+            onToggleSelect={toggleSelectAsset}
             onUploaded={reloadBeitrag}
             onDeleteAsset={handleDeleteAsset}
           />

@@ -1,7 +1,7 @@
 import type { Asset, Clip, ClipBereich, ClipProjektion, Timeline } from './types.js';
 
 export const DEFAULT_IMAGE_DURATION_SECONDS = 30;
-const DURATION_TOLERANCE_SECONDS = 0.05;
+export const DURATION_TOLERANCE_SECONDS = 0.05;
 /** Upper bound for free clip translation in wall pixels (about three wall widths). */
 export const MAX_VERSCHIEBUNG_PX = 10000;
 

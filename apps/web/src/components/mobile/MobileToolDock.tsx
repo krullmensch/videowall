@@ -1,0 +1,91 @@
+import { EditPencil, MediaImage, ViewGrid } from 'iconoir-react';
+import { cn } from '../../lib/ui';
+
+export interface MobileToolDockProps {
+  activeSheet: 'media' | 'layout' | 'edit' | 'submit' | null;
+  activeUploadCount: number;
+  activeSceneMode: 'monitors' | 'alle';
+  canEditScene: boolean;
+  onOpenMedia: () => void;
+  onOpenLayout: () => void;
+  onOpenEdit: () => void;
+}
+
+const DOCK_BUTTON =
+  'flex min-h-[48px] flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40';
+
+/**
+ * Bottom tool dock: the three entry points into the mobile sheets (media, layout, edit).
+ * Badges the media button while uploads are still running.
+ */
+export function MobileToolDock({
+  activeSheet,
+  activeUploadCount,
+  activeSceneMode,
+  canEditScene,
+  onOpenMedia,
+  onOpenLayout,
+  onOpenEdit,
+}: MobileToolDockProps) {
+  const layoutHint = activeSceneMode === 'alle' ? 'Wand' : '1·2·3';
+
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-t border-white/10 bg-black px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5">
+      <button
+        type="button"
+        onClick={onOpenMedia}
+        className={cn(
+          DOCK_BUTTON,
+          activeSheet === 'media'
+            ? 'bg-white/[0.08] text-white'
+            : 'text-zinc-400 hover:bg-white/[0.05] active:bg-white/[0.08]',
+        )}
+      >
+        <span className="relative flex items-center justify-center">
+          <MediaImage className="size-5" aria-hidden="true" />
+          {activeUploadCount > 0 && (
+            <span
+              aria-label={`${activeUploadCount} aktive Uploads`}
+              className="absolute -right-2 -top-1.5 min-w-[16px] rounded-full bg-white px-1 text-center font-mono text-[9px] leading-4 text-black tabular-nums"
+            >
+              {activeUploadCount}
+            </span>
+          )}
+        </span>
+        <span>Medien</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onOpenLayout}
+        className={cn(
+          DOCK_BUTTON,
+          activeSheet === 'layout'
+            ? 'bg-white/[0.08] text-white'
+            : 'text-zinc-400 hover:bg-white/[0.05] active:bg-white/[0.08]',
+        )}
+      >
+        <ViewGrid className="size-5" aria-hidden="true" />
+        <span className="flex items-center gap-1">
+          Layout
+          <span className="text-[9px] font-normal text-zinc-500">{layoutHint}</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onOpenEdit}
+        disabled={!canEditScene}
+        className={cn(
+          DOCK_BUTTON,
+          activeSheet === 'edit'
+            ? 'bg-white/[0.08] text-white'
+            : 'text-zinc-400 hover:bg-white/[0.05] active:bg-white/[0.08]',
+        )}
+      >
+        <EditPencil className="size-5" aria-hidden="true" />
+        <span>Bearbeiten</span>
+      </button>
+    </div>
+  );
+}

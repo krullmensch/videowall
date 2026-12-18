@@ -1,12 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type CSSProperties,
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type Ref,
 } from 'react';
 import {
   canvasSize,
@@ -46,9 +48,36 @@ export interface WallPreviewCanvasProps {
   onUpdateClip?: (next: Clip) => unknown;
   /** Extra controls rendered at the start of the canvas toolbar (e.g. layout templates). */
   toolbarStart?: ReactNode;
+  /** Show only one monitor in a 9:16 canvas (mobile). Default `'all'` renders the whole wall. */
+  focusMonitor?: 1 | 2 | 3 | 'all';
+  /** `false` disables moving/rotating clips and drag & drop (mobile preview). Default `true`. */
+  interactive?: boolean;
+  /** Omit the toolbar row (ghost toggle / `toolbarStart`). */
+  hideToolbar?: boolean;
+  /** Size the frame to the available height instead of the legacy wall-stage CSS. */
+  fitHeight?: boolean;
+  /** Drop cached `<video>` elements of assets that are not on the timeline once more than 4 are cached. */
+  evictUnusedVideos?: boolean;
+  /** Called when the browser blocks `video.play()` (e.g. iOS Low Power Mode). */
+  onPlaybackBlocked?: () => void;
+  /** Imperative handle exposing `unlockPlayback()` (must be called inside a user gesture). */
+  canvasHandleRef?: Ref<WallPreviewCanvasHandle>;
+}
+
+export interface WallPreviewCanvasHandle {
+  /** Primes every cached video via `play()` → `pause()`; resolves `false` when the browser blocks playback. */
+  unlockPlayback: () => Promise<boolean>;
 }
 
 const INTERNAL_WIDTH = 1920;
+const FOCUS_WIDTH = 720;
+const FOCUS_HEIGHT = 1280;
+const MAX_PREVIEW_POLL_ATTEMPTS = 800;
+const MAX_CACHED_VIDEOS = 4;
+
+function isNotAllowedError(err: unknown): boolean {
+  return Boolean(err) && (err as { name?: string }).name === 'NotAllowedError';
+}
 
 /** Converts a client point into wall pixel coordinates for an element showing the whole wall. */
 export function clientToWall(
@@ -181,6 +210,13 @@ export function WallPreviewCanvas({
   onSelectClip,
   onUpdateClip,
   toolbarStart,
+  focusMonitor = 'all',
+  interactive: interactiveProp = true,
+  hideToolbar = false,
+  fitHeight = false,
+  evictUnusedVideos = false,
+  onPlaybackBlocked,
+  canvasHandleRef,
 }: WallPreviewCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoHostRef = useRef<HTMLDivElement>(null);
@@ -200,9 +236,21 @@ export function WallPreviewCanvas({
   const [snapAngleBadge, setSnapAngleBadge] = useState<{ x: number; y: number; label: string } | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
 
+  const onPlaybackBlockedRef = useRef(onPlaybackBlocked);
+  onPlaybackBlockedRef.current = onPlaybackBlocked;
+
   const wall = canvasSize(bezelPx);
-  const scale = INTERNAL_WIDTH / wall.width;
-  const height = Math.round(wall.height * scale);
+  const focusIdx = focusMonitor === 'all' ? -1 : focusMonitor - 1;
+  const focused = focusIdx >= 0;
+  const focusRect = focused ? monitorRects(bezelPx)[focusIdx]! : null;
+  const canvasWidth = focused ? FOCUS_WIDTH : INTERNAL_WIDTH;
+  const scale = focusRect ? FOCUS_WIDTH / focusRect.width : INTERNAL_WIDTH / wall.width;
+  const height = focused ? FOCUS_HEIGHT : Math.round(wall.height * scale);
+  const focusX = focusRect?.x ?? 0;
+  const focusY = focusRect?.y ?? 0;
+  /** Does this clip show on the focused monitor (always true when the whole wall is shown)? */
+  const clipVisibleInFocus = (clip: Pick<Clip, 'bereich'>) =>
+    !focused || clip.bereich === 'alle' || clip.bereich === focusMonitor;
 
   const setVideoStatus = useCallback((assetId: string, status: VideoPreviewStatus) => {
     if (unmountedRef.current) return;
@@ -250,7 +298,7 @@ export function WallPreviewCanvas({
           setVideoProgress((prev) => (prev[assetId] === progress ? prev : { ...prev, [assetId]: progress }));
           setVideoStatus(assetId, 'processing');
           ensurePoster(assetId);
-          if (attempt < 90) {
+          if (attempt < MAX_PREVIEW_POLL_ATTEMPTS) {
             const timerId = window.setTimeout(() => {
               void pollPreviewReady(assetId, video, attempt + 1);
             }, 1500);
@@ -375,7 +423,8 @@ export function WallPreviewCanvas({
     const ctx = canvas?.getContext?.('2d') ?? null;
     if (!canvas || !ctx) return;
 
-    const rects = monitorRects(bezelPx);
+    const allRects = monitorRects(bezelPx);
+    const rects = focusIdx >= 0 ? [allRects[focusIdx]!] : allRects;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -384,6 +433,7 @@ export function WallPreviewCanvas({
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     ctx.scale(scale, scale);
+    if (focused) ctx.translate(-focusX, -focusY);
 
     // Clipping auf die drei physischen Monitorflächen
     ctx.save();
@@ -397,6 +447,7 @@ export function WallPreviewCanvas({
     const activeAssetIds = new Set<string>();
     for (const clip of timeline.clips) {
       if (currentTime < clip.start || currentTime >= clip.start + clip.dauer) continue;
+      if (!clipVisibleInFocus(clip)) continue;
       if (assetMap.has(clip.assetId)) activeAssetIds.add(clip.assetId);
     }
 
@@ -413,6 +464,7 @@ export function WallPreviewCanvas({
 
     for (const clip of timeline.clips) {
       if (currentTime < clip.start || currentTime >= clip.start + clip.dauer) continue;
+      if (!clipVisibleInFocus(clip)) continue;
       const asset = assetMap.get(clip.assetId);
       if (!asset) continue;
       const el = getMedia(asset);
@@ -425,7 +477,11 @@ export function WallPreviewCanvas({
         if (el.readyState >= 2) {
           if (playing) {
             if (!el.seeking && (el.ended || Math.abs(el.currentTime - target) > 0.4)) el.currentTime = target;
-            if (el.paused) void el.play().catch(() => undefined);
+            if (el.paused) {
+              void el.play().catch((err: unknown) => {
+                if (isNotAllowedError(err)) onPlaybackBlockedRef.current?.();
+              });
+            }
           } else {
             if (!el.paused) el.pause();
             if (!el.seeking && Math.abs(el.currentTime - target) > 0.03) el.currentTime = target;
@@ -452,6 +508,7 @@ export function WallPreviewCanvas({
       // Ghost-Vorschau im Editor: zeigt bei gewähltem Einzelmonitor-Ausschnitt (wand) den ausgeblendeten Rest dezent über alle Monitore
       if (
         !readOnly &&
+        !focused &&
         showGhost &&
         selectedClipId === clip.id &&
         clip.bereich !== 'alle' &&
@@ -507,6 +564,10 @@ export function WallPreviewCanvas({
     scale,
     wall.width,
     wall.height,
+    focused,
+    focusIdx,
+    focusX,
+    focusY,
     getMedia,
     mediaTick,
     selectedClipId,
@@ -522,6 +583,66 @@ export function WallPreviewCanvas({
     });
   }, [playing]);
 
+  useImperativeHandle(
+    canvasHandleRef,
+    () => ({
+      unlockPlayback: async () => {
+        // Start every play() synchronously so all calls stay inside the user gesture.
+        const attempts: Promise<void>[] = [];
+        mediaRef.current.forEach((el) => {
+          if (!(el instanceof HTMLVideoElement) || typeof el.play !== 'function') return;
+          const wasPaused = el.paused;
+          try {
+            attempts.push(
+              Promise.resolve(el.play()).then(() => {
+                if (wasPaused) el.pause();
+              }),
+            );
+          } catch (err) {
+            attempts.push(Promise.reject(err));
+          }
+        });
+        const results = await Promise.allSettled(attempts);
+        const blocked = results.some((r) => r.status === 'rejected' && isNotAllowedError(r.reason));
+        if (blocked) {
+          onPlaybackBlockedRef.current?.();
+          return false;
+        }
+        return true;
+      },
+    }),
+    [],
+  );
+
+  // Mobile: Speicher sparen – gecachte Videos entfernen, die nicht (mehr) in der Timeline vorkommen
+  useEffect(() => {
+    if (!evictUnusedVideos) return;
+    const cache = mediaRef.current;
+    const videos = Array.from(cache.entries()).filter(([, el]) => el instanceof HTMLVideoElement);
+    if (videos.length <= MAX_CACHED_VIDEOS) return;
+    const used = new Set(timeline.clips.map((c) => c.assetId));
+    for (const [assetId, el] of videos) {
+      if (used.has(assetId)) continue;
+      const video = el as HTMLVideoElement;
+      try {
+        video.pause();
+      } catch {
+        /* jsdom */
+      }
+      video.removeAttribute('src');
+      try {
+        video.load();
+      } catch {
+        /* jsdom: not implemented */
+      }
+      video.remove();
+      cache.delete(assetId);
+      clearPollTimer(assetId);
+      pollingActiveRef.current.delete(assetId);
+      reloadCountRef.current.delete(assetId);
+    }
+  }, [evictUnusedVideos, timeline, mediaTick, clearPollTimer]);
+
   const zoneFromEvent = (e: DragEvent<HTMLDivElement>): ClipBereich => {
     if (e.shiftKey) return 'alle';
     const r = e.currentTarget.getBoundingClientRect();
@@ -531,7 +652,8 @@ export function WallPreviewCanvas({
   };
 
   // --- Direktes Verschieben / Drehen von Clips auf der Leinwand ---
-  const interactive = !readOnly && Boolean(onUpdateClip);
+  const interactive = interactiveProp && !focused && !readOnly && Boolean(onUpdateClip);
+  const dragDropEnabled = interactiveProp && !focused;
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
   const onUpdateRef = useRef(onUpdateClip);
@@ -652,14 +774,14 @@ export function WallPreviewCanvas({
   const pct = (value: number, total: number) => `${(value / total) * 100}%`;
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (readOnly || !onDropAssetOnMonitor) return;
+    if (readOnly || !dragDropEnabled || !onDropAssetOnMonitor) return;
     if (!e.dataTransfer.types.includes('application/x-videowand-asset')) return;
     e.preventDefault();
     setDropZone(zoneFromEvent(e));
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (readOnly || !onDropAssetOnMonitor) return;
+    if (readOnly || !dragDropEnabled || !onDropAssetOnMonitor) return;
     if (!e.dataTransfer.types.includes('application/x-videowand-asset')) return;
     e.preventDefault();
     const assetId = e.dataTransfer.getData('application/x-videowand-asset');
@@ -672,6 +794,7 @@ export function WallPreviewCanvas({
   const timelineVideoIds = Array.from(
     new Set(
       timeline.clips
+        .filter(clipVisibleInFocus)
         .map((c) => assetById.get(c.assetId))
         .filter((a): a is Asset => Boolean(a && a.typ === 'video'))
         .map((a) => a.id),
@@ -684,9 +807,9 @@ export function WallPreviewCanvas({
   const overlayRects = monitorRects(bezelPx);
   const isActiveClip = (c: { start: number; dauer: number }) => currentTime >= c.start && currentTime < c.start + c.dauer;
   const processingOverlays = timelineVideoIds.map((assetId) => {
-    const clips = timeline.clips.filter((c) => c.assetId === assetId);
+    const clips = timeline.clips.filter((c) => c.assetId === assetId && clipVisibleInFocus(c));
     const clip = clips.find(isActiveClip) ?? clips[0]!;
-    const r = clip.bereich === 'alle' ? null : overlayRects[clip.bereich - 1];
+    const r = clip.bereich === 'alle' || focused ? null : overlayRects[clip.bereich - 1];
     const rect: CSSProperties = r
       ? { left: pct(r.x, wall.width), top: pct(r.y, wall.height), width: pct(r.width, wall.width), height: pct(r.height, wall.height) }
       : { inset: 0 };
@@ -715,7 +838,7 @@ export function WallPreviewCanvas({
         className="pointer-events-none fixed -left-10 -top-10 size-px overflow-hidden opacity-0"
         aria-hidden="true"
       />
-      {!readOnly && (
+      {!readOnly && !hideToolbar && (
         <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 md:px-5 md:pt-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {toolbarStart}
@@ -744,18 +867,26 @@ export function WallPreviewCanvas({
         >
           <div
             ref={frameRef}
-            className="wall-stage-frame relative shrink-0"
+            className={cn(
+              'relative shrink-0',
+              !fitHeight && 'wall-stage-frame',
+              fitHeight && focused && 'aspect-[9/16] h-full w-auto max-w-full',
+              fitHeight && !focused && 'aspect-[var(--wall-aspect)] max-h-full w-full',
+            )}
             onDragOver={handleDragOver}
             onDragLeave={() => setDropZone(null)}
             onDrop={handleDrop}
           >
             <canvas
               ref={canvasRef}
-              width={INTERNAL_WIDTH}
+              width={canvasWidth}
               height={height}
-              className="block h-auto w-full rounded-md border border-white/10 bg-black md:h-full"
+              className={cn(
+                'block w-full rounded-md border border-white/10 bg-black',
+                fitHeight ? 'h-full' : 'h-auto md:h-full',
+              )}
               role="img"
-              aria-label="Vorschau der Videowand mit drei Monitoren"
+              aria-label={focused ? `Vorschau von Monitor ${focusMonitor}` : 'Vorschau der Videowand mit drei Monitoren'}
             />
 
             {readOnly && statusPill && (
@@ -900,7 +1031,7 @@ export function WallPreviewCanvas({
               </div>
             )}
 
-            {!readOnly && timeline.clips.length === 0 && dropZone === null && (
+            {!readOnly && !focused && interactiveProp && timeline.clips.length === 0 && dropZone === null && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-6 text-center">
                 <p className="text-[14px] font-medium text-zinc-300">
                   3-Monitor-Leinwand ({wall.width} × {wall.height} px)

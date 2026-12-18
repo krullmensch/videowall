@@ -1,0 +1,740 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_BEZEL_PX,
+  validateAbspielzeitraum,
+  type Asset,
+  type Beitrag,
+  type BeitragDetailResponse,
+  type BeitragStatus,
+  type Timeline,
+  type UpdateBeitragRequest,
+} from '@videowand/shared';
+import {
+  ApiError,
+  createBeitrag,
+  deleteAsset,
+  einreichen,
+  getBeitrag,
+  getPublicEinstellungen,
+  updateBeitrag,
+  zurueckziehen,
+} from '../api/client';
+
+export const MOBILE_DRAFT_STORAGE_KEY = 'videowand.mobileDraftId.v1';
+
+const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
+const AUTOSAVE_DEBOUNCE_MS = 1200;
+
+export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
+
+export interface StudioControllerOptions {
+  /** Existing Beitrag to load (status page). Omit for a new draft (upload page). */
+  initialBeitragId?: string;
+  /** Mobile: remember the draft id in localStorage and recover it on the next visit. */
+  persistDraft?: boolean;
+  /** Serialized, debounced draft autosave (mobile). */
+  autoSaveEnabled?: boolean;
+}
+
+export interface SubmitFieldErrors {
+  titel?: string;
+  einreicherName?: string;
+  timeline?: string;
+  abspielzeitraum?: string;
+}
+
+export interface SubmitValidation {
+  valid: boolean;
+  fieldErrors: SubmitFieldErrors;
+  firstMessage?: string;
+}
+
+export type SubmitResult =
+  | { ok: true; id: string }
+  | { ok: false; fieldErrors: SubmitFieldErrors; message?: string };
+
+export interface SaveDraftOptions {
+  notice?: string;
+  errorMessage?: string;
+}
+
+type TimelineUpdate = Timeline | ((prev: Timeline) => Timeline);
+
+function readDraftId(): string | null {
+  try {
+    return window.localStorage.getItem(MOBILE_DRAFT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeDraftId(id: string): void {
+  try {
+    window.localStorage.setItem(MOBILE_DRAFT_STORAGE_KEY, id);
+  } catch {
+    /* storage unavailable (private mode) */
+  }
+}
+
+function clearDraftId(): void {
+  try {
+    window.localStorage.removeItem(MOBILE_DRAFT_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function useStudioController({
+  initialBeitragId,
+  persistDraft = false,
+  autoSaveEnabled = false,
+}: StudioControllerOptions = {}) {
+  const [bezelPx, setBezelPx] = useState(DEFAULT_BEZEL_PX);
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [beitragId, setBeitragId] = useState<string | null>(null);
+  const beitragIdRef = useRef<string | null>(null);
+  const [beitragStatus, setBeitragStatus] = useState<BeitragStatus | null>(null);
+  const [loadedBeitrag, setLoadedBeitrag] = useState<Beitrag | null>(null);
+  const [loadingDraft, setLoadingDraft] = useState(
+    () => Boolean(initialBeitragId) || (persistDraft && readDraftId() !== null),
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [redirectToStatusPath, setRedirectToStatusPath] = useState<string | null>(null);
+
+  const [titel, setTitelRaw] = useState('');
+  const [einreicherName, setEinreicherNameRaw] = useState('');
+  const [kontakt, setKontaktRaw] = useState('');
+  const [abspielVon, setAbspielVonRaw] = useState('');
+  const [abspielBis, setAbspielBisRaw] = useState('');
+
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
+  const [timeline, setTimelineRaw] = useState<Timeline>(EMPTY_TIMELINE);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [inspectorConflict, setInspectorConflict] = useState<string | null>(null);
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [draftStatusPath, setDraftStatusPath] = useState<string | null>(null);
+  const [templateHint, setTemplateHint] = useState<string | null>(null);
+
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+
+  // --- refs mirroring the latest state for async code -------------------------------------------
+  const optionsRef = useRef({ persistDraft, autoSaveEnabled });
+  optionsRef.current = { persistDraft, autoSaveEnabled };
+  const isDirtyRef = useRef(false);
+  const saveStatusRef = useRef<SaveStatus>('idle');
+  saveStatusRef.current = saveStatus;
+  const beitragStatusRef = useRef<BeitragStatus | null>(null);
+  beitragStatusRef.current = beitragStatus;
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
+  const selectedAssetIdsRef = useRef(selectedAssetIds);
+  selectedAssetIdsRef.current = selectedAssetIds;
+  const selectedClipIdRef = useRef(selectedClipId);
+  selectedClipIdRef.current = selectedClipId;
+  const hasActiveUploadsRef = useRef(false);
+
+  const payload = useMemo(
+    () => ({
+      titel: titel.trim(),
+      einreicherName: einreicherName.trim(),
+      kontakt: kontakt.trim(),
+      abspielVon: abspielVon || null,
+      abspielBis: abspielBis || null,
+      timeline,
+    }),
+    [titel, einreicherName, kontakt, abspielVon, abspielBis, timeline],
+  );
+  const payloadRef = useRef(payload);
+  payloadRef.current = payload;
+
+  const ensurePromiseRef = useRef<Promise<string> | null>(null);
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+  const pendingSaveRef = useRef(false);
+  const saveSeqRef = useRef(0);
+  const latestSeqRef = useRef(0);
+
+  const cancelAutosaveTimer = useCallback(() => {
+    if (autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+  }, []);
+
+  const markDirty = useCallback(() => {
+    isDirtyRef.current = true;
+    setIsDirty(true);
+    setSaveStatus((prev) => (prev === 'saving' ? prev : 'dirty'));
+    setSaveError(null);
+  }, []);
+
+  // --- user-edit setters (mark dirty) ------------------------------------------------------------
+  const setTitel = useCallback((v: string) => {
+    setTitelRaw(v);
+    markDirty();
+  }, [markDirty]);
+  const setEinreicherName = useCallback((v: string) => {
+    setEinreicherNameRaw(v);
+    markDirty();
+  }, [markDirty]);
+  const setKontakt = useCallback((v: string) => {
+    setKontaktRaw(v);
+    markDirty();
+  }, [markDirty]);
+  const setAbspielVon = useCallback((v: string) => {
+    setAbspielVonRaw(v);
+    markDirty();
+  }, [markDirty]);
+  const setAbspielBis = useCallback((v: string) => {
+    setAbspielBisRaw(v);
+    markDirty();
+  }, [markDirty]);
+  const setTimeline = useCallback(
+    (next: TimelineUpdate) => {
+      setTimelineRaw(next);
+      markDirty();
+    },
+    [markDirty],
+  );
+
+  const setHasActiveUploads = useCallback((active: boolean) => {
+    hasActiveUploadsRef.current = active;
+  }, []);
+
+  // --- hydration ---------------------------------------------------------------------------------
+  const hydrate = useCallback(
+    (detail: BeitragDetailResponse, opts: { selectAllAssets?: boolean } = {}) => {
+      const b = detail.beitrag;
+      beitragIdRef.current = b.id;
+      setBeitragId(b.id);
+      setBeitragStatus(b.status);
+      setLoadedBeitrag(b);
+      setTitelRaw(b.titel);
+      setEinreicherNameRaw(b.einreicherName);
+      setKontaktRaw(b.kontakt ?? '');
+      setAbspielVonRaw(b.abspielVon ?? '');
+      setAbspielBisRaw(b.abspielBis ?? '');
+      setAssets(detail.assets);
+      setTimelineRaw(b.timeline);
+      if (opts.selectAllAssets) setSelectedAssetIds(detail.assets.map((a) => a.id));
+      isDirtyRef.current = false;
+      setIsDirty(false);
+      setSaveStatus('idle');
+      setSaveError(null);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await getPublicEinstellungen();
+        if (active && res && typeof res.bezelPx === 'number') setBezelPx(res.bezelPx);
+      } catch {
+        /* fallback to DEFAULT_BEZEL_PX */
+      } finally {
+        if (active) setSettingsReady(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const recoverId = initialBeitragId ? null : optionsRef.current.persistDraft ? readDraftId() : null;
+    const loadId = initialBeitragId ?? recoverId;
+    if (!loadId) {
+      setLoadingDraft(false);
+      return () => {
+        active = false;
+      };
+    }
+    setLoadingDraft(true);
+    setLoadError(null);
+    void (async () => {
+      try {
+        const detail = await getBeitrag(loadId);
+        if (!active) return;
+        if (recoverId) {
+          if (detail.beitrag.status !== 'entwurf') {
+            clearDraftId();
+            setRedirectToStatusPath(`/beitrag/${recoverId}`);
+            return;
+          }
+          hydrate(detail, { selectAllAssets: true });
+        } else {
+          hydrate(detail);
+        }
+      } catch (err) {
+        if (!active) return;
+        if (recoverId && err instanceof ApiError && err.status === 404) {
+          clearDraftId();
+          return;
+        }
+        setLoadError(err instanceof ApiError ? err.message : 'Beitrag konnte nicht geladen werden.');
+      } finally {
+        if (active) setLoadingDraft(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialBeitragId, hydrate]);
+
+  // --- ensureBeitrag (single flight) ---------------------------------------------------------------
+  const ensureBeitrag = useCallback((): Promise<string> => {
+    if (beitragIdRef.current) return Promise.resolve(beitragIdRef.current);
+    if (ensurePromiseRef.current) return ensurePromiseRef.current;
+    const p = (async () => {
+      try {
+        const current = payloadRef.current;
+        const created = await createBeitrag({
+          titel: current.titel,
+          einreicherName: current.einreicherName,
+          kontakt: current.kontakt || undefined,
+          abspielVon: current.abspielVon,
+          abspielBis: current.abspielBis,
+        });
+        const id = created.beitrag.id;
+        beitragIdRef.current = id;
+        setBeitragId(id);
+        setBeitragStatus(created.beitrag.status);
+        setLoadedBeitrag(created.beitrag);
+        setAssets(created.assets);
+        if (optionsRef.current.persistDraft) writeDraftId(id);
+        return id;
+      } finally {
+        ensurePromiseRef.current = null;
+      }
+    })();
+    ensurePromiseRef.current = p;
+    return p;
+  }, []);
+
+  const reloadBeitrag = useCallback(async (idOverride?: string): Promise<Asset[]> => {
+    const id = idOverride ?? beitragIdRef.current;
+    if (!id) return [];
+    const detail = await getBeitrag(id);
+    // Only assets/status are merged: the locally edited timeline and form fields stay untouched.
+    setAssets(detail.assets);
+    setLoadedBeitrag(detail.beitrag);
+    setBeitragStatus(detail.beitrag.status);
+    return detail.assets;
+  }, []);
+
+  /** Full re-hydration from the server (discards local edits). */
+  const reloadFromServer = useCallback(async (idOverride?: string): Promise<void> => {
+    const id = idOverride ?? beitragIdRef.current;
+    if (!id) return;
+    const detail = await getBeitrag(id);
+    hydrate(detail);
+  }, [hydrate]);
+
+  // --- serialized autosave -----------------------------------------------------------------------------
+  const isDraftEditable = () => beitragStatusRef.current === null || beitragStatusRef.current === 'entwurf';
+
+  const saveOnce = useCallback(async (): Promise<boolean> => {
+    const id = beitragIdRef.current;
+    if (!id || !isDraftEditable()) return true;
+    const sent = payloadRef.current;
+    const range = validateAbspielzeitraum(sent.abspielVon, sent.abspielBis);
+    if (!range.valid) {
+      setSaveStatus('error');
+      setSaveError(range.error);
+      return false;
+    }
+    saveSeqRef.current += 1;
+    const seq = saveSeqRef.current;
+    latestSeqRef.current = seq;
+    setSaveStatus('saving');
+    setSaveError(null);
+    try {
+      const body: UpdateBeitragRequest = { ...sent };
+      await updateBeitrag(id, body);
+      if (beitragIdRef.current !== id) return true; // draft was reset meanwhile
+      if (payloadRef.current === sent) {
+        isDirtyRef.current = false;
+        setIsDirty(false);
+        if (seq === latestSeqRef.current) setSaveStatus('saved');
+      } else if (seq === latestSeqRef.current) {
+        setSaveStatus('dirty');
+      }
+      return true;
+    } catch (err) {
+      if (beitragIdRef.current === id && seq === latestSeqRef.current) {
+        setSaveStatus('error');
+        setSaveError(err instanceof ApiError ? err.message : 'Entwurf konnte nicht gespeichert werden.');
+      }
+      return false;
+    }
+  }, []);
+
+  const runSave = useCallback((): Promise<boolean> => {
+    if (saveInFlightRef.current) {
+      pendingSaveRef.current = true;
+      return saveInFlightRef.current;
+    }
+    const p = (async () => {
+      try {
+        let ok = true;
+        do {
+          pendingSaveRef.current = false;
+          ok = await saveOnce();
+        } while (pendingSaveRef.current && ok);
+        return ok;
+      } finally {
+        saveInFlightRef.current = null;
+      }
+    })();
+    saveInFlightRef.current = p;
+    return p;
+  }, [saveOnce]);
+
+  const waitForInFlightSave = useCallback(async () => {
+    const inFlight = saveInFlightRef.current;
+    if (inFlight) {
+      try {
+        await inFlight;
+      } catch {
+        /* handled in saveOnce */
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!autoSaveEnabled || !beitragId || !isDirty) return;
+    if (beitragStatus !== null && beitragStatus !== 'entwurf') return;
+    const timer = setTimeout(() => {
+      autosaveTimerRef.current = null;
+      void runSave();
+    }, AUTOSAVE_DEBOUNCE_MS);
+    autosaveTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (autosaveTimerRef.current === timer) autosaveTimerRef.current = null;
+    };
+    // `payload` retriggers the debounce on every content change (never playback time).
+  }, [autoSaveEnabled, beitragId, isDirty, beitragStatus, payload, runSave]);
+
+  const flushSave = useCallback(async (): Promise<boolean> => {
+    cancelAutosaveTimer();
+    let ok = true;
+    if (saveInFlightRef.current) ok = await saveInFlightRef.current;
+    if (isDirtyRef.current && beitragIdRef.current && isDraftEditable()) ok = await runSave();
+    return ok;
+  }, [cancelAutosaveTimer, runSave]);
+
+  useEffect(() => {
+    if (!autoSaveEnabled) return;
+    const flushKeepalive = () => {
+      const id = beitragIdRef.current;
+      if (!id || !isDirtyRef.current || hasActiveUploadsRef.current || !isDraftEditable()) return;
+      const body = payloadRef.current;
+      if (!validateAbspielzeitraum(body.abspielVon, body.abspielBis).valid) return;
+      try {
+        void fetch(`/api/beitraege/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          keepalive: true,
+        }).catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushKeepalive();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushKeepalive);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushKeepalive);
+    };
+  }, [autoSaveEnabled]);
+
+  useEffect(() => cancelAutosaveTimer, [cancelAutosaveTimer]);
+
+  // --- assets ---------------------------------------------------------------------------------------------
+  const toggleSelectAsset = useCallback((assetId: string) => {
+    setSelectedAssetIds((prev) =>
+      prev.includes(assetId) ? prev.filter((id) => id !== assetId) : [...prev, assetId],
+    );
+  }, []);
+
+  const deleteAssetWithPrune = useCallback(
+    async (assetId: string): Promise<boolean> => {
+      const snapshot = {
+        timeline: timelineRef.current,
+        assets: assetsRef.current,
+        selectedAssetIds: selectedAssetIdsRef.current,
+        selectedClipId: selectedClipIdRef.current,
+      };
+      const pruned: Timeline = {
+        ...snapshot.timeline,
+        clips: snapshot.timeline.clips.filter((c) => c.assetId !== assetId),
+      };
+      const changed = pruned.clips.length !== snapshot.timeline.clips.length;
+      const prunedSelected = snapshot.selectedClipId
+        ? !pruned.clips.some((c) => c.id === snapshot.selectedClipId)
+        : false;
+
+      setError(null);
+      cancelAutosaveTimer();
+      if (changed) setTimelineRaw(pruned);
+      if (prunedSelected) setSelectedClipId(null);
+
+      const restore = (message: string) => {
+        setTimelineRaw(snapshot.timeline);
+        setAssets(snapshot.assets);
+        setSelectedAssetIds(snapshot.selectedAssetIds);
+        setSelectedClipId(snapshot.selectedClipId);
+        setError(message);
+      };
+
+      const id = beitragIdRef.current;
+      if (id) {
+        await waitForInFlightSave();
+        try {
+          // Persist the pruned timeline first so the server never holds a clip for a deleted asset.
+          await updateBeitrag(id, { timeline: pruned });
+        } catch (err) {
+          restore(err instanceof ApiError ? err.message : 'Datei konnte nicht gelöscht werden.');
+          return false;
+        }
+        try {
+          await deleteAsset(id, assetId);
+        } catch (err) {
+          restore(err instanceof ApiError ? err.message : 'Datei konnte nicht gelöscht werden.');
+          return false;
+        }
+      }
+      setAssets((prev) => prev.filter((a) => a.id !== assetId));
+      setSelectedAssetIds((prev) => prev.filter((x) => x !== assetId));
+      return true;
+    },
+    [cancelAutosaveTimer, waitForInFlightSave],
+  );
+
+  // --- explicit save / submit -------------------------------------------------------------------------------
+  const checkAbspielzeitraum = useCallback((): boolean => {
+    const current = payloadRef.current;
+    const result = validateAbspielzeitraum(current.abspielVon, current.abspielBis);
+    if (!result.valid) {
+      setError(result.error);
+      return false;
+    }
+    return true;
+  }, []);
+
+  const saveDraft = useCallback(
+    async (opts: SaveDraftOptions = {}): Promise<boolean> => {
+      setError(null);
+      setNotice(null);
+      setDraftStatusPath(null);
+      if (!checkAbspielzeitraum()) return false;
+      setBusy(true);
+      try {
+        cancelAutosaveTimer();
+        await waitForInFlightSave();
+        const id = await ensureBeitrag();
+        const sent = payloadRef.current;
+        const updated = await updateBeitrag(id, { ...sent });
+        setAssets(updated.assets);
+        setBeitragStatus(updated.beitrag.status);
+        setLoadedBeitrag(updated.beitrag);
+        if (payloadRef.current === sent) {
+          setTimelineRaw(updated.beitrag.timeline);
+          isDirtyRef.current = false;
+          setIsDirty(false);
+          setSaveStatus('saved');
+          setSaveError(null);
+        }
+        setNotice(opts.notice ?? 'Entwurf gespeichert.');
+        setDraftStatusPath(`/beitrag/${id}`);
+        return true;
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : (opts.errorMessage ?? 'Entwurf konnte nicht gespeichert werden.'));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [cancelAutosaveTimer, checkAbspielzeitraum, ensureBeitrag, waitForInFlightSave],
+  );
+
+  const validateSubmit = useCallback((): SubmitValidation => {
+    const current = payloadRef.current;
+    const fieldErrors: SubmitFieldErrors = {};
+    if (!current.titel) fieldErrors.titel = 'Bitte gib einen Titel an.';
+    if (!current.einreicherName) fieldErrors.einreicherName = 'Bitte gib deinen Namen an.';
+    if (current.timeline.clips.length === 0) {
+      fieldErrors.timeline = 'Bitte füge mindestens einen Clip in die Timeline ein.';
+    }
+    const range = validateAbspielzeitraum(current.abspielVon, current.abspielBis);
+    if (!range.valid) fieldErrors.abspielzeitraum = range.error;
+    const firstMessage =
+      fieldErrors.titel ?? fieldErrors.einreicherName ?? fieldErrors.timeline ?? fieldErrors.abspielzeitraum;
+    return { valid: firstMessage === undefined, fieldErrors, firstMessage };
+  }, []);
+
+  const submit = useCallback(
+    async (opts: { hasActiveUploads?: boolean } = {}): Promise<SubmitResult> => {
+      setError(null);
+      setNotice(null);
+      setDraftStatusPath(null);
+      if (opts.hasActiveUploads || hasActiveUploadsRef.current) {
+        const message = 'Bitte warte, bis alle Uploads abgeschlossen sind.';
+        setError(message);
+        return { ok: false, fieldErrors: {}, message };
+      }
+      if (saveStatusRef.current === 'saving') {
+        const message = 'Der Entwurf wird gerade gespeichert. Bitte kurz warten.';
+        setError(message);
+        return { ok: false, fieldErrors: {}, message };
+      }
+      const validation = validateSubmit();
+      if (!validation.valid) {
+        setError(validation.firstMessage ?? null);
+        return { ok: false, fieldErrors: validation.fieldErrors, message: validation.firstMessage };
+      }
+
+      setBusy(true);
+      try {
+        cancelAutosaveTimer();
+        await waitForInFlightSave();
+        const id = await ensureBeitrag();
+        await updateBeitrag(id, { ...payloadRef.current });
+        const submitted = await einreichen(id);
+        if (optionsRef.current.persistDraft) clearDraftId();
+        setBeitragStatus(submitted.beitrag.status);
+        setLoadedBeitrag(submitted.beitrag);
+        setAssets(submitted.assets);
+        isDirtyRef.current = false;
+        setIsDirty(false);
+        setSaveStatus('idle');
+        return { ok: true, id: submitted.beitrag.id };
+      } catch (err) {
+        const message = err instanceof ApiError ? err.message : 'Einreichen fehlgeschlagen.';
+        setError(message);
+        return { ok: false, fieldErrors: {}, message };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [cancelAutosaveTimer, ensureBeitrag, validateSubmit, waitForInFlightSave],
+  );
+
+  const resetDraft = useCallback(async (): Promise<void> => {
+    cancelAutosaveTimer();
+    await waitForInFlightSave();
+    const id = beitragIdRef.current;
+    if (id) {
+      try {
+        await zurueckziehen(id);
+      } catch {
+        /* server cleanup removes orphaned drafts; local reset must still succeed */
+      }
+    }
+    clearDraftId();
+    saveSeqRef.current += 1;
+    latestSeqRef.current = saveSeqRef.current;
+    pendingSaveRef.current = false;
+    ensurePromiseRef.current = null;
+    beitragIdRef.current = null;
+    isDirtyRef.current = false;
+    setBeitragId(null);
+    setBeitragStatus(null);
+    setLoadedBeitrag(null);
+    setTitelRaw('');
+    setEinreicherNameRaw('');
+    setKontaktRaw('');
+    setAbspielVonRaw('');
+    setAbspielBisRaw('');
+    setAssets([]);
+    setSelectedAssetIds([]);
+    setTimelineRaw(EMPTY_TIMELINE);
+    setSelectedClipId(null);
+    setInspectorConflict(null);
+    setTemplateHint(null);
+    setError(null);
+    setNotice(null);
+    setDraftStatusPath(null);
+    setIsDirty(false);
+    setSaveStatus('idle');
+    setSaveError(null);
+  }, [cancelAutosaveTimer, waitForInFlightSave]);
+
+  return {
+    bezelPx,
+    settingsReady,
+    beitragId,
+    beitragIdRef,
+    beitragStatus,
+    loadedBeitrag,
+    loadingDraft,
+    loadError,
+    redirectToStatusPath,
+
+    titel,
+    einreicherName,
+    kontakt,
+    abspielVon,
+    abspielBis,
+    setTitel,
+    setEinreicherName,
+    setKontakt,
+    setAbspielVon,
+    setAbspielBis,
+
+    assets,
+    setAssets,
+    selectedAssetIds,
+    setSelectedAssetIds,
+    toggleSelectAsset,
+    timeline,
+    setTimeline,
+    selectedClipId,
+    setSelectedClipId,
+    inspectorConflict,
+    setInspectorConflict,
+
+    busy,
+    error,
+    setError,
+    notice,
+    setNotice,
+    draftStatusPath,
+    templateHint,
+    setTemplateHint,
+
+    saveStatus,
+    saveError,
+    isDirty,
+    markDirty,
+    setHasActiveUploads,
+
+    ensureBeitrag,
+    reloadBeitrag,
+    reloadFromServer,
+    deleteAssetWithPrune,
+    saveDraft,
+    flushSave,
+    validateSubmit,
+    submit,
+    resetDraft,
+  };
+}
+
+export type StudioController = ReturnType<typeof useStudioController>;
