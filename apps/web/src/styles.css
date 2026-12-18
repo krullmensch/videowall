@@ -138,3 +138,29 @@ input[type="number"] {
     animation: none;
   }
 }
+
+/* Toast-Autodismiss: schmaler Balken, der über die Toast-Laufzeit nach links schrumpft. */
+@keyframes toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.toast-countdown-bar {
+  animation-name: toast-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* Horizontale Scroll-Leisten (z. B. Filter-Chips) ohne sichtbaren Balken. */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

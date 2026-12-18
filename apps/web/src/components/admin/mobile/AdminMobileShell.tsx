@@ -19,9 +19,6 @@ export interface AdminMobileShellProps {
   controller: AdminDashboardController;
 }
 
-/** Toaster sits just above the bottom tab bar. */
-const TOASTER_BOTTOM = 'calc(4.75rem + env(safe-area-inset-bottom, 0px))';
-
 const TAB_TITLES: Record<AdminMobileTab, string> = {
   live: 'Live',
   eingang: 'Eingang',
@@ -47,7 +44,11 @@ const iconBtn =
 
 /** Mobile admin: top bar, global banners, scrolling tab body and pinned bottom tab bar. */
 export function AdminMobileShell({ controller }: AdminMobileShellProps) {
-  useMobileStudioChrome(true, TOASTER_BOTTOM);
+  const calibrationActive = controller.dashboard?.kalibrierungAktiv === true;
+  const toasterTop = calibrationActive
+    ? 'calc(env(safe-area-inset-top, 0px) + 6.75rem)'
+    : 'calc(env(safe-area-inset-top, 0px) + 3.5rem)';
+  useMobileStudioChrome(true, toasterTop);
   const navigate = useNavigate();
 
   const {
@@ -151,7 +152,6 @@ export function AdminMobileShell({ controller }: AdminMobileShellProps) {
   if (!dashboard) return null;
 
   const online = dashboard.jetztLaeuft.online;
-  const calibrationActive = dashboard.kalibrierungAktiv === true;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-black text-zinc-50">

@@ -240,6 +240,20 @@ describe('AdminDashboardPage (mobile)', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
   });
 
+  it('Live tab shows Notfall-Beitrag but no Kalibrierung/Testbild quick control', async () => {
+    vi.mocked(api.getDashboard).mockResolvedValue(EMPTY_EINGANG);
+    renderAdmin();
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
+    const quick = screen.getByRole('region', { name: 'Schnellzugriff' });
+    expect(within(quick).getByText('Notfall-Beitrag')).toBeInTheDocument();
+    expect(within(quick).getByRole('button', { name: 'Einstellen' })).toBeInTheDocument();
+    expect(within(quick).queryByText(/Kalibrierung/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Testbild aktivieren' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Testbild beenden' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'Testbild aktiv' })).toBeNull();
+  });
+
   it('Eingang detail sheet: read-only preview, confirmed reject and approve', async () => {
     const user = userEvent.setup();
     renderAdmin();

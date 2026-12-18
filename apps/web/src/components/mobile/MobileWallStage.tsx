@@ -1,10 +1,12 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
+  type UIEvent as ReactUIEvent,
 } from 'react';
 import {
   canvasSize,
@@ -44,21 +46,11 @@ export interface MobileWallStageProps {
   totalClipsCount: number;
 }
 
-const EDGE_SAFE_PX = 24;
-const SWIPE_MIN_PX = 40;
-const SWIPE_AXIS_RATIO = 1.4;
-const TAP_MAX_PX = 10;
-const EDGE_RESISTANCE = 0.35;
 const FLASH_MS = 600;
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
-
-interface SwipeStart {
-  pointerId: number;
-  x: number;
-  y: number;
-  /** Horizontal swipe allowed for this gesture (not near the viewport edge, single-monitor focus). */
-  canSwipe: boolean;
-}
+const MONITOR_SLOTS = [1, 2, 3] as const;
+const PROGRAMMATIC_IDLE_MS = 180;
+const PROGRAMMATIC_SAFETY_MS = 1000;
 
 interface PanStart {
   pointerId: number;
@@ -69,8 +61,10 @@ interface PanStart {
 }
 
 /**
- * Main mobile preview: owns playback-clock subscriptions so 60 fps ticks never reach the rest of
- * the studio, and handles horizontal monitor swipes plus explicit pan/crop drags.
+ * Main mobile preview: renders the full wall once and presents the three monitors as a snappy
+ * horizontal snap-scroll carousel (Monitor 2 peeks in from the right). `Gesamt` zooms the same wall
+ * out so all three monitors fit on screen. Also owns the playback-clock subscriptions (so 60 fps
+ * ticks never reach the rest of the studio) and explicit pan/crop drags.
  */
 export function MobileWallStage({
   bezelPx,
@@ -93,13 +87,53 @@ export function MobileWallStage({
   const playing = useClockPlaying(clock);
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const swipeRef = useRef<SwipeStart | null>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const panRef = useRef<PanStart | null>(null);
 
+  // --- stage size (ResizeObserver with a sane SSR/jsdom fallback) --------------------------------
+  const [stageSize, setStageSize] = useState({ width: 390, height: 420 });
+
+  useEffect(() => {
+    const el = scrollerRef.current ?? stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth || el.getBoundingClientRect?.().width || 0;
+      const h = el.clientHeight || el.getBoundingClientRect?.().height || 0;
+      if (w > 0 && h > 0) setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      measure();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // --- carousel / overview geometry --------------------------------------------------------------
+  const wall = canvasSize(bezelPx);
+  const rects = monitorRects(bezelPx);
+  const monitorWallW = rects[0]!.width;
+  const monitorWallH = rects[0]!.height;
+  const monitorAspect = monitorWallW / monitorWallH;
+  const innerH = Math.max(120, stageSize.height - 16);
+  const innerW = Math.max(120, stageSize.width - 24);
+  // Cap at 70% of the stage width so the neighbouring monitor visibly peeks in from the right.
+  const monitorW = Math.max(80, Math.min(innerH * monitorAspect, stageSize.width * 0.7));
+  const monitorH = monitorW / monitorAspect;
+  const carouselWallW = monitorW * (wall.width / monitorWallW);
+  const carouselWallH = monitorH;
+  const bezelCssPx = carouselWallW * (bezelPx / wall.width);
+  const stepCssPx = monitorW + bezelCssPx;
+  const sidePad = Math.max(0, (stageSize.width - monitorW) / 2);
+  const wallAspect = wall.width / wall.height;
+  const overviewWallW = Math.min(innerW, innerH * wallAspect);
+  const overviewWallH = overviewWallW / wallAspect;
+  const zoomOutScale = carouselWallW > 0 ? Math.min(1, overviewWallW / carouselWallW) : 1;
+
+  // --- playback / video hints --------------------------------------------------------------------
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
-  const [swiping, setSwiping] = useState(false);
   const [flash, setFlash] = useState<{ key: number; playing: boolean } | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -119,14 +153,130 @@ export function MobileWallStage({
     if (playing) setPlaybackBlocked(false);
   }, [playing]);
 
+  const sceneEmpty = !activeScene || isSceneEmpty(activeScene);
   const panActive = panMode && Boolean(activeClip && activeAsset);
   const panInfo =
     activeClip && activeAsset
       ? computeClipPanOverhang(activeClip, activeAsset, bezelPx)
       : { overhangX: 0, overhangY: 0, canPan: false };
 
-  const sceneEmpty = !activeScene || isSceneEmpty(activeScene);
+  // --- scroll <-> focus sync (carousel) ----------------------------------------------------------
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
+  const prevFocusRef = useRef(focus);
+  const programmaticScrollRef = useRef(false);
+  const programmaticTargetRef = useRef<number | null>(null);
+  const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const programmaticIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollDrivenFocusRef = useRef<1 | 2 | 3 | null>(null);
+  const initializedScrollRef = useRef(false);
+  const [overviewScrollLeft, setOverviewScrollLeft] = useState(0);
 
+  const cancelProgrammaticScroll = useCallback(() => {
+    programmaticScrollRef.current = false;
+    programmaticTargetRef.current = null;
+    if (programmaticTimerRef.current !== null) {
+      clearTimeout(programmaticTimerRef.current);
+      programmaticTimerRef.current = null;
+    }
+    if (programmaticIdleTimerRef.current !== null) {
+      clearTimeout(programmaticIdleTimerRef.current);
+      programmaticIdleTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelProgrammaticScroll, [cancelProgrammaticScroll]);
+
+  // Native `scrollend` lets us release the programmatic lock early (when supported).
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    scroller.addEventListener?.('scrollend', cancelProgrammaticScroll);
+    return () => scroller.removeEventListener?.('scrollend', cancelProgrammaticScroll);
+  }, [cancelProgrammaticScroll]);
+
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const prevFocus = prevFocusRef.current;
+    prevFocusRef.current = focus;
+    if (!scroller) return;
+
+    if (focus === 'all') {
+      cancelProgrammaticScroll();
+      if (prevFocus !== 'all') {
+        // Entering the zoomed-out overview: capture synchronously before paint.
+        setOverviewScrollLeft(scroller.scrollLeft || 0);
+      } else if (stepCssPx > 0) {
+        // Initial 'all' mount or resize while in overview: center the wall on Monitor 2.
+        scroller.scrollLeft = stepCssPx;
+        setOverviewScrollLeft(stepCssPx);
+      }
+      return;
+    }
+
+    if (stepCssPx <= 0) return;
+    if (scrollDrivenFocusRef.current === focus) {
+      // The user's own swipe already placed us on this monitor.
+      scrollDrivenFocusRef.current = null;
+      initializedScrollRef.current = true;
+      return;
+    }
+
+    const left = (focus - 1) * stepCssPx;
+    const instant = !initializedScrollRef.current || prevFocus === 'all' || prevFocus === focus;
+    initializedScrollRef.current = true;
+    cancelProgrammaticScroll();
+    if (instant) {
+      if (typeof scroller.scrollTo === 'function') {
+        try {
+          scroller.scrollTo({ left, behavior: 'auto' });
+        } catch {
+          /* jsdom */
+        }
+      }
+      scroller.scrollLeft = left;
+    } else {
+      programmaticScrollRef.current = true;
+      programmaticTargetRef.current = left;
+      if (typeof scroller.scrollTo === 'function') {
+        try {
+          scroller.scrollTo({ left, behavior: 'smooth' });
+        } catch {
+          scroller.scrollLeft = left;
+        }
+      } else {
+        scroller.scrollLeft = left;
+      }
+      programmaticTimerRef.current = setTimeout(cancelProgrammaticScroll, PROGRAMMATIC_SAFETY_MS);
+    }
+  }, [focus, stepCssPx, stageSize.width, stageSize.height, cancelProgrammaticScroll]);
+
+  const handleScroll = (e: ReactUIEvent<HTMLDivElement>) => {
+    if (focusRef.current === 'all' || panActive || stepCssPx <= 0) {
+      return;
+    }
+    const scrollLeft = e.currentTarget.scrollLeft;
+    if (programmaticScrollRef.current) {
+      const target = programmaticTargetRef.current;
+      if (target !== null && Math.abs(scrollLeft - target) < 1.5) {
+        cancelProgrammaticScroll();
+        return;
+      }
+      if (programmaticIdleTimerRef.current !== null) clearTimeout(programmaticIdleTimerRef.current);
+      programmaticIdleTimerRef.current = setTimeout(cancelProgrammaticScroll, PROGRAMMATIC_IDLE_MS);
+      return;
+    }
+    const nearest = Math.max(
+      1,
+      Math.min(3, Math.round(scrollLeft / stepCssPx) + 1),
+    ) as 1 | 2 | 3;
+    if (nearest !== focusRef.current) {
+      scrollDrivenFocusRef.current = nearest;
+      onSelectFocus(nearest);
+    }
+  };
+
+  // --- pan / crop drag ---------------------------------------------------------------------------
   const showFlash = (nowPlaying: boolean) => {
     if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
     setFlash((prev) => ({ key: (prev?.key ?? 0) + 1, playing: nowPlaying }));
@@ -136,79 +286,11 @@ export function MobileWallStage({
     }, FLASH_MS);
   };
 
-  // --- Horizontal swipe between monitors 1 ↔ 2 ↔ 3 + tap to play/pause ----------------------
-  const resetSwipe = () => {
-    swipeRef.current = null;
-    setSwiping(false);
-    setSwipeOffsetX(0);
-  };
-
-  const handleSwipeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (panMode) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (swipeRef.current) return;
-    // Leave the viewport edge free for iOS Safari's interactive back-swipe.
-    const nearEdge = e.clientX < EDGE_SAFE_PX || e.clientX > window.innerWidth - EDGE_SAFE_PX;
-    swipeRef.current = {
-      pointerId: e.pointerId,
-      x: e.clientX,
-      y: e.clientY,
-      canSwipe: !nearEdge && focus !== 'all',
-    };
-    try {
-      // Keep receiving pointerup even if the gesture ends over a floating control.
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      /* pointer capture unavailable (jsdom) */
-    }
-  };
-
-  const handleSwipeMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const start = swipeRef.current;
-    if (!start || start.pointerId !== e.pointerId || !start.canSwipe || focus === 'all') return;
-    const dx = e.clientX - start.x;
-    const dy = e.clientY - start.y;
-    if (!swiping && Math.abs(dx) <= Math.abs(dy)) return;
-    const atLeftEdge = focus === 1 && dx > 0;
-    const atRightEdge = focus === 3 && dx < 0;
-    setSwiping(true);
-    setSwipeOffsetX(atLeftEdge || atRightEdge ? dx * EDGE_RESISTANCE : dx);
-  };
-
-  const handleSwipeUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const start = swipeRef.current;
-    if (!start || start.pointerId !== e.pointerId) return;
-    resetSwipe();
-    if (panMode) return;
-    const dx = e.clientX - start.x;
-    const dy = e.clientY - start.y;
-
-    if (Math.abs(dx) < TAP_MAX_PX && Math.abs(dy) < TAP_MAX_PX) {
-      // Tap: play / pause (never over the empty CTA or the blocked-playback overlay).
-      if (sceneEmpty || showEmptyCta || playbackBlocked || clock.getTotal() <= 0) return;
-      const willPlay = !clock.getPlaying();
-      clock.togglePlay();
-      showFlash(willPlay);
-      return;
-    }
-
-    if (!start.canSwipe || focus === 'all') return;
-    if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) <= Math.abs(dy) * SWIPE_AXIS_RATIO) return;
-    const next = (dx < 0 ? Math.min(3, focus + 1) : Math.max(1, focus - 1)) as 1 | 2 | 3;
-    if (next !== focus) onSelectFocus(next);
-  };
-
-  const handleSwipeCancel = () => {
-    resetSwipe();
-  };
-
-  // --- Explicit pan / crop drag ----------------------------------------------------------------
+  /** The canvas always renders the full wall, so wall pixels per CSS pixel use the full wall width. */
   const measureScaleToWall = (surface: HTMLDivElement): number => {
     const canvasEl = stageRef.current?.querySelector('canvas') ?? surface;
     const rect = canvasEl.getBoundingClientRect();
-    const refWidth =
-      focus === 'all' ? canvasSize(bezelPx).width : monitorRects(bezelPx)[focus - 1]!.width;
-    return refWidth / Math.max(1, rect.width);
+    return canvasSize(bezelPx).width / Math.max(1, rect.width);
   };
 
   const handlePanDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -249,7 +331,7 @@ export function MobileWallStage({
     setDragging(false);
   };
 
-  // --- iOS Low Power Mode playback unlock ------------------------------------------------------
+  // --- iOS Low Power Mode playback unlock --------------------------------------------------------
   const unlockPlayback = useCallback(async () => {
     setPlaybackBlocked(false);
     await canvasHandleRef.current?.unlockPlayback();
@@ -263,71 +345,152 @@ export function MobileWallStage({
     : false;
   const showEmptyCta = !panMode && (focus === 'all' ? !hasAnySceneClip : !activeClip);
 
-  const surfaceClassName = panActive
-    ? 'touch-none cursor-grab active:cursor-grabbing'
-    : focus === 'all'
-      ? ''
-      : 'touch-pan-y';
+  // --- monitor snap frame interactions -----------------------------------------------------------
+  const handleSnapClick = (slot: 1 | 2 | 3) => {
+    if (panActive) return;
+    if (focus !== 'all' && slot !== focus) {
+      onSelectFocus(slot);
+      return;
+    }
+    // Tap on the focused monitor (or anywhere in the overview): play / pause.
+    if (sceneEmpty || showEmptyCta || playbackBlocked || clock.getTotal() <= 0) return;
+    const willPlay = !clock.getPlaying();
+    clock.togglePlay();
+    showFlash(willPlay);
+  };
+
+  const carouselMode = focus !== 'all' && !panActive;
+  const panFrameW = activeScene?.mode === 'alle' ? overviewWallW : monitorW;
+  const panFrameH = activeScene?.mode === 'alle' ? overviewWallH : monitorH;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#050507]">
       <div
         ref={stageRef}
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-3 py-2"
+        data-stage-mode={focus === 'all' ? 'overview' : 'carousel'}
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden"
       >
         <div
+          ref={scrollerRef}
+          onScroll={handleScroll}
+          onPointerDown={cancelProgrammaticScroll}
+          onTouchStart={cancelProgrammaticScroll}
           className={cn(
-            'flex h-full min-h-0 w-full flex-col',
-            !swiping && 'transition-transform duration-150 ease-out motion-reduce:transition-none',
+            'no-scrollbar flex h-full w-full items-center',
+            focus === 'all' || panActive
+              ? 'overflow-hidden touch-pan-y'
+              : 'overflow-x-auto overflow-y-hidden snap-x snap-mandatory touch-pan-x',
           )}
-          style={swipeOffsetX !== 0 ? { transform: `translateX(${swipeOffsetX}px)` } : undefined}
+          style={{ WebkitOverflowScrolling: 'touch' }}
         >
-          <WallPreviewCanvas
-            bezelPx={bezelPx}
-            timeline={sceneEmpty ? EMPTY_TIMELINE : timeline}
-            assets={assets}
-            currentTime={currentTime}
-            playing={playing}
-            selectedClipId={activeClip?.id ?? null}
-            focusMonitor={focus}
-            interactive={false}
-            hideToolbar
-            fitHeight
-            evictUnusedVideos
-            canvasHandleRef={canvasHandleRef}
-            onPlaybackBlocked={() => {
-              clock.pause();
-              setPlaybackBlocked(true);
+          <div aria-hidden="true" className="h-px shrink-0" style={{ width: sidePad }} />
+          <div
+            data-stage-wall
+            style={{
+              width: carouselWallW,
+              height: carouselWallH,
+              flexShrink: 0,
+              position: 'relative',
+              transform:
+                focus === 'all'
+                  ? `translate3d(${overviewScrollLeft - stepCssPx}px, 0, 0) scale(${zoomOutScale})`
+                  : 'translate3d(0, 0, 0) scale(1)',
+              transformOrigin: 'center center',
             }}
-          />
+            className="transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+          >
+            <div className="absolute inset-0 flex">
+              <WallPreviewCanvas
+                bezelPx={bezelPx}
+                timeline={sceneEmpty ? EMPTY_TIMELINE : timeline}
+                assets={assets}
+                currentTime={currentTime}
+                playing={playing}
+                selectedClipId={activeClip?.id ?? null}
+                focusMonitor="all"
+                interactive={false}
+                hideToolbar
+                fillContainer
+                evictUnusedVideos
+                canvasHandleRef={canvasHandleRef}
+                onPlaybackBlocked={() => {
+                  clock.pause();
+                  setPlaybackBlocked(true);
+                }}
+              />
+            </div>
+
+            {/* Snap targets: one per monitor, aligned with the bezel gaps of the rendered wall. */}
+            <div
+              className="relative z-10 flex h-full items-stretch"
+              style={{ gap: bezelCssPx }}
+            >
+              {MONITOR_SLOTS.map((slot) => {
+                const isActive = focus === slot;
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    data-monitor-snap={slot}
+                    aria-label={`Vorschau Monitor ${slot}`}
+                    aria-pressed={isActive}
+                    style={{ width: monitorW }}
+                    className="relative block h-full shrink-0 cursor-pointer touch-manipulation select-none snap-center snap-always rounded-[3px] border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+                    onClick={() => handleSnapClick(slot)}
+                  >
+                    {carouselMode && !isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-black/40 transition-opacity duration-200"
+                      />
+                    )}
+                    {carouselMode && isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 ring-1 ring-inset ring-white/25"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div aria-hidden="true" className="h-px shrink-0" style={{ width: sidePad }} />
         </div>
 
-        {/* Gesture surface: pointer events never reach the non-interactive canvas. */}
-        <div
-          className={cn('absolute inset-0 z-10', surfaceClassName)}
-          onPointerDown={panActive ? handlePanDown : handleSwipeDown}
-          onPointerMove={panActive ? handlePanMove : handleSwipeMove}
-          onPointerUp={panActive ? handlePanEnd : handleSwipeUp}
-          onPointerCancel={panActive ? handlePanEnd : handleSwipeCancel}
-          onLostPointerCapture={panActive ? handlePanEnd : handleSwipeCancel}
-        >
-          {panActive && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              data-dragging={dragging ? 'true' : undefined}
-            >
-              <span className="absolute inset-y-0 left-1/3 w-px bg-white/20" />
-              <span className="absolute inset-y-0 left-2/3 w-px bg-white/20" />
-              <span className="absolute inset-x-0 top-1/3 h-px bg-white/20" />
-              <span className="absolute inset-x-0 top-2/3 h-px bg-white/20" />
+        {/* Explicit pan / crop surface (covers the whole stage while dragging an overhang). */}
+        {panActive && (
+          <div
+            data-testid="wall-pan-surface"
+            className={cn(
+              'absolute inset-0 z-20 touch-none',
+              dragging ? 'cursor-grabbing' : 'cursor-grab',
+            )}
+            onPointerDown={handlePanDown}
+            onPointerMove={handlePanMove}
+            onPointerUp={handlePanEnd}
+            onPointerCancel={handlePanEnd}
+            onLostPointerCapture={handlePanEnd}
+          >
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div
+                aria-hidden="true"
+                data-dragging={dragging ? 'true' : undefined}
+                className="relative"
+                style={{ width: panFrameW, height: panFrameH }}
+              >
+                <span className="absolute inset-y-0 left-1/3 w-px bg-white/20" />
+                <span className="absolute inset-y-0 left-2/3 w-px bg-white/20" />
+                <span className="absolute inset-x-0 top-1/3 h-px bg-white/20" />
+                <span className="absolute inset-x-0 top-2/3 h-px bg-white/20" />
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Floating pan bar (only while dragging the crop) */}
         {panActive && (
-          <div className="pointer-events-none absolute inset-x-3 top-2 z-20 flex items-center justify-between gap-2">
+          <div className="pointer-events-none absolute inset-x-3 top-2 z-30 flex items-center justify-between gap-2">
             <span className="inline-flex h-7 items-center rounded-full border border-white/10 bg-black/70 px-3 text-[11px] font-medium text-zinc-200 backdrop-blur">
               Ausschnitt ziehen
             </span>

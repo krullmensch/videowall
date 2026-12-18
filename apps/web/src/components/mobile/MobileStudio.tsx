@@ -21,6 +21,7 @@ import {
   assignAssetToFullWall,
   assignAssetToMonitor,
   assignAssetsToMonitors,
+  clearAllSceneClips,
   clearSceneSlot,
   createEmptyScene,
   deleteScene,
@@ -35,6 +36,7 @@ import {
   setSceneDuration,
   switchSceneMode,
   timelineToScenes,
+  updateAllSceneClips,
   updateSceneClip,
   type MobileScene,
   type MonitorSlot,
@@ -141,11 +143,8 @@ export function MobileStudio({
   onWithdraw,
   onSubmitted,
 }: MobileStudioProps) {
-  useMobileStudioChrome(true);
   const navigate = useNavigate();
   const { setTimeline } = controller;
-
-  // --- scene session state --------------------------------------------------------------------
   const [initial] = useState(() => deriveSceneState(controller.timeline));
   const [scenes, setScenes] = useState<MobileScene[]>(initial.scenes);
   const [isCompatible, setIsCompatible] = useState(initial.compatible);
@@ -166,6 +165,15 @@ export function MobileStudio({
 
   const [panMode, setPanMode] = useState(false);
   const [activeSheet, setActiveSheet] = useState<SheetId | null>(null);
+
+  // Place mobile toasts below TopBar + MiniWallStrip when closed, and at the top backdrop when a sheet is open.
+  const toasterTop =
+    activeSheet !== null
+      ? 'calc(env(safe-area-inset-top, 0px) + 0.5rem)'
+      : isCompatible
+        ? 'calc(env(safe-area-inset-top, 0px) + 6.5rem)'
+        : 'calc(env(safe-area-inset-top, 0px) + 3.5rem)';
+  useMobileStudioChrome(true, toasterTop);
   const [resetOpen, setResetOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
@@ -546,25 +554,31 @@ export function MobileStudio({
     else if (focusRef.current === 'all') setFocusTracked(lastMonitorSlotRef.current);
   };
 
-  const handleFullWallMode = () => {
+  const handleFullWallMode = (preferredSlot?: MonitorSlot) => {
     if (!activeScene) return;
     const sceneId = activeScene.id;
     if (activeScene.mode === 'monitors' && sceneClips(activeScene).length > 1) {
       captureUndo('Layout auf Ganze Wand geändert');
     }
-    applySceneMutation((prev) => switchSceneMode(prev, sceneId, 'alle'));
+    applySceneMutation((prev) => switchSceneMode(prev, sceneId, 'alle', preferredSlot));
     setFocusTracked('all', true);
   };
 
-  const handleSameToAllThree = () => {
-    if (!activeScene || !sceneSourceAsset) return;
+  const handleSameToAllThree = (asset?: Asset) => {
+    if (!activeScene) return;
+    const targetAsset = asset ?? sceneSourceAsset;
+    if (!targetAsset) return;
     const sceneId = activeScene.id;
-    const asset = sceneSourceAsset;
-    if (sceneClips(activeScene).some((c) => c.assetId !== asset.id)) {
+    if (sceneClips(activeScene).some((c) => c.assetId !== targetAsset.id)) {
       captureUndo('Alle 3 Monitore überschrieben');
     }
-    applySceneMutation((prev) => applySameAssetToAllThree(prev, sceneId, asset));
+    applySceneMutation((prev) => applySameAssetToAllThree(prev, sceneId, targetAsset));
     if (focusRef.current === 'all' && autoAllRef.current) setFocusTracked(lastMonitorSlotRef.current);
+  };
+
+  const handleToggleGesamt = () => {
+    if (activeScene?.mode === 'alle') return;
+    setFocusTracked(focusRef.current === 'all' ? lastMonitorSlotRef.current : 'all');
   };
 
   // --- edit sheet ----------------------------------------------------------------------------------------
@@ -578,6 +592,12 @@ export function MobileStudio({
     if (!activeScene) return;
     const sceneId = activeScene.id;
     applySceneMutation((prev) => updateSceneClip(prev, sceneId, clipId, patch, asset));
+  };
+
+  const handleUpdateAllClips = (getPatch: (clip: Clip) => Partial<Clip>) => {
+    if (!activeScene) return;
+    const sceneId = activeScene.id;
+    applySceneMutation((prev) => updateAllSceneClips(prev, sceneId, getPatch, assetById));
   };
 
   const handleMoveScene = (dir: -1 | 1) => {
@@ -596,6 +616,14 @@ export function MobileStudio({
     const slot: MonitorSlot | 'alle' = activeScene.mode === 'alle' ? 'alle' : targetSlot;
     captureUndo(slot === 'alle' ? 'Wand geleert' : `Monitor ${slot} geleert`);
     applySceneMutation((prev) => clearSceneSlot(prev, sceneId, slot));
+    setPanMode(false);
+  };
+
+  const handleClearAllSlots = () => {
+    if (!activeScene) return;
+    const sceneId = activeScene.id;
+    captureUndo('Alle Monitore geleert');
+    applySceneMutation((prev) => clearAllSceneClips(prev, sceneId));
     setPanMode(false);
   };
 
@@ -909,6 +937,7 @@ export function MobileStudio({
         onSelectFocus={handleRequestFocus}
         onSelectBlockedMonitor={showAlleLockToast}
         bezelPx={controller.bezelPx}
+        onToggleGesamt={handleToggleGesamt}
       />
       <MobileWallStage
         bezelPx={controller.bezelPx}
@@ -977,7 +1006,9 @@ export function MobileStudio({
         open={activeSheet === 'layout'}
         onOpenChange={sheetOpenChange('layout')}
         activeScene={activeScene}
-        hasActiveAsset={Boolean(sceneSourceAsset)}
+        assets={controller.assets}
+        focus={focus}
+        lastMonitorSlot={lastMonitorSlot}
         onSelectMonitorsMode={handleMonitorsMode}
         onSelectFullWallMode={handleFullWallMode}
         onApplySameToAllThree={handleSameToAllThree}
@@ -993,8 +1024,13 @@ export function MobileStudio({
         activeClip={activeClip}
         activeAsset={activeAsset}
         activeSlotLabel={activeSlotLabel}
+        focus={focus}
+        assets={controller.assets}
         onChangeSceneDuration={handleSceneDuration}
         onUpdateClip={handleUpdateClip}
+        onSelectFocus={handleRequestFocus}
+        onUpdateAllClips={handleUpdateAllClips}
+        onClearAllSlots={handleClearAllSlots}
         onEnterPanMode={handleEnterPanMode}
         onMoveScene={handleMoveScene}
         onClearSlot={handleClearSlot}

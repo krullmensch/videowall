@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import type {
@@ -14,7 +14,8 @@ import * as api from '../src/api/client';
 import { App } from '../src/App';
 import { HEIC_ERROR_MESSAGE } from '../src/hooks/useUploadQueue';
 import { MOBILE_DRAFT_STORAGE_KEY } from '../src/hooks/useStudioController';
-import { DEFAULT_MOBILE_IMAGE_DURATION } from '../src/lib/mobileScenes';
+import { MobileLayoutSheet } from '../src/components/mobile/MobileLayoutSheet';
+import { DEFAULT_MOBILE_IMAGE_DURATION, createEmptyScene } from '../src/lib/mobileScenes';
 
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
@@ -680,6 +681,376 @@ describe('MobileStudio', () => {
       expect(await screen.findByRole('button', { name: 'Weiter' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Erneut laden' })).not.toBeInTheDocument();
       expect(localStorage.getItem(MOBILE_DRAFT_STORAGE_KEY)).toBeNull();
+    });
+  });
+
+  describe('layout sheet reference medium (Bild 2)', () => {
+    const SECOND_ASSET: Asset = { ...SAMPLE_ASSET, id: 'asset-2', originalName: 'zweit.png' };
+    const THIRD_ASSET: Asset = { ...SAMPLE_ASSET, id: 'asset-3', originalName: 'dritt.png' };
+    const THREE_ASSETS = [SAMPLE_ASSET, SECOND_ASSET, THIRD_ASSET];
+
+    const THREE_MONITOR_DRAFT = makeDraft({
+      timeline: {
+        version: 1,
+        clips: ([1, 2, 3] as const).map((slot) => ({
+          ...SAMPLE_CLIP,
+          id: `clip-slot-${slot}`,
+          assetId: THREE_ASSETS[slot - 1]!.id,
+          bereich: slot,
+        })),
+      },
+      dauer: DEFAULT_MOBILE_IMAGE_DURATION,
+    });
+
+    function mockThreeMonitorDraft() {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: THREE_MONITOR_DRAFT,
+        assets: THREE_ASSETS,
+      } as BeitragDetailResponse);
+      vi.mocked(api.updateBeitrag).mockResolvedValue({
+        beitrag: THREE_MONITOR_DRAFT,
+        assets: THREE_ASSETS,
+      } as BeitragDetailResponse);
+    }
+
+    it('lets the user pick Monitor 2 as reference and converts the scene to Ganze Wand with it', async () => {
+      mockThreeMonitorDraft();
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: /Layout/ });
+
+      await user.click(screen.getByRole('button', { name: /Layout/ }));
+      const dialog = await screen.findByRole('dialog', { name: /Wand-Layout für Szene/ });
+
+      const reference = within(dialog).getByRole('region', { name: 'Bezugsmedium' });
+      expect(within(reference).getByRole('button', { name: /Monitor 1/ })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      expect(within(reference).getByText('plakat.png')).toBeInTheDocument();
+      expect(within(reference).getByText('zweit.png')).toBeInTheDocument();
+      expect(within(reference).getByText('dritt.png')).toBeInTheDocument();
+
+      const monitor2 = within(reference).getByRole('button', { name: /Monitor 2/ });
+      await user.click(monitor2);
+      expect(monitor2).toHaveAttribute('aria-pressed', 'true');
+      expect(within(dialog).getByText(/Übernimmt „zweit\.png“ \(Monitor 2\)/)).toBeInTheDocument();
+
+      await user.click(within(dialog).getByRole('button', { name: /Ganze Wand \(alle 3\)/ }));
+
+      await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
+      const body = vi.mocked(api.updateBeitrag).mock.calls.at(-1)![1] as UpdateBeitragRequest;
+      expect(body.timeline?.clips).toHaveLength(1);
+      expect(body.timeline?.clips[0]).toMatchObject({
+        assetId: SECOND_ASSET.id,
+        bereich: 'alle',
+      });
+    });
+
+    it('applies Monitor 3’s medium to all three monitors via 3× Gleich (Synchron)', async () => {
+      mockThreeMonitorDraft();
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: /Layout/ });
+
+      await user.click(screen.getByRole('button', { name: /Layout/ }));
+      const dialog = await screen.findByRole('dialog', { name: /Wand-Layout für Szene/ });
+
+      const reference = within(dialog).getByRole('region', { name: 'Bezugsmedium' });
+      await user.click(within(reference).getByRole('button', { name: /Monitor 3/ }));
+
+      expect(within(dialog).getByText(/„dritt\.png“ gleichzeitig auf Monitor 1, 2 & 3/)).toBeInTheDocument();
+      expect(within(dialog).getByText('Überschreibt die anderen Monitore')).toBeInTheDocument();
+
+      await user.click(within(dialog).getByRole('button', { name: /3× Gleich \(Synchron\)/ }));
+
+      await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
+      const body = vi.mocked(api.updateBeitrag).mock.calls.at(-1)![1] as UpdateBeitragRequest;
+      const clips = body.timeline?.clips ?? [];
+      expect(clips).toHaveLength(3);
+      expect(clips.map((c) => c.bereich)).toEqual([1, 2, 3]);
+      expect(clips.every((c) => c.assetId === THIRD_ASSET.id)).toBe(true);
+    });
+  });
+
+  describe('edit sheet in Gesamt mode (Bild 3)', () => {
+    const SECOND_ASSET: Asset = { ...SAMPLE_ASSET, id: 'asset-2', originalName: 'zweit.png' };
+    const THIRD_ASSET: Asset = { ...SAMPLE_ASSET, id: 'asset-3', originalName: 'dritt.png' };
+    const THREE_ASSETS = [SAMPLE_ASSET, SECOND_ASSET, THIRD_ASSET];
+
+    const THREE_MONITOR_DRAFT = makeDraft({
+      timeline: {
+        version: 1,
+        clips: ([1, 2, 3] as const).map((slot) => ({
+          ...SAMPLE_CLIP,
+          id: `clip-slot-${slot}`,
+          assetId: THREE_ASSETS[slot - 1]!.id,
+          bereich: slot,
+        })),
+      },
+      dauer: DEFAULT_MOBILE_IMAGE_DURATION,
+    });
+
+    it('shows Alle Monitore, edits all three clips together and clears all slots with undo', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: THREE_MONITOR_DRAFT,
+        assets: THREE_ASSETS,
+      } as BeitragDetailResponse);
+      vi.mocked(api.updateBeitrag).mockResolvedValue({
+        beitrag: THREE_MONITOR_DRAFT,
+        assets: THREE_ASSETS,
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Bearbeiten' });
+
+      const gesamt = screen.getByRole('button', { name: /Gesamt|Ganze Wand/ });
+      await user.click(gesamt);
+      expect(gesamt).toHaveAttribute('aria-pressed', 'true');
+
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Szene & Clip bearbeiten/ });
+
+      expect(within(dialog).getByText('Szene 1 · Alle Monitore')).toBeInTheDocument();
+      expect(within(dialog).queryByText(/Szene 1 · Monitor 1/)).not.toBeInTheDocument();
+
+      const area = within(dialog).getByRole('group', { name: 'Bearbeitungsbereich' });
+      expect(within(area).getByRole('button', { name: 'Alle' })).toHaveAttribute('aria-pressed', 'true');
+      expect(within(area).getByRole('button', { name: 'Monitor 1' })).toBeInTheDocument();
+      expect(within(area).getByRole('button', { name: 'Monitor 2' })).toBeInTheDocument();
+      expect(within(area).getByRole('button', { name: 'Monitor 3' })).toBeInTheDocument();
+
+      expect(within(dialog).getByRole('button', { name: 'Ausschnitt' })).toBeDisabled();
+      expect(within(dialog).getByText('Einzelnen Monitor wählen')).toBeInTheDocument();
+
+      // Einpassen updates all occupied clips at once (aria-pressed reflects every clip).
+      await user.click(within(dialog).getByRole('button', { name: 'Einpassen' }));
+      expect(within(dialog).getByRole('button', { name: 'Einpassen' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      expect(within(dialog).getByRole('button', { name: 'Füllen' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+
+      // Switching the edit target to Monitor 2 narrows subtitle and controls.
+      await user.click(within(area).getByRole('button', { name: 'Monitor 2' }));
+      expect(within(dialog).getByText('Szene 1 · Monitor 2 · zweit.png')).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Monitor 2' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+
+      // Back to Alle: clearing wipes all three monitors and offers undo.
+      await user.click(within(area).getByRole('button', { name: 'Alle' }));
+      expect(within(dialog).getByText('Szene 1 · Alle Monitore')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Alle Monitore leeren' }));
+
+      expect(await screen.findByRole('button', { name: 'Rückgängig' })).toBeInTheDocument();
+      expect(screen.getByText('Alle Monitore geleert')).toBeInTheDocument();
+      expect(document.querySelector('button[aria-label="Monitor 1"] img')).toBeNull();
+      expect(document.querySelector('button[aria-label="Monitor 2"] img')).toBeNull();
+      expect(document.querySelector('button[aria-label="Monitor 3"] img')).toBeNull();
+
+      await waitFor(
+        () => {
+          const last = vi.mocked(api.updateBeitrag).mock.calls.at(-1)?.[1] as
+            | UpdateBeitragRequest
+            | undefined;
+          expect(last?.timeline?.clips).toEqual([]);
+        },
+        { timeout: 3000 },
+      );
+    });
+
+    it('shows a clean empty hint when a single monitor is empty and keeps scene actions available', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: DRAFT_WITH_CLIP,
+        assets: [SAMPLE_ASSET],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Bearbeiten' });
+
+      await user.click(screen.getByRole('button', { name: 'Monitor 2' }));
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Szene & Clip bearbeiten/ });
+
+      expect(within(dialog).getByText('Szene 1 · Monitor 2')).toBeInTheDocument();
+      expect(within(dialog).getByText('Monitor 2 ist aktuell leer.')).toBeInTheDocument();
+      expect(within(dialog).getByRole('region', { name: 'Szenen-Dauer' })).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Szene löschen' })).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Füllen' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('monitor carousel & Gesamt zoom-out (Bild 4)', () => {
+    it('renders snap targets in a horizontal snap container and toggles the zoomed-out Gesamt overview', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: DRAFT_WITH_CLIP,
+        assets: [SAMPLE_ASSET],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Bearbeiten' });
+
+      const snap1 = document.querySelector('[data-monitor-snap="1"]') as HTMLElement | null;
+      const snap2 = document.querySelector('[data-monitor-snap="2"]') as HTMLElement | null;
+      const snap3 = document.querySelector('[data-monitor-snap="3"]') as HTMLElement | null;
+      expect(snap1).not.toBeNull();
+      expect(snap2).not.toBeNull();
+      expect(snap3).not.toBeNull();
+      expect(snap1).toHaveAttribute('aria-pressed', 'true');
+
+      const scroller = (snap1 as HTMLElement).closest('.no-scrollbar');
+      expect(scroller).not.toBeNull();
+      expect(scroller).toHaveClass('snap-x', 'snap-mandatory', 'overflow-x-auto');
+
+      const stage = document.querySelector('[data-stage-mode]');
+      expect(stage).toHaveAttribute('data-stage-mode', 'carousel');
+
+      // Tapping the peeking neighbour monitor zooms into it.
+      await user.click(snap2!);
+      expect(snap2).toHaveAttribute('aria-pressed', 'true');
+      expect(snap1).toHaveAttribute('aria-pressed', 'false');
+
+      const gesamt = screen.getByRole('button', { name: /Gesamt|Ganze Wand/ });
+      expect(gesamt).toHaveAttribute('aria-pressed', 'false');
+
+      // First press: zoom out into the overview showing all three monitors.
+      await user.click(gesamt);
+      expect(gesamt).toHaveAttribute('aria-pressed', 'true');
+      expect(stage).toHaveAttribute('data-stage-mode', 'overview');
+      const wallEl = document.querySelector('[data-stage-wall]') as HTMLElement | null;
+      expect(wallEl).not.toBeNull();
+      expect(wallEl!.style.transform).toContain('scale(');
+      expect(Number(wallEl!.style.transform.match(/scale\(([\d.]+)\)/)?.[1] ?? '1')).toBeLessThan(1);
+      expect(scroller).toHaveClass('overflow-hidden');
+      expect(scroller).not.toHaveClass('snap-x');
+
+      // Second press: zoom back into the last focused monitor (Monitor 2).
+      await user.click(gesamt);
+      expect(gesamt).toHaveAttribute('aria-pressed', 'false');
+      expect(stage).toHaveAttribute('data-stage-mode', 'carousel');
+      expect(snap2).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('syncs monitor focus from horizontal carousel scroll without flickering during programmatic jumps', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: DRAFT_WITH_CLIP,
+        assets: [SAMPLE_ASSET],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Bearbeiten' });
+
+      const scroller = document.querySelector('[data-stage-mode="carousel"] .no-scrollbar') as HTMLElement;
+      const snap1 = document.querySelector('[data-monitor-snap="1"]') as HTMLElement;
+      const snap2 = document.querySelector('[data-monitor-snap="2"]') as HTMLElement;
+      const snap3 = document.querySelector('[data-monitor-snap="3"]') as HTMLElement;
+      expect(snap1).toHaveAttribute('aria-pressed', 'true');
+
+      // Compute one monitor step from the rendered wall geometry (monitorW + bezelCssPx).
+      const monitorW = parseFloat(snap1.style.width);
+      const wallW = parseFloat((document.querySelector('[data-stage-wall]') as HTMLElement).style.width);
+      const step = monitorW + wallW * (99 / 3438);
+
+      // User scrolls to Monitor 2: scroll -> focus sync activates Monitor 2.
+      Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: step });
+      fireEvent.scroll(scroller);
+      expect(snap2).toHaveAttribute('aria-pressed', 'true');
+
+      // Programmatic jump from Monitor 1 -> Monitor 3: passing Monitor 2 mid-animation must NOT flip focus back to 2.
+      await user.click(screen.getByRole('button', { name: 'Monitor 1' }));
+      scroller.scrollLeft = 0;
+      fireEvent.scroll(scroller);
+      await user.click(screen.getByRole('button', { name: 'Monitor 3' }));
+      expect(snap3).toHaveAttribute('aria-pressed', 'true');
+
+      // Simulate mid-scroll frame passing Monitor 2: focus stays on Monitor 3.
+      scroller.scrollLeft = step;
+      fireEvent.scroll(scroller);
+      expect(snap3).toHaveAttribute('aria-pressed', 'true');
+      expect(snap2).toHaveAttribute('aria-pressed', 'false');
+
+      // Reaching target unlocks programmatic scroll for subsequent user swipes.
+      scroller.scrollLeft = 2 * step;
+      fireEvent.scroll(scroller);
+      scroller.scrollLeft = step;
+      fireEvent.scroll(scroller);
+      expect(snap2).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('offsets --toaster-top below the top chrome and raises it while a bottom sheet is open', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: DRAFT_WITH_CLIP,
+        assets: [SAMPLE_ASSET],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+
+      expect(document.documentElement.style.getPropertyValue('--toaster-top')).toContain('6.5rem');
+
+      await user.click(screen.getByRole('button', { name: 'Medien' }));
+      await screen.findByRole('dialog');
+      expect(document.documentElement.style.getPropertyValue('--toaster-top')).toContain('0.5rem');
+    });
+  });
+
+  describe('layout sheet selection stability', () => {
+    it('preserves the user-selected reference monitor when assets reload while open', async () => {
+      const second: Asset = { ...SAMPLE_ASSET, id: 'asset-2', originalName: 'zweit.png' };
+      const scene = createEmptyScene('monitors');
+      if (scene.mode !== 'monitors') throw new Error('expected monitors scene');
+      scene.clips[1] = { ...SAMPLE_CLIP, id: 'c1', assetId: SAMPLE_ASSET.id, bereich: 1 };
+      scene.clips[2] = { ...SAMPLE_CLIP, id: 'c2', assetId: second.id, bereich: 2 };
+
+      const user = userEvent.setup();
+      const { rerender } = render(
+        <MobileLayoutSheet
+          open
+          onOpenChange={vi.fn()}
+          activeScene={scene}
+          assets={[SAMPLE_ASSET, second]}
+          focus={1}
+          lastMonitorSlot={1}
+          onSelectMonitorsMode={vi.fn()}
+          onSelectFullWallMode={vi.fn()}
+          onApplySameToAllThree={vi.fn()}
+        />,
+      );
+
+      const ref = screen.getByRole('region', { name: 'Bezugsmedium' });
+      const mon2 = within(ref).getByRole('button', { name: /Monitor 2/ });
+      await user.click(mon2);
+      expect(mon2).toHaveAttribute('aria-pressed', 'true');
+
+      // New assets array reference (e.g. background reload) must NOT reset selection back to Monitor 1.
+      const third: Asset = { ...SAMPLE_ASSET, id: 'asset-3', originalName: 'dritt.png' };
+      rerender(
+        <MobileLayoutSheet
+          open
+          onOpenChange={vi.fn()}
+          activeScene={scene}
+          assets={[SAMPLE_ASSET, second, third]}
+          focus={1}
+          lastMonitorSlot={1}
+          onSelectMonitorsMode={vi.fn()}
+          onSelectFullWallMode={vi.fn()}
+          onApplySameToAllThree={vi.fn()}
+        />,
+      );
+      expect(within(screen.getByRole('region', { name: 'Bezugsmedium' })).getByRole('button', { name: /Monitor 2/ })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
     });
   });
 });

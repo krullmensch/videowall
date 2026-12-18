@@ -6,6 +6,7 @@ import {
   assignAssetToFullWall,
   assignAssetToMonitor,
   assignAssetsToMonitors,
+  clearAllSceneClips,
   computeClipPanOverhang,
   createEmptyScene,
   isMobileSceneCompatible,
@@ -13,7 +14,9 @@ import {
   scenesToTimeline,
   setSceneDuration,
   stepRotation90,
+  switchSceneMode,
   timelineToScenes,
+  updateAllSceneClips,
 } from '../src/lib/mobileScenes';
 
 function makeAsset(overrides: Partial<Asset> = {}): Asset {
@@ -448,5 +451,128 @@ describe('mobileScenes: assignAssetsToMonitors', () => {
     const list = [scene];
     expect(assignAssetsToMonitors(list, scene.id, 1, []).scenes).toBe(list);
     expect(assignAssetsToMonitors(list, 'missing', 1, [a]).scenes).toBe(list);
+  });
+});
+
+describe('mobileScenes: switchSceneMode preferred slot', () => {
+  const a = makeAsset({ id: 'a', originalName: 'a.jpg' });
+  const b = makeAsset({ id: 'b', originalName: 'b.jpg' });
+  const c = makeAsset({ id: 'c', originalName: 'c.jpg' });
+
+  function threeMonitorScene() {
+    const scene = createEmptyScene('monitors');
+    let scenes = assignAssetToMonitor([scene], scene.id, 1, a);
+    scenes = assignAssetToMonitor(scenes, scene.id, 2, b);
+    scenes = assignAssetToMonitor(scenes, scene.id, 3, c);
+    return { scenes, sceneId: scene.id };
+  }
+
+  it('picks the preferred monitor clip when switching monitors -> alle', () => {
+    const { scenes, sceneId } = threeMonitorScene();
+
+    const next = switchSceneMode(scenes, sceneId, 'alle', 2);
+    const updated = next[0]!;
+    expect(updated.mode).toBe('alle');
+    if (updated.mode !== 'alle') throw new Error('expected alle scene');
+    expect(updated.clip).toMatchObject({
+      assetId: 'b',
+      bereich: 'alle',
+      projektion: 'wand',
+    });
+
+    const third = switchSceneMode(scenes, sceneId, 'alle', 3)[0]!;
+    if (third.mode !== 'alle') throw new Error('expected alle scene');
+    expect(third.clip?.assetId).toBe('c');
+  });
+
+  it('falls back to the first occupied monitor when the preferred slot is empty', () => {
+    const scene = createEmptyScene('monitors');
+    let scenes = assignAssetToMonitor([scene], scene.id, 2, b);
+    scenes = assignAssetToMonitor(scenes, scene.id, 3, c);
+
+    const next = switchSceneMode(scenes, scene.id, 'alle', 1)[0]!;
+    if (next.mode !== 'alle') throw new Error('expected alle scene');
+    expect(next.clip?.assetId).toBe('b');
+
+    const empty = createEmptyScene('monitors');
+    const stillEmpty = switchSceneMode([empty], empty.id, 'alle', 2)[0]!;
+    expect(stillEmpty.mode).toBe('alle');
+    if (stillEmpty.mode !== 'alle') throw new Error('expected alle scene');
+    expect(stillEmpty.clip).toBeNull();
+  });
+});
+
+describe('mobileScenes: updateAllSceneClips / clearAllSceneClips', () => {
+  const a = makeAsset({ id: 'a' });
+  const b = makeAsset({ id: 'b' });
+
+  it('updates all occupied monitor clips and leaves empty slots empty', () => {
+    const scene = createEmptyScene('monitors');
+    let scenes = assignAssetToMonitor([scene], scene.id, 1, a);
+    scenes = assignAssetToMonitor(scenes, scene.id, 3, b);
+
+    const next = updateAllSceneClips(scenes, scene.id, () => ({
+      einpassung: 'einpassen',
+      drehung: 90,
+    }));
+    const target = next[0]!;
+    if (target.mode !== 'monitors') throw new Error('expected monitors scene');
+    expect(target.clips[1]).toMatchObject({ assetId: 'a', einpassung: 'einpassen', drehung: 90 });
+    expect(target.clips[3]).toMatchObject({ assetId: 'b', einpassung: 'einpassen', drehung: 90 });
+    expect(target.clips[2]).toBeUndefined();
+
+    // Patch callback receives each clip (e.g. stepRotation90 per clip).
+    const rotated = updateAllSceneClips(next, scene.id, (clip) => ({
+      drehung: stepRotation90(clip.drehung),
+    }))[0]!;
+    if (rotated.mode !== 'monitors') throw new Error('expected monitors scene');
+    expect(rotated.clips[1]?.drehung).toBe(-180);
+    expect(rotated.clips[3]?.drehung).toBe(-180);
+
+    // Input scenes stay untouched.
+    const original = scenes[0]!;
+    if (original.mode !== 'monitors') throw new Error('expected monitors scene');
+    expect(original.clips[1]!.einpassung).toBe('füllen');
+  });
+
+  it('updates the single clip of an alle scene', () => {
+    const scene = createEmptyScene('alle');
+    const scenes = assignAssetToFullWall([scene], scene.id, a);
+
+    const next = updateAllSceneClips(scenes, scene.id, () => ({ einpassung: 'einpassen' }));
+    const target = next[0]!;
+    if (target.mode !== 'alle') throw new Error('expected alle scene');
+    expect(target.clip).toMatchObject({ assetId: 'a', bereich: 'alle', einpassung: 'einpassen' });
+
+    // An empty alle scene is left unchanged.
+    const empty = createEmptyScene('alle');
+    const untouched = updateAllSceneClips([empty], empty.id, () => ({ einpassung: 'einpassen' }));
+    expect(untouched[0]).toBe(empty);
+  });
+
+  it('clearAllSceneClips clears every clip in monitors and alle scenes', () => {
+    const monitors = createEmptyScene('monitors');
+    let scenes = assignAssetToMonitor([monitors], monitors.id, 1, a);
+    scenes = assignAssetToMonitor(scenes, monitors.id, 2, b);
+    const wall = createEmptyScene('alle');
+    scenes = [...scenes, ...assignAssetToFullWall([wall], wall.id, a)];
+
+    const clearedMonitors = clearAllSceneClips(scenes, monitors.id);
+    const m = clearedMonitors[0]!;
+    if (m.mode !== 'monitors') throw new Error('expected monitors scene');
+    expect(m.clips).toEqual({});
+    expect(clearedMonitors[1]).toBe(scenes[1]);
+
+    const clearedWall = clearAllSceneClips(scenes, wall.id);
+    const w = clearedWall[1]!;
+    if (w.mode !== 'alle') throw new Error('expected alle scene');
+    expect(w.clip).toBeNull();
+    expect(clearedWall[0]).toBe(scenes[0]);
+
+    // Already-empty scenes keep their identity.
+    const emptyMonitors = createEmptyScene('monitors');
+    expect(clearAllSceneClips([emptyMonitors], emptyMonitors.id)[0]).toBe(emptyMonitors);
+    const emptyWall = createEmptyScene('alle');
+    expect(clearAllSceneClips([emptyWall], emptyWall.id)[0]).toBe(emptyWall);
   });
 });

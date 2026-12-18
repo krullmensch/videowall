@@ -11,6 +11,8 @@ export interface MobileMiniWallStripProps {
   bezelPx: number;
   /** Called when a monitor is tapped while the active scene spans the whole wall (taps are locked). */
   onSelectBlockedMonitor?: () => void;
+  /** Gesamt toggle: enters the zoomed-out overview or zooms back into the last monitor. */
+  onToggleGesamt?: () => void;
 }
 
 const SLOTS = [1, 2, 3] as const;
@@ -43,6 +45,7 @@ export function MobileMiniWallStrip({
   onSelectFocus,
   bezelPx,
   onSelectBlockedMonitor,
+  onToggleGesamt,
 }: MobileMiniWallStripProps) {
   const assetById = new Map(assets.map((a) => [a.id, a]));
   const connected = activeScene?.mode === 'alle';
@@ -145,7 +148,7 @@ export function MobileMiniWallStrip({
         type="button"
         aria-label="Gesamt (Ganze Wand)"
         aria-pressed={focus === 'all'}
-        onClick={() => onSelectFocus('all')}
+        onClick={() => (onToggleGesamt ? onToggleGesamt() : onSelectFocus('all'))}
         className={cn(
           'min-h-[44px] shrink-0 touch-manipulation rounded-full border px-3 text-[12px] font-medium transition-colors',
           focus === 'all'

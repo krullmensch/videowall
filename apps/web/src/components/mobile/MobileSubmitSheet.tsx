@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { validateAbspielzeitraum } from '@videowand/shared';
 import type { SaveStatus } from '../../hooks/useStudioController';
@@ -66,10 +65,6 @@ export function MobileSubmitSheet({
   fieldErrors,
   onSubmit,
 }: MobileSubmitSheetProps) {
-  const [optionalOpen, setOptionalOpen] = useState(
-    () => kontakt.trim() !== '' || abspielVon !== '' || abspielBis !== '',
-  );
-
   const hasAnyDate = abspielVon !== '' || abspielBis !== '';
   const rangeResult = validateAbspielzeitraum(abspielVon || null, abspielBis || null);
   const rangeError =
@@ -182,78 +177,65 @@ export function MobileSubmitSheet({
             )}
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-[#111114]">
-            <button
-              type="button"
-              onClick={() => setOptionalOpen((v) => !v)}
-              aria-expanded={optionalOpen}
-              className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 px-3.5 text-[13px] font-medium text-zinc-300 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/30"
-            >
-              <span>Optional: Kontakt &amp; Zeitraum</span>
-              <svg
-                viewBox="0 0 12 8"
-                className={cn('size-2.5 shrink-0 text-zinc-500 transition-transform', optionalOpen && 'rotate-180')}
-                aria-hidden="true"
-              >
-                <path d="M1 1l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-              </svg>
-            </button>
-            {optionalOpen && (
-              <div className="flex flex-col gap-4 border-t border-white/10 px-3.5 py-4">
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="mobile-kontakt" className={ui.label}>
-                    Kontakt
-                  </label>
-                  <input
-                    id="mobile-kontakt"
-                    type="text"
-                    value={kontakt}
-                    onChange={(e) => onChangeKontakt(e.target.value)}
-                    placeholder="Telefon oder E-Mail (freiwillig)"
-                    className={cn(ui.input, 'h-11 min-h-[44px] text-[16px]')}
-                  />
-                </div>
+          <div className="flex flex-col gap-4 rounded-xl border border-white/10 bg-[#111114] px-3.5 py-4">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="mobile-kontakt" className={ui.label}>
+                Kontakt (optional)
+              </label>
+              <input
+                id="mobile-kontakt"
+                type="text"
+                value={kontakt}
+                onChange={(e) => onChangeKontakt(e.target.value)}
+                placeholder="Telefon oder E-Mail (freiwillig)"
+                className={cn(ui.input, 'h-11 min-h-[44px] text-[16px]')}
+              />
+            </div>
 
-                <div className="flex flex-col gap-1.5">
-                  <span className={ui.label}>Abspielzeitraum</span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[12px] text-zinc-400">von</span>
-                      <input
-                        id="mobile-von"
-                        type="date"
-                        value={abspielVon}
-                        onChange={(e) => onChangeAbspielVon(e.target.value)}
-                        className={cn(ui.input, 'min-h-[44px] px-2.5 text-[16px]')}
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[12px] text-zinc-400">bis</span>
-                      <input
-                        id="mobile-bis"
-                        type="date"
-                        value={abspielBis}
-                        onChange={(e) => onChangeAbspielBis(e.target.value)}
-                        className={cn(ui.input, 'min-h-[44px] px-2.5 text-[16px]')}
-                      />
-                    </label>
-                  </div>
-                  {rangeError && <FieldError id="mobile-range-error" message={rangeError} />}
-                  {hasAnyDate && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onChangeAbspielVon('');
-                        onChangeAbspielBis('');
-                      }}
-                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-black text-[13px] text-zinc-300 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
-                    >
-                      Zeitraum löschen
-                    </button>
-                  )}
-                </div>
+            <div className="flex flex-col gap-1.5">
+              <span className={ui.label}>Abspielzeitraum (optional)</span>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex min-w-0 flex-col gap-1.5">
+                  <span className="text-[12px] text-zinc-400">von</span>
+                  <input
+                    id="mobile-von"
+                    type="date"
+                    value={abspielVon}
+                    onChange={(e) => onChangeAbspielVon(e.target.value)}
+                    className={cn(
+                      ui.input,
+                      'block h-11 min-h-[44px] w-full min-w-0 max-w-full appearance-none px-2.5 text-[16px] [&::-webkit-date-and-time-value]:text-left',
+                    )}
+                  />
+                </label>
+                <label className="flex min-w-0 flex-col gap-1.5">
+                  <span className="text-[12px] text-zinc-400">bis</span>
+                  <input
+                    id="mobile-bis"
+                    type="date"
+                    value={abspielBis}
+                    onChange={(e) => onChangeAbspielBis(e.target.value)}
+                    className={cn(
+                      ui.input,
+                      'block h-11 min-h-[44px] w-full min-w-0 max-w-full appearance-none px-2.5 text-[16px] [&::-webkit-date-and-time-value]:text-left',
+                    )}
+                  />
+                </label>
               </div>
-            )}
+              {rangeError && <FieldError id="mobile-range-error" message={rangeError} />}
+              {hasAnyDate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeAbspielVon('');
+                    onChangeAbspielBis('');
+                  }}
+                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-black text-[13px] text-zinc-300 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                >
+                  Zeitraum löschen
+                </button>
+              )}
+            </div>
           </div>
 
           <Link

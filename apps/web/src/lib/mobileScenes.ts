@@ -324,9 +324,13 @@ function toMonitorsScene(scene: MobileScene): Extract<MobileScene, { mode: 'moni
   };
 }
 
-function toAlleScene(scene: MobileScene): Extract<MobileScene, { mode: 'alle' }> {
+function toAlleScene(
+  scene: MobileScene,
+  preferredSlot?: MonitorSlot,
+): Extract<MobileScene, { mode: 'alle' }> {
   if (scene.mode === 'alle') return scene;
-  const first = sceneClips(scene)[0];
+  const preferred = preferredSlot ? scene.clips[preferredSlot] : undefined;
+  const first = preferred ?? sceneClips(scene)[0];
   if (!first) return { id: scene.id, mode: 'alle', clip: null, dauer: scene.dauer };
   const { verschiebung: _v, ...rest } = first;
   void _v;
@@ -433,10 +437,11 @@ export function switchSceneMode(
   scenes: MobileScene[],
   sceneId: string,
   nextMode: 'monitors' | 'alle',
+  preferredSlot?: MonitorSlot,
 ): MobileScene[] {
   return mapScene(scenes, sceneId, (scene) => {
     if (scene.mode === nextMode) return scene;
-    return nextMode === 'alle' ? toAlleScene(scene) : toMonitorsScene(scene);
+    return nextMode === 'alle' ? toAlleScene(scene, preferredSlot) : toMonitorsScene(scene);
   });
 }
 
@@ -529,6 +534,41 @@ export function updateSceneClip(
       }
     }
     return changed ? { ...scene, clips } : scene;
+  });
+}
+
+/** Patches every occupied clip of a scene at once (full-wall clip or all monitor slots). */
+export function updateAllSceneClips(
+  scenes: MobileScene[],
+  sceneId: string,
+  getPatch: (clip: Clip) => Partial<Clip>,
+  assetById?: ReadonlyMap<string, Asset>,
+): MobileScene[] {
+  return mapScene(scenes, sceneId, (scene) => {
+    if (scene.mode === 'alle') {
+      if (!scene.clip) return scene;
+      return { ...scene, clip: patchClip(scene.clip, getPatch(scene.clip), assetById?.get(scene.clip.assetId)) };
+    }
+    let changed = false;
+    const clips: Partial<Record<MonitorSlot, Clip>> = {};
+    for (const slot of SLOTS) {
+      const c = scene.clips[slot];
+      if (!c) continue;
+      clips[slot] = patchClip(c, getPatch(c), assetById?.get(c.assetId));
+      changed = true;
+    }
+    return changed ? { ...scene, clips } : scene;
+  });
+}
+
+/** Removes every clip of a scene (full-wall clip or all occupied monitor slots). */
+export function clearAllSceneClips(scenes: MobileScene[], sceneId: string): MobileScene[] {
+  return mapScene(scenes, sceneId, (scene) => {
+    if (scene.mode === 'alle') {
+      return scene.clip === null ? scene : { ...scene, clip: null };
+    }
+    if (Object.keys(scene.clips).length === 0) return scene;
+    return { ...scene, clips: {} };
   });
 }
 

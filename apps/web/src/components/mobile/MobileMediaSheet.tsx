@@ -78,9 +78,6 @@ function UploadQueueRow({
               </p>
             </div>
           )}
-          {item.status === 'done' && (
-            <p className="mt-1.5 text-[12px] font-medium text-emerald-300">Fertig hochgeladen</p>
-          )}
           {item.status === 'aborted' && (
             <p className="mt-1.5 text-[12px] text-zinc-500">Abgebrochen</p>
           )}
@@ -194,7 +191,10 @@ export function MobileMediaSheet({
   const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const isEmpty = assets.length === 0 && uploadQueue.items.length === 0;
+  // Finished uploads already appear as thumbnails under "Deine Medien" – keep the queue lean.
+  const visibleQueueItems = uploadQueue.items.filter((item) => item.status !== 'done');
+
+  const isEmpty = assets.length === 0 && visibleQueueItems.length === 0;
 
   const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -242,7 +242,7 @@ export function MobileMediaSheet({
           Foto oder Video wählen
         </button>
 
-        {uploadQueue.items.length > 0 && (
+        {visibleQueueItems.length > 0 && (
           <section className="flex flex-col gap-2" aria-label="Uploads">
             {uploadQueue.hasActiveUploads && (
               <p className="text-[12px] font-medium text-amber-300">
@@ -250,7 +250,7 @@ export function MobileMediaSheet({
               </p>
             )}
             <ul className="flex flex-col gap-2">
-              {uploadQueue.items.map((item) => (
+              {visibleQueueItems.map((item) => (
                 <UploadQueueRow
                   key={item.id}
                   item={item}

@@ -15,7 +15,7 @@ interface MobileChromeValue {
 
 const MobileChromeContext = createContext<MobileChromeValue | null>(null);
 
-/** Provider controlling the mobile app chrome (header visibility, toaster offset). */
+/** Provider controlling the mobile app chrome (header visibility). */
 export function MobileChromeProvider({ children }: { children: ReactNode }) {
   const [hideHeader, setHideHeader] = useState(false);
   const value = useMemo<MobileChromeValue>(() => ({ hideHeader, setHideHeader }), [hideHeader]);
@@ -29,22 +29,24 @@ export function useMobileChrome(): MobileChromeValue {
 }
 
 /**
- * When `active` is true, hides the app header and lifts the toaster above the
- * open mobile bottom sheet (or to `toasterBottom`); restores both on cleanup.
+ * When `active` is true, hides the app header (e.g. inside MobileStudio / mobile admin)
+ * and sets `--toaster-top` so top-anchored mobile toasts clear pinned top bars/banners;
+ * restores both on cleanup.
  */
-export function useMobileStudioChrome(
-  active: boolean,
-  toasterBottom = 'calc(13.5rem + env(safe-area-inset-bottom, 0px))',
-): void {
+export function useMobileStudioChrome(active: boolean, toasterTop?: string): void {
   const { setHideHeader } = useMobileChrome();
 
   useEffect(() => {
     if (!active) return;
     setHideHeader(true);
-    document.documentElement.style.setProperty('--toaster-bottom', toasterBottom);
+    if (toasterTop) {
+      document.documentElement.style.setProperty('--toaster-top', toasterTop);
+    } else {
+      document.documentElement.style.removeProperty('--toaster-top');
+    }
     return () => {
       setHideHeader(false);
-      document.documentElement.style.removeProperty('--toaster-bottom');
+      document.documentElement.style.removeProperty('--toaster-top');
     };
-  }, [active, toasterBottom, setHideHeader]);
+  }, [active, toasterTop, setHideHeader]);
 }

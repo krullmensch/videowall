@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ControlSlider, Eye, Refresh, WarningTriangle } from 'iconoir-react';
+import { Eye, Refresh, WarningTriangle } from 'iconoir-react';
 import { adminPlayerPreviewUrl } from '../../../api/client';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import {
@@ -11,7 +11,6 @@ import {
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
 import { adminMobileUi } from './adminMobileUi';
-import { AdminConfirmSheet } from './AdminMobileSheets';
 
 export interface AdminMobileLiveProps {
   controller: AdminDashboardController;
@@ -31,13 +30,12 @@ function StatusPill({ label, dotClass }: { label: string; dotClass: string }) {
 }
 
 /**
- * „Live“ tab: online/NDI state, tappable live preview, current playback plus the two
- * quick controls (Kalibrierung, Notfall-Beitrag).
+ * „Live“ tab: online/NDI state, tappable live preview, current playback plus the
+ * Notfall-Beitrag quick control (calibration lives in „Mehr“ and the global banner).
  */
 export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [confirmTestbildOpen, setConfirmTestbildOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -54,8 +52,6 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
   const hasPreviewImage = playerStatus?.hasPreviewImage === true;
   const previewSrc = `${adminPlayerPreviewUrl}?t=${controller.refreshKey}`;
   const heartbeat = playerStatus ? formatRelativeHeartbeat(playerStatus.updatedAt, nowMs) : null;
-
-  const kalibrierungAktiv = dashboard.kalibrierungAktiv === true;
 
   const notfallId = dashboard.einstellungen.notfallBeitragId;
   const notfallTitel = notfallId
@@ -174,44 +170,6 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
       <section aria-label="Schnellzugriff" className="flex flex-col gap-3">
         <div className={adminMobileUi.card}>
           <div className="flex items-center gap-2">
-            <ControlSlider className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-            <span className={adminMobileUi.sectionLabel}>Kalibrierung</span>
-            <span
-              className={cn(
-                'ml-auto inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[11px] font-medium',
-                kalibrierungAktiv ? 'text-amber-200' : 'text-zinc-400',
-              )}
-            >
-              <span
-                className={cn('size-1.5 shrink-0 rounded-full', kalibrierungAktiv ? 'bg-amber-400' : 'bg-zinc-500')}
-                aria-hidden="true"
-              />
-              <span>{kalibrierungAktiv ? 'Aktiv' : 'Inaktiv'}</span>
-            </span>
-          </div>
-          <p className="mt-2 text-[13px] leading-snug text-zinc-400">
-            {kalibrierungAktiv
-              ? 'Das Testbild läuft aktuell auf der Videowand.'
-              : 'Zeigt ein Testbild auf der Wand, um Bezel und Ausrichtung zu prüfen.'}
-          </p>
-          <button
-            type="button"
-            disabled={controller.busy}
-            onClick={() => {
-              if (kalibrierungAktiv) {
-                void controller.handleToggleCalibration(false);
-              } else {
-                setConfirmTestbildOpen(true);
-              }
-            }}
-            className={cn('mt-3 w-full', kalibrierungAktiv ? adminMobileUi.btnSecondary : adminMobileUi.btnPrimary)}
-          >
-            {kalibrierungAktiv ? 'Testbild beenden' : 'Testbild aktivieren'}
-          </button>
-        </div>
-
-        <div className={adminMobileUi.card}>
-          <div className="flex items-center gap-2">
             <WarningTriangle className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
             <span className={adminMobileUi.sectionLabel}>Notfall-Beitrag</span>
           </div>
@@ -265,19 +223,6 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
           </button>
         </div>
       </MobileBottomSheet>
-
-      <AdminConfirmSheet
-        open={confirmTestbildOpen}
-        onOpenChange={setConfirmTestbildOpen}
-        title="Testbild aktivieren"
-        description="Auf der Videowand wird ein Kalibrierungs-Testbild angezeigt, bis du es wieder beendest."
-        confirmLabel="Testbild aktivieren"
-        busy={controller.busy}
-        onConfirm={async () => {
-          const ok = await controller.handleToggleCalibration(true);
-          if (ok) setConfirmTestbildOpen(false);
-        }}
-      />
     </div>
   );
 }

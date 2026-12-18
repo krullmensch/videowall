@@ -56,6 +56,8 @@ export interface WallPreviewCanvasProps {
   hideToolbar?: boolean;
   /** Size the frame to the available height instead of the legacy wall-stage CSS. */
   fitHeight?: boolean;
+  /** Fill the parent box exactly (no padding, no aspect overrides) — used by the mobile wall carousel. */
+  fillContainer?: boolean;
   /** Drop cached `<video>` elements of assets that are not on the timeline once more than 4 are cached. */
   evictUnusedVideos?: boolean;
   /** Called when the browser blocks `video.play()` (e.g. iOS Low Power Mode). */
@@ -214,6 +216,7 @@ export function WallPreviewCanvas({
   interactive: interactiveProp = true,
   hideToolbar = false,
   fitHeight = false,
+  fillContainer = false,
   evictUnusedVideos = false,
   onPlaybackBlocked,
   canvasHandleRef,
@@ -895,26 +898,34 @@ export function WallPreviewCanvas({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col p-3 md:p-5">
+      <div className={cn('flex min-h-0 flex-1 flex-col', !fillContainer && 'p-3 md:p-5')}>
         <div
-          className="wall-stage flex min-h-0 w-full flex-1 items-center justify-center"
+          className={cn(
+            'flex min-h-0 w-full flex-1 items-center justify-center',
+            !fillContainer && 'wall-stage',
+          )}
           style={
             {
               '--wall-aspect': String(wall.width / wall.height),
-              ...(fitHeight && focused ? { containerType: 'size' } : null),
+              ...(fitHeight && focused && !fillContainer ? { containerType: 'size' } : null),
             } as CSSProperties
           }
         >
           <div
             ref={frameRef}
             className={cn(
-              'relative shrink-0',
-              !fitHeight && 'wall-stage-frame',
-              fitHeight && focused && 'aspect-[9/16] h-full w-auto max-w-full',
-              fitHeight && !focused && 'aspect-[var(--wall-aspect)] max-h-full w-full',
+              'relative',
+              fillContainer
+                ? 'h-full w-full'
+                : cn(
+                    'shrink-0',
+                    !fitHeight && 'wall-stage-frame',
+                    fitHeight && focused && 'aspect-[9/16] h-full w-auto max-w-full',
+                    fitHeight && !focused && 'aspect-[var(--wall-aspect)] max-h-full w-full',
+                  ),
             )}
             style={
-              fitHeight && focused
+              !fillContainer && fitHeight && focused
                 ? {
                     width: 'min(100cqw, calc(100cqh * 9 / 16))',
                     height: 'min(100cqh, calc(100cqw * 16 / 9))',
@@ -930,8 +941,10 @@ export function WallPreviewCanvas({
               width={canvasWidth}
               height={height}
               className={cn(
-                'block w-full rounded-md border border-white/10 bg-black',
-                fitHeight ? 'h-full' : 'h-auto md:h-full',
+                'block w-full bg-black',
+                fillContainer
+                  ? 'h-full'
+                  : cn('rounded-md border border-white/10', fitHeight ? 'h-full' : 'h-auto md:h-full'),
               )}
               role="img"
               aria-label={focused ? `Vorschau von Monitor ${focusMonitor}` : 'Vorschau der Videowand mit drei Monitoren'}
