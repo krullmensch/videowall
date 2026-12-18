@@ -181,4 +181,36 @@ describe('TutorialTour', () => {
       expect(screen.getByRole('dialog')).toHaveAttribute('data-dock', 'bottom');
     });
   });
+
+  it('klemmt Spotlight bei vollbreitem Ziel innerhalb [2, vw - 2]', () => {
+    const vw = window.innerWidth;
+    const wand = document.querySelector('[data-tour="wand"]') as HTMLElement;
+    wand.getBoundingClientRect = () =>
+      ({ top: 100, left: 0, width: vw, height: 200, right: vw, bottom: 300, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+    wand.scrollIntoView = vi.fn();
+    setup(2);
+    const spot = document.querySelector('[data-target-id]') as HTMLElement;
+    expect(spot.style.left).toBe('2px');
+    expect(spot.style.width).toBe(`${vw - 4}px`);
+    expect(parseFloat(spot.style.left)).toBeGreaterThanOrEqual(0);
+    expect(parseFloat(spot.style.left) + parseFloat(spot.style.width)).toBeLessThanOrEqual(vw);
+  });
+
+  describe('Mobile Touch-Ziele', () => {
+    const origMM = window.matchMedia;
+    beforeEach(() => {
+      window.matchMedia = ((q: string) => ({ matches: false, media: q, addListener: vi.fn(), removeListener: vi.fn() })) as unknown as typeof window.matchMedia;
+    });
+    afterEach(() => {
+      window.matchMedia = origMM;
+    });
+
+    it('Aktions-Buttons haben min-h-[44px] und touch-manipulation', () => {
+      setup(2);
+      for (const name of ['Überspringen', 'Zurück', 'Weiter']) {
+        const btn = screen.getByRole('button', { name });
+        expect(btn).toHaveClass('min-h-[44px]', 'touch-manipulation');
+      }
+    });
+  });
 });

@@ -14,6 +14,8 @@ export interface MobileSceneStripProps {
   onAddScene: () => void;
   /** Called when the user starts scrubbing (drag or keyboard) the playback position. */
   onUserScrub?: () => void;
+  /** Tutorial mode: controls stay visually full but do nothing. */
+  readOnly?: boolean;
 }
 
 const SLOTS = [1, 2, 3] as const;
@@ -36,10 +38,12 @@ function MobileTransportRow({
   clock,
   totalDuration,
   onUserScrub,
+  readOnly = false,
 }: {
   clock: PlaybackClock;
   totalDuration: number;
   onUserScrub?: () => void;
+  readOnly?: boolean;
 }) {
   const currentTime = useClockTime(clock);
   const playing = useClockPlaying(clock);
@@ -112,7 +116,10 @@ function MobileTransportRow({
       <button
         type="button"
         aria-label={playing ? 'Pause' : 'Abspielen'}
-        onClick={() => clock.togglePlay()}
+        onClick={() => {
+          if (readOnly) return;
+          clock.togglePlay();
+        }}
         className="inline-flex size-11 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-[#111114] text-zinc-100 transition-colors active:bg-white/[0.12]"
       >
         {playing ? (
@@ -130,8 +137,12 @@ function MobileTransportRow({
         value={value}
         aria-label="Abspielposition"
         aria-valuetext={`${spokenTime(value)} von ${spokenTime(totalDuration)}`}
-        onPointerDown={beginPointerScrub}
+        onPointerDown={() => {
+          if (readOnly) return;
+          beginPointerScrub();
+        }}
         onChange={(e) => {
+          if (readOnly) return;
           const next = Number(e.target.value);
           if (pointerScrubRef.current) {
             setDragValue(next);
@@ -145,9 +156,18 @@ function MobileTransportRow({
           setDragValue(null);
           clock.seek(next);
         }}
-        onPointerUp={endScrub}
-        onPointerCancel={endScrub}
-        onBlur={endScrub}
+        onPointerUp={() => {
+          if (readOnly) return;
+          endScrub();
+        }}
+        onPointerCancel={() => {
+          if (readOnly) return;
+          endScrub();
+        }}
+        onBlur={() => {
+          if (readOnly) return;
+          endScrub();
+        }}
         className="h-11 min-w-0 flex-1 touch-none accent-white"
       />
 
@@ -185,6 +205,7 @@ interface SceneFilmstripRowProps {
   activeSceneId: string;
   onSelectScene: (sceneId: string) => void;
   onAddScene: () => void;
+  readOnly?: boolean;
 }
 
 const SceneFilmstripRow = memo(function SceneFilmstripRow({
@@ -192,6 +213,7 @@ const SceneFilmstripRow = memo(function SceneFilmstripRow({
   activeSceneId,
   onSelectScene,
   onAddScene,
+  readOnly = false,
 }: SceneFilmstripRowProps) {
   const activeChipRef = useRef<HTMLButtonElement | null>(null);
 
@@ -210,7 +232,10 @@ const SceneFilmstripRow = memo(function SceneFilmstripRow({
             ref={active ? activeChipRef : undefined}
             type="button"
             aria-current={active ? 'true' : undefined}
-            onClick={() => onSelectScene(scene.id)}
+            onClick={() => {
+              if (readOnly) return;
+              onSelectScene(scene.id);
+            }}
             className={cn(
               'flex h-11 shrink-0 touch-manipulation items-center gap-2 rounded-lg border px-2.5 transition-colors',
               active
@@ -235,7 +260,10 @@ const SceneFilmstripRow = memo(function SceneFilmstripRow({
       <button
         type="button"
         aria-label="Szene hinzufügen"
-        onClick={onAddScene}
+        onClick={() => {
+          if (readOnly) return;
+          onAddScene();
+        }}
         className="flex h-11 min-w-[44px] shrink-0 touch-manipulation items-center justify-center gap-1 rounded-lg border border-dashed border-white/20 px-2.5 text-zinc-300 transition-colors active:bg-white/[0.06]"
       >
         <Plus className="size-3.5" aria-hidden="true" />
@@ -255,15 +283,17 @@ export function MobileSceneStrip({
   onSelectScene,
   onAddScene,
   onUserScrub,
+  readOnly = false,
 }: MobileSceneStripProps) {
   return (
-    <div className="flex shrink-0 flex-col gap-1 border-t border-white/[0.08] bg-[#09090b] px-3 pb-1 pt-1">
-      <MobileTransportRow clock={clock} totalDuration={totalDuration} onUserScrub={onUserScrub} />
+    <div data-tour="mobile-szenen" className="flex shrink-0 flex-col gap-1 border-t border-white/[0.08] bg-[#09090b] px-3 pb-1 pt-1">
+      <MobileTransportRow clock={clock} totalDuration={totalDuration} onUserScrub={onUserScrub} readOnly={readOnly} />
       <SceneFilmstripRow
         scenes={scenes}
         activeSceneId={activeSceneId}
         onSelectScene={onSelectScene}
         onAddScene={onAddScene}
+        readOnly={readOnly}
       />
     </div>
   );

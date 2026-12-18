@@ -159,14 +159,12 @@ afterEach(() => {
 });
 
 describe('MobileStudio', () => {
-  it('renders the mobile studio at / without desktop header or tutorial, with monitor strip and dock', async () => {
-    // Prove the desktop tutorial does not auto-start when the seen flag is missing.
-    localStorage.removeItem('videowand.tutorial.v1');
-
+  it('renders the mobile studio at / without desktop header, with monitor strip, dock and tutorial trigger', async () => {
     renderAt('/');
 
     await waitFor(() => expect(document.querySelector('header')).toBeNull());
     expect(screen.getByRole('button', { name: 'Weiter' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Tutorial starten' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Monitor 1' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Monitor 2' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Monitor 3' })).toBeInTheDocument();

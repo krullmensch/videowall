@@ -44,6 +44,8 @@ export interface MobileWallStageProps {
   onOpenMediaPicker: () => void;
   canvasHandleRef: RefObject<WallPreviewCanvasHandle | null>;
   totalClipsCount: number;
+  /** Tutorial mode: all interactions are no-ops. */
+  readOnly?: boolean;
 }
 
 const FLASH_MS = 600;
@@ -82,6 +84,7 @@ export function MobileWallStage({
   onOpenMediaPicker,
   canvasHandleRef,
   totalClipsCount,
+  readOnly = false,
 }: MobileWallStageProps) {
   const currentTime = useClockTime(clock);
   const playing = useClockPlaying(clock);
@@ -152,6 +155,10 @@ export function MobileWallStage({
   useEffect(() => {
     if (playing) setPlaybackBlocked(false);
   }, [playing]);
+
+  useEffect(() => {
+    if (readOnly) setPlaybackBlocked(false);
+  }, [readOnly]);
 
   const sceneEmpty = !activeScene || isSceneEmpty(activeScene);
   const panActive = panMode && Boolean(activeClip && activeAsset);
@@ -252,6 +259,7 @@ export function MobileWallStage({
   }, [focus, stepCssPx, stageSize.width, stageSize.height, cancelProgrammaticScroll]);
 
   const handleScroll = (e: ReactUIEvent<HTMLDivElement>) => {
+    if (readOnly) return;
     if (focusRef.current === 'all' || panActive || stepCssPx <= 0) {
       return;
     }
@@ -294,6 +302,7 @@ export function MobileWallStage({
   };
 
   const handlePanDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (readOnly) return;
     if (!panActive || !activeClip || !activeAsset) return;
     if (panRef.current) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -347,6 +356,7 @@ export function MobileWallStage({
 
   // --- monitor snap frame interactions -----------------------------------------------------------
   const handleSnapClick = (slot: 1 | 2 | 3) => {
+    if (readOnly) return;
     if (panActive) return;
     if (focus !== 'all' && slot !== focus) {
       onSelectFocus(slot);
@@ -413,9 +423,10 @@ export function MobileWallStage({
                 fillContainer
                 evictUnusedVideos
                 canvasHandleRef={canvasHandleRef}
+                readOnly={readOnly}
                 onPlaybackBlocked={() => {
                   clock.pause();
-                  setPlaybackBlocked(true);
+                  if (!readOnly) setPlaybackBlocked(true);
                 }}
               />
             </div>
@@ -555,7 +566,7 @@ export function MobileWallStage({
         )}
 
         {/* iOS Low Power Mode blocked playback */}
-        {playbackBlocked && (
+        {!readOnly && playbackBlocked && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 px-6 backdrop-blur-[1px]">
             <button
               type="button"

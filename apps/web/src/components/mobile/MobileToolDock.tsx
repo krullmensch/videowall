@@ -12,7 +12,7 @@ export interface MobileToolDockProps {
 }
 
 const DOCK_BUTTON =
-  'flex min-h-[48px] flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40';
+  'flex min-h-[48px] w-full touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40';
 
 /**
  * Bottom tool dock: the three entry points into the mobile sheets (media, layout, edit).
@@ -30,9 +30,10 @@ export function MobileToolDock({
   const layoutHint = activeSceneMode === 'alle' ? 'Wand' : '1·2·3';
 
   return (
-    <div className="flex shrink-0 items-center gap-2 border-t border-white/10 bg-black px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5">
+    <div className="grid shrink-0 grid-cols-3 items-center gap-2 border-t border-white/10 bg-black px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5">
       <button
         type="button"
+        data-tour="mobile-medien"
         onClick={onOpenMedia}
         className={cn(
           DOCK_BUTTON,
@@ -55,9 +56,10 @@ export function MobileToolDock({
         <span>Medien</span>
       </button>
 
-      <button
-        type="button"
-        onClick={onOpenLayout}
+      <div data-tour="mobile-werkzeuge" className="col-span-2 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={onOpenLayout}
         className={cn(
           DOCK_BUTTON,
           activeSheet === 'layout'
@@ -72,20 +74,21 @@ export function MobileToolDock({
         </span>
       </button>
 
-      <button
-        type="button"
-        onClick={onOpenEdit}
-        disabled={!canEditScene}
-        className={cn(
-          DOCK_BUTTON,
-          activeSheet === 'edit'
-            ? 'bg-white/[0.08] text-white'
-            : 'text-zinc-400 hover:bg-white/[0.05] active:bg-white/[0.08]',
-        )}
-      >
-        <EditPencil className="size-5" aria-hidden="true" />
-        <span>Bearbeiten</span>
-      </button>
+        <button
+          type="button"
+          onClick={onOpenEdit}
+          disabled={!canEditScene}
+          className={cn(
+            DOCK_BUTTON,
+            activeSheet === 'edit'
+              ? 'bg-white/[0.08] text-white'
+              : 'text-zinc-400 hover:bg-white/[0.05] active:bg-white/[0.08]',
+          )}
+        >
+          <EditPencil className="size-5" aria-hidden="true" />
+          <span>Bearbeiten</span>
+        </button>
+      </div>
     </div>
   );
 }

@@ -9,6 +9,8 @@ export interface TutorialTourProps {
   onStepChange: (i: number) => void;
   onFinish: () => void;
   onSkip: () => void;
+  /** 'docked' forces bottom/top bar (e.g. mobile landscape), 'floating' forces desktop card. */
+  variant?: 'auto' | 'docked' | 'floating';
 }
 
 interface Box {
@@ -20,6 +22,8 @@ interface Box {
 }
 
 const PAD = 6;
+const EDGE = 2;
+const TOUCH = 'min-h-[44px] touch-manipulation';
 const MARGIN = 12;
 const FALLBACK_CARD = { w: 360, h: 220 };
 
@@ -48,7 +52,18 @@ function resolveTarget(step: TutorialStep): { id: string; el: Element } | null {
 
 function toBox(el: Element): Box {
   const r = el.getBoundingClientRect();
-  return { top: r.top - PAD, left: r.left - PAD, width: r.width + PAD * 2, height: r.height + PAD * 2 };
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const left = Math.max(EDGE, r.left - PAD);
+  const top = Math.max(EDGE, r.top - PAD);
+  const right = Math.min(vw - EDGE, r.right + PAD);
+  const bottom = Math.min(vh - EDGE, r.bottom + PAD);
+  return {
+    top,
+    left,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -91,7 +106,7 @@ const stopAndPrevent = (e: { stopPropagation: () => void; preventDefault: () => 
   e.stopPropagation();
 };
 
-export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip }: TutorialTourProps) {
+export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip, variant = 'auto' }: TutorialTourProps) {
   const step = steps[stepIndex];
   const total = steps.length;
   const isLast = stepIndex === total - 1;
@@ -137,6 +152,9 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
     };
     window.addEventListener('resize', schedule);
     window.addEventListener('scroll', schedule, true);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', schedule);
+    vv?.addEventListener('scroll', schedule);
     const ro = new ResizeObserver(schedule);
     if (target) ro.observe(target);
     ro.observe(document.documentElement);
@@ -144,6 +162,8 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', schedule);
       window.removeEventListener('scroll', schedule, true);
+      vv?.removeEventListener('resize', schedule);
+      vv?.removeEventListener('scroll', schedule);
       ro.disconnect();
     };
   }, [step, reposition, reducedMotion]);
@@ -220,11 +240,12 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
 
   if (!step) return null;
 
-  const cardStyle = desktop && pos ? { top: pos.top, left: pos.left } : undefined;
+  const isDesktopLayout = variant === 'docked' ? false : variant === 'floating' ? true : desktop;
+  const cardStyle = isDesktopLayout && pos ? { top: pos.top, left: pos.left } : undefined;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100]"
+      className="fixed inset-0 z-[100] overflow-hidden"
       onPointerDown={stop}
       onMouseDown={stop}
       onClick={stop}
@@ -257,16 +278,16 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={bodyId}
-        data-dock={desktop ? undefined : dockTop ? 'top' : 'bottom'}
+        data-dock={isDesktopLayout ? undefined : dockTop ? 'top' : 'bottom'}
         style={cardStyle}
         className={cn(
           'border border-white/15 bg-[#111114] p-4 shadow-2xl shadow-black/80',
-          desktop
+          isDesktopLayout
             ? 'absolute w-[360px] max-w-[calc(100vw-24px)] rounded-lg'
             : dockTop
-              ? 'fixed inset-x-0 top-0 rounded-b-lg pt-[max(1rem,env(safe-area-inset-top))]'
-              : 'fixed inset-x-0 bottom-0 rounded-t-lg pb-[max(1rem,env(safe-area-inset-bottom))]',
-          desktop && !pos && 'invisible',
+              ? 'fixed inset-x-0 top-0 rounded-b-xl border-x-0 border-t-0 pt-[max(1rem,env(safe-area-inset-top))]'
+              : 'fixed inset-x-0 bottom-0 rounded-t-xl border-x-0 border-b-0 pb-[max(1rem,env(safe-area-inset-bottom))]',
+          isDesktopLayout && !pos && 'invisible',
         )}
       >
         <p className={ui.label}>
@@ -279,19 +300,19 @@ export function TutorialTour({ steps, stepIndex, onStepChange, onFinish, onSkip 
           {step.body}
         </p>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <button type="button" className={ui.ghost} onClick={onSkip}>
+          <button type="button" className={cn(ui.ghost, !isDesktopLayout && TOUCH)} onClick={onSkip}>
             Überspringen
           </button>
           <div className="flex items-center gap-2">
             {!isFirst && (
-              <button type="button" className={ui.secondary} onClick={() => onStepChange(stepIndex - 1)}>
+              <button type="button" className={cn(ui.secondary, !isDesktopLayout && TOUCH)} onClick={() => onStepChange(stepIndex - 1)}>
                 Zurück
               </button>
             )}
             <button
               ref={nextRef}
               type="button"
-              className={ui.primary}
+              className={cn(ui.primary, !isDesktopLayout && TOUCH)}
               onClick={() => (isLast ? onFinish() : onStepChange(stepIndex + 1))}
             >
               {isLast ? 'Fertig' : 'Weiter'}

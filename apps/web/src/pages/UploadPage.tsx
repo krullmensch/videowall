@@ -91,20 +91,40 @@ export function UploadPage() {
     const timer = setTimeout(() => setSettingsTimedOut(true), SETTINGS_FALLBACK_MS);
     return () => clearTimeout(timer);
   }, []);
-  const tutorial = useTutorial((controller.settingsReady || settingsTimedOut) && !isMobile);
+  const tutorialReady =
+    (controller.settingsReady || settingsTimedOut) &&
+    (!isMobile || (!controller.loadingDraft && !controller.loadError && !controller.redirectToStatusPath));
+  const tutorial = useTutorial(tutorialReady);
+
+  // Desktop and mobile tours use different steps: restart from step 0 synchronously when the breakpoint flips.
+  const [tourVariant, setTourVariant] = useState(isMobile);
+  const effectiveStepIndex = tourVariant !== isMobile ? 0 : tutorial.stepIndex;
+  const { setStepIndex: setTutorialStepIndex } = tutorial;
+  useEffect(() => {
+    if (tourVariant !== isMobile) {
+      setTourVariant(isMobile);
+      if (tutorial.active && tutorial.stepIndex !== 0) setTutorialStepIndex(0);
+    }
+  }, [isMobile, tourVariant, tutorial.active, tutorial.stepIndex, setTutorialStepIndex]);
 
   const titelInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   const tourActive = tutorial.active;
   const demo = useMemo(() => {
-    if (!tourActive) return null;
+    if (!tourActive || isMobile) return null;
     const asset = createTutorialDemoAsset(bezelPx);
     return { asset, ...createTutorialDemoTimeline(asset) };
-  }, [tourActive, bezelPx]);
+  }, [tourActive, isMobile, bezelPx]);
 
   if (isMobile) {
-    return <MobileStudio controller={controller} uploadQueue={uploadQueue} />;
+    return (
+      <MobileStudio
+        controller={controller}
+        uploadQueue={uploadQueue}
+        tutorial={{ ...tutorial, stepIndex: effectiveStepIndex }}
+      />
+    );
   }
 
   const handleSelectClip = (clipId: string | null) => {
@@ -145,7 +165,7 @@ export function UploadPage() {
   };
 
   const shownAssets = demo ? [demo.asset] : assets;
-  const shownTimeline = demo ? (tutorial.stepIndex >= 1 ? demo.timeline : EMPTY_TIMELINE) : timeline;
+  const shownTimeline = demo ? (effectiveStepIndex >= 1 ? demo.timeline : EMPTY_TIMELINE) : timeline;
   const shownSelectedAssetIds = demo ? [] : selectedAssetIds;
   const shownSelectedClipId = demo ? null : selectedClipId;
   const shownTitel = demo ? TUTORIAL_DEMO_FORM.titel : titel;
@@ -153,7 +173,7 @@ export function UploadPage() {
   const shownKontakt = demo ? TUTORIAL_DEMO_FORM.kontakt : kontakt;
   const shownVon = demo ? TUTORIAL_DEMO_FORM.abspielVon : abspielVon;
   const shownBis = demo ? TUTORIAL_DEMO_FORM.abspielBis : abspielBis;
-  const playbackCommand = tourActive && tutorial.stepIndex >= 2 ? 'play-from-start' : 'stop';
+  const playbackCommand = tourActive && effectiveStepIndex >= 2 ? 'play-from-start' : 'stop';
 
   const selectedClip = shownTimeline.clips.find((c) => c.id === shownSelectedClipId) ?? null;
   const selectedAsset = selectedClip ? shownAssets.find((a) => a.id === selectedClip.assetId) : undefined;
@@ -407,7 +427,7 @@ export function UploadPage() {
       {tourActive && (
         <TutorialTour
           steps={TUTORIAL_STEPS}
-          stepIndex={tutorial.stepIndex}
+          stepIndex={effectiveStepIndex}
           onStepChange={tutorial.setStepIndex}
           onFinish={tutorial.finish}
           onSkip={tutorial.skip}

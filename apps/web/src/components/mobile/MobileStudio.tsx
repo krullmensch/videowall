@@ -55,10 +55,24 @@ import { MobileSubmitSheet, type MobileSubmitSheetProps } from './MobileSubmitSh
 import { MobileToolDock } from './MobileToolDock';
 import { MobileTopBar, formatClockDuration } from './MobileTopBar';
 import { MobileWallStage } from './MobileWallStage';
+import { createMobileTutorialDemo } from '../../tutorial/demo';
+import { MOBILE_TUTORIAL_STEPS } from '../../tutorial/steps';
+import { TutorialTour } from '../../tutorial/TutorialTour';
+
+export interface MobileTutorialController {
+  active: boolean;
+  stepIndex: number;
+  start: () => void;
+  setStepIndex: (index: number) => void;
+  finish: () => void;
+  skip: () => void;
+}
 
 export interface MobileStudioProps {
   controller: StudioController;
   uploadQueue: UploadQueue;
+  /** Omitted on the status page, where the tutorial is never enabled or shown. */
+  tutorial?: MobileTutorialController;
   isStatusPageDraft?: boolean;
   privateLink?: string;
   onCopyLink?: () => void;
@@ -142,6 +156,7 @@ export function MobileStudio({
   onCopyLink,
   onWithdraw,
   onSubmitted,
+  tutorial,
 }: MobileStudioProps) {
   const navigate = useNavigate();
   const { setTimeline } = controller;
@@ -166,11 +181,16 @@ export function MobileStudio({
   const [panMode, setPanMode] = useState(false);
   const [activeSheet, setActiveSheet] = useState<SheetId | null>(null);
 
+  const tourActive = Boolean(tutorial?.active);
+  const tourStepIndex = tutorial?.stepIndex ?? 0;
+  const shownIsCompatible = tourActive ? true : isCompatible;
+  const shownActiveSheet = tourActive ? null : activeSheet;
+
   // Place mobile toasts below TopBar + MiniWallStrip when closed, and at the top backdrop when a sheet is open.
   const toasterTop =
-    activeSheet !== null
+    shownActiveSheet !== null
       ? 'calc(env(safe-area-inset-top, 0px) + 0.5rem)'
-      : isCompatible
+      : shownIsCompatible
         ? 'calc(env(safe-area-inset-top, 0px) + 6.5rem)'
         : 'calc(env(safe-area-inset-top, 0px) + 3.5rem)';
   useMobileStudioChrome(true, toasterTop);
@@ -260,6 +280,48 @@ export function MobileStudio({
     void canvasHandleRef.current?.unlockPlayback();
   }, []);
   const clock = usePlaybackClock(totalDuration, { onBeforePlay });
+
+  // --- tutorial demo -------------------------------------------------------------------------------
+  const demo = useMemo(
+    () => (tourActive ? createMobileTutorialDemo(controller.bezelPx) : null),
+    [tourActive, controller.bezelPx],
+  );
+  const demoHasClip = Boolean(demo) && tourStepIndex >= 1;
+  // Isolated clock: the real clock (and its scene-following listener) stays untouched during the tour.
+  const demoClock = usePlaybackClock(demoHasClip ? demo!.fullWallTotalDuration : 0, { onBeforePlay });
+
+  useEffect(() => {
+    if (!tourActive) return;
+    clock.pause();
+    setPanMode(false);
+    setActiveSheet(null);
+  }, [tourActive, clock]);
+
+  const demoPlayingRef = useRef(false);
+  useEffect(
+    () =>
+      demoClock.subscribePlaying(() => {
+        if (!demoClock.getPlaying() && demoClock.getTime() < demoClock.getTotal()) {
+          demoPlayingRef.current = false;
+        }
+      }),
+    [demoClock],
+  );
+  useEffect(() => {
+    if (!tourActive || !demo || !demoHasClip || tourStepIndex < 2) {
+      demoPlayingRef.current = false;
+      demoClock.rewind();
+      return;
+    }
+    if (!demoPlayingRef.current) {
+      demoPlayingRef.current = true;
+      demoClock.setTotal(demo.fullWallTotalDuration);
+      if (demoClock.getTime() <= 0 || demoClock.getTime() >= demo.fullWallTotalDuration) {
+        demoClock.rewind();
+      }
+      demoClock.play();
+    }
+  }, [tourActive, demo, demoHasClip, tourStepIndex, demoClock]);
 
   // Follow the clock through scenes (also while paused, e.g. scrubbing) without per-tick re-renders.
   useEffect(
@@ -389,6 +451,7 @@ export function MobileStudio({
   };
 
   const handleUndo = () => {
+    if (tourActive) return;
     const entry = undoEntry;
     clearUndo();
     if (!entry) return;
@@ -400,16 +463,19 @@ export function MobileStudio({
   };
 
   const handleSelectScene = (sceneId: string) => {
+    if (tourActive) return;
     activateScene(sceneId, scenesRef.current);
   };
 
   const handleAddScene = () => {
+    if (tourActive) return;
     const scene = createEmptyScene('monitors');
     const next = applySceneMutation((prev) => [...prev, scene]);
     activateScene(scene.id, next);
   };
 
   const handleRequestFocus = (next: Focus) => {
+    if (tourActive) return;
     if (activeScene?.mode === 'alle') {
       if (next !== 'all') showAlleLockToast();
       else if (focusRef.current !== 'all') setFocusTracked('all', true);
@@ -419,10 +485,12 @@ export function MobileStudio({
   };
 
   const handleUserScrub = useCallback(() => {
+    if (tourActive) return;
     pinnedEmptySceneIdRef.current = null;
-  }, []);
+  }, [tourActive]);
 
   const handleSelectAsset = (asset: Asset) => {
+    if (tourActive) return;
     if (!activeScene) return;
     const sceneId = activeScene.id;
     let next: MobileScene[];
@@ -480,7 +548,7 @@ export function MobileStudio({
   );
 
   useEffect(() => {
-    if (pendingAssignRef.current.length === 0) return;
+    if (tourActive || pendingAssignRef.current.length === 0) return;
     const remaining: PendingAssign[] = [];
     for (const job of pendingAssignRef.current) {
       const asset = assetById.get(job.assetId);
@@ -492,9 +560,10 @@ export function MobileStudio({
       placeUploadedAsset(job.batch, asset);
     }
     pendingAssignRef.current = remaining;
-  }, [assetById, pendingTick, placeUploadedAsset]);
+  }, [assetById, pendingTick, placeUploadedAsset, tourActive]);
 
   const handleUploadFiles = (files: FileList | File[]) => {
+    if (tourActive) return;
     if (!activeScene) return;
     batchSeqRef.current += 1;
     const batch: UploadBatch = {
@@ -519,6 +588,7 @@ export function MobileStudio({
   };
 
   const handleDeleteAsset = async (assetId: string): Promise<boolean> => {
+    if (tourActive) return false;
     clearUndo();
     const snapshot = scenesRef.current;
     const pruned = pruneDeletedAssetFromScenes(snapshot, assetId).scenes;
@@ -538,6 +608,7 @@ export function MobileStudio({
   };
 
   const handleUpdateVersatz = (clipId: string, versatz: Versatz) => {
+    if (tourActive) return;
     if (!activeScene) return;
     const sceneId = activeScene.id;
     applySceneMutation((prev) => updateSceneClip(prev, sceneId, clipId, { versatz }));
@@ -577,6 +648,7 @@ export function MobileStudio({
   };
 
   const handleToggleGesamt = () => {
+    if (tourActive) return;
     if (activeScene?.mode === 'alle') return;
     setFocusTracked(focusRef.current === 'all' ? lastMonitorSlotRef.current : 'all');
   };
@@ -649,6 +721,7 @@ export function MobileStudio({
 
   // --- reset / submit --------------------------------------------------------------------------------------
   const handleConfirmReset = async () => {
+    if (tourActive) return;
     setResetBusy(true);
     try {
       clock.rewind();
@@ -666,6 +739,7 @@ export function MobileStudio({
   };
 
   const handleSubmit = async () => {
+    if (tourActive) return;
     setSubmitError(null);
     setFieldErrors({});
     const res = await controller.submit({ hasActiveUploads: uploadQueue.hasActiveUploads });
@@ -685,6 +759,7 @@ export function MobileStudio({
   };
 
   const openSheet = (sheet: SheetId) => {
+    if (tourActive) return;
     clock.pause();
     // Gesamt view of a monitors scene: media goes to the last monitor, never the whole wall.
     if (sheet === 'media' && activeScene?.mode === 'monitors' && focusRef.current === 'all') {
@@ -710,6 +785,7 @@ export function MobileStudio({
     }
   };
   const handleNavigateAdmin = () => {
+    if (tourActive) return;
     if (uploadQueue.hasActiveUploads) {
       setLeaveOpen(true);
       return;
@@ -717,6 +793,7 @@ export function MobileStudio({
     void leaveToAdmin();
   };
   const handleNavigateDatenschutz = () => {
+    if (tourActive) return;
     // New tab: running uploads and unsaved scene order stay untouched.
     window.open('/datenschutz', '_blank', 'noopener,noreferrer');
   };
@@ -743,6 +820,36 @@ export function MobileStudio({
     : controller.timeline.clips.length > 0
       ? Math.max(1, timelineToScenes(controller.timeline).length || 1)
       : 0;
+
+  const shownAssets = demo ? [demo.asset] : controller.assets;
+  const shownScenes = demo ? (demoHasClip ? demo.fullWallScenes : demo.emptyScenes) : scenes;
+  const shownActiveScene: MobileScene | null = demo ? shownScenes[0]! : activeScene;
+  const shownTimeline = demo ? (demoHasClip ? demo.fullWallTimeline : EMPTY_TIMELINE) : sceneTimeline;
+  const shownTotalDuration = demo ? (demoHasClip ? demo.fullWallTotalDuration : 0) : totalDuration;
+  const shownFocus: Focus = demo ? (demoHasClip ? 'all' : 1) : focus;
+  const shownClock = tourActive ? demoClock : clock;
+  const shownHasClips = demo ? demoHasClip : hasAnyClips;
+  const shownCanEditScene = demo
+    ? demoHasClip
+    : Boolean(activeScene) && (!isSceneEmpty(activeScene!) || scenes.length > 1);
+  const shownActiveClip: Clip | null = demo
+    ? demoHasClip && demo.fullWallScenes[0]!.mode === 'alle'
+      ? demo.fullWallScenes[0]!.clip
+      : null
+    : activeClip;
+  const shownActiveAsset: Asset | null = demo ? (demoHasClip ? demo.asset : null) : activeAsset;
+  const shownPanMode = tourActive ? false : panMode;
+  const shownUndoEntry = tourActive ? null : undoEntry;
+
+  const handleStartTutorial = tutorial
+    ? () => {
+        if (tourActive) return;
+        clock.pause();
+        setPanMode(false);
+        setActiveSheet(null);
+        tutorial.start();
+      }
+    : undefined;
 
   if (controller.loadingDraft) {
     return (
@@ -789,15 +896,22 @@ export function MobileStudio({
 
   const topBar = (
     <MobileTopBar
-      totalDuration={totalDuration}
-      hasClips={hasAnyClips}
-      hasActiveUploads={uploadQueue.hasActiveUploads}
-      activeUploadCount={uploadQueue.activeCount}
-      saveStatus={controller.saveStatus}
-      saveError={controller.saveError}
-      onRetrySave={() => void controller.flushSave()}
-      canReset={canReset}
-      onRequestReset={() => (isStatusPageDraft ? onWithdraw?.() : setResetOpen(true))}
+      totalDuration={shownTotalDuration}
+      hasClips={shownHasClips}
+      hasActiveUploads={tourActive ? false : uploadQueue.hasActiveUploads}
+      activeUploadCount={tourActive ? 0 : uploadQueue.activeCount}
+      saveStatus={tourActive ? 'idle' : controller.saveStatus}
+      saveError={tourActive ? null : controller.saveError}
+      onRetrySave={() => {
+        if (tourActive) return;
+        void controller.flushSave();
+      }}
+      canReset={tourActive ? false : canReset}
+      onRequestReset={() => {
+        if (tourActive) return;
+        if (isStatusPageDraft) onWithdraw?.();
+        else setResetOpen(true);
+      }}
       onOpenSubmit={() => openSheet('submit')}
       privateLink={privateLink}
       onCopyLink={onCopyLink}
@@ -805,12 +919,25 @@ export function MobileStudio({
       onNavigateDatenschutz={handleNavigateDatenschutz}
       isStatusPageDraft={isStatusPageDraft}
       onOpenHelp={() => openSheet('help')}
+      onStartTutorial={handleStartTutorial}
     />
   );
 
+  const tour =
+    tourActive && tutorial ? (
+      <TutorialTour
+        steps={MOBILE_TUTORIAL_STEPS}
+        stepIndex={tutorial.stepIndex}
+        onStepChange={tutorial.setStepIndex}
+        onFinish={tutorial.finish}
+        onSkip={tutorial.skip}
+        variant="docked"
+      />
+    ) : null;
+
   const submitSheet = (
     <MobileSubmitSheet
-      open={activeSheet === 'submit'}
+      open={!tourActive && activeSheet === 'submit'}
       onOpenChange={sheetOpenChange('submit')}
       sceneCount={sceneCount}
       totalDuration={totalDuration}
@@ -848,7 +975,7 @@ export function MobileStudio({
 
   const resetDialog = (
     <ConfirmDialog
-      open={resetOpen}
+      open={!tourActive && resetOpen}
       onOpenChange={setResetOpen}
       title="Entwurf verwerfen?"
       description="Alle Szenen, hochgeladenen Medien und Angaben dieses Entwurfs werden gelöscht."
@@ -861,7 +988,7 @@ export function MobileStudio({
 
   const leaveDialog = (
     <ConfirmDialog
-      open={leaveOpen}
+      open={!tourActive && leaveOpen}
       onOpenChange={setLeaveOpen}
       title="Uploads laufen noch"
       description="Wenn du jetzt zum Admin-Bereich wechselst, werden laufende Uploads abgebrochen."
@@ -873,7 +1000,7 @@ export function MobileStudio({
   );
 
   const helpSheet = (
-    <MobileBottomSheet open={activeSheet === 'help'} onOpenChange={sheetOpenChange('help')} title="Kurzhilfe">
+    <MobileBottomSheet open={!tourActive && activeSheet === 'help'} onOpenChange={sheetOpenChange('help')} title="Kurzhilfe">
       <ol className="flex flex-col gap-3 text-[13px] leading-snug text-zinc-300">
         <li className="flex gap-3">
           <span className="font-mono text-[12px] text-zinc-400">1</span>
@@ -902,7 +1029,7 @@ export function MobileStudio({
     </MobileBottomSheet>
   );
 
-  if (!isCompatible) {
+  if (!shownIsCompatible) {
     return (
       <main className="flex min-h-0 flex-1 flex-col bg-black">
         {topBar}
@@ -923,6 +1050,7 @@ export function MobileStudio({
         {helpSheet}
         {resetDialog}
         {leaveDialog}
+        {tour}
       </main>
     );
   }
@@ -930,39 +1058,48 @@ export function MobileStudio({
   return (
     <main className="flex min-h-0 flex-1 flex-col bg-black">
       {topBar}
-      <MobileMiniWallStrip
-        activeScene={activeScene}
-        assets={controller.assets}
-        focus={focus}
-        onSelectFocus={handleRequestFocus}
-        onSelectBlockedMonitor={showAlleLockToast}
-        bezelPx={controller.bezelPx}
-        onToggleGesamt={handleToggleGesamt}
-      />
-      <MobileWallStage
-        bezelPx={controller.bezelPx}
-        timeline={sceneTimeline}
-        assets={controller.assets}
-        clock={clock}
-        focus={focus}
-        onSelectFocus={handleRequestFocus}
-        activeScene={activeScene}
-        activeClip={activeClip}
-        activeAsset={activeAsset}
-        panMode={panMode}
-        onExitPanMode={() => setPanMode(false)}
-        onUpdateVersatz={handleUpdateVersatz}
-        onOpenMediaPicker={() => openSheet('media')}
-        canvasHandleRef={canvasHandleRef}
-        totalClipsCount={sceneTimeline.clips.length}
-      />
+      <div data-tour="mobile-wand" className="flex min-h-0 flex-1 flex-col">
+        <MobileMiniWallStrip
+          activeScene={shownActiveScene}
+          assets={shownAssets}
+          focus={shownFocus}
+          onSelectFocus={handleRequestFocus}
+          onSelectBlockedMonitor={() => {
+            if (tourActive) return;
+            showAlleLockToast();
+          }}
+          bezelPx={controller.bezelPx}
+          onToggleGesamt={handleToggleGesamt}
+        />
+        <MobileWallStage
+          bezelPx={controller.bezelPx}
+          timeline={shownTimeline}
+          assets={shownAssets}
+          clock={shownClock}
+          focus={shownFocus}
+          onSelectFocus={handleRequestFocus}
+          activeScene={shownActiveScene}
+          activeClip={shownActiveClip}
+          activeAsset={shownActiveAsset}
+          panMode={shownPanMode}
+          onExitPanMode={() => {
+            if (tourActive) return;
+            setPanMode(false);
+          }}
+          onUpdateVersatz={handleUpdateVersatz}
+          onOpenMediaPicker={() => openSheet('media')}
+          canvasHandleRef={canvasHandleRef}
+          totalClipsCount={shownTimeline.clips.length}
+          readOnly={tourActive}
+        />
+      </div>
       <div className="relative z-30 h-0 shrink-0">
-        {undoEntry && (
+        {shownUndoEntry && (
           <div
             aria-live="polite"
             className="absolute inset-x-3 bottom-2 flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-white/15 bg-[#18181b]/95 pl-3.5 pr-1 shadow-xl backdrop-blur"
           >
-            <span className="min-w-0 truncate text-[13px] text-zinc-200">{undoEntry.label}</span>
+            <span className="min-w-0 truncate text-[13px] text-zinc-200">{shownUndoEntry.label}</span>
             <button
               type="button"
               onClick={handleUndo}
@@ -974,26 +1111,27 @@ export function MobileStudio({
         )}
       </div>
       <MobileSceneStrip
-        scenes={scenes}
-        activeSceneId={activeScene?.id ?? ''}
-        totalDuration={totalDuration}
-        clock={clock}
+        scenes={shownScenes}
+        activeSceneId={shownActiveScene?.id ?? ''}
+        totalDuration={shownTotalDuration}
+        clock={shownClock}
         onSelectScene={handleSelectScene}
         onAddScene={handleAddScene}
         onUserScrub={handleUserScrub}
+        readOnly={tourActive}
       />
       <MobileToolDock
-        activeSheet={activeSheet === 'help' ? null : activeSheet}
-        activeUploadCount={uploadQueue.activeCount}
-        activeSceneMode={activeScene?.mode ?? 'monitors'}
-        canEditScene={Boolean(activeScene) && (!isSceneEmpty(activeScene!) || scenes.length > 1)}
+        activeSheet={shownActiveSheet === 'help' ? null : shownActiveSheet}
+        activeUploadCount={tourActive ? 0 : uploadQueue.activeCount}
+        activeSceneMode={shownActiveScene?.mode ?? 'monitors'}
+        canEditScene={shownCanEditScene}
         onOpenMedia={() => openSheet('media')}
         onOpenLayout={() => openSheet('layout')}
         onOpenEdit={() => openSheet('edit')}
       />
 
       <MobileMediaSheet
-        open={activeSheet === 'media'}
+        open={!tourActive && activeSheet === 'media'}
         onOpenChange={sheetOpenChange('media')}
         targetLabel={targetLabel}
         assets={controller.assets}
@@ -1003,7 +1141,7 @@ export function MobileStudio({
         onDeleteAsset={handleDeleteAsset}
       />
       <MobileLayoutSheet
-        open={activeSheet === 'layout'}
+        open={!tourActive && activeSheet === 'layout'}
         onOpenChange={sheetOpenChange('layout')}
         activeScene={activeScene}
         assets={controller.assets}
@@ -1014,7 +1152,7 @@ export function MobileStudio({
         onApplySameToAllThree={handleSameToAllThree}
       />
       <MobileEditSheet
-        open={activeSheet === 'edit'}
+        open={!tourActive && activeSheet === 'edit'}
         onOpenChange={sheetOpenChange('edit')}
         bezelPx={controller.bezelPx}
         activeScene={activeScene}
@@ -1040,6 +1178,7 @@ export function MobileStudio({
       {submitSheet}
       {resetDialog}
       {leaveDialog}
+      {tour}
     </main>
   );
 }
