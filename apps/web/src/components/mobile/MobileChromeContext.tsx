@@ -30,21 +30,21 @@ export function useMobileChrome(): MobileChromeValue {
 
 /**
  * When `active` is true, hides the app header and lifts the toaster above the
- * open mobile bottom sheet; restores both on cleanup.
+ * open mobile bottom sheet (or to `toasterBottom`); restores both on cleanup.
  */
-export function useMobileStudioChrome(active: boolean): void {
+export function useMobileStudioChrome(
+  active: boolean,
+  toasterBottom = 'calc(13.5rem + env(safe-area-inset-bottom, 0px))',
+): void {
   const { setHideHeader } = useMobileChrome();
 
   useEffect(() => {
     if (!active) return;
     setHideHeader(true);
-    document.documentElement.style.setProperty(
-      '--toaster-bottom',
-      'calc(13.5rem + env(safe-area-inset-bottom, 0px))',
-    );
+    document.documentElement.style.setProperty('--toaster-bottom', toasterBottom);
     return () => {
       setHideHeader(false);
       document.documentElement.style.removeProperty('--toaster-bottom');
     };
-  }, [active, setHideHeader]);
+  }, [active, toasterBottom, setHideHeader]);
 }
