@@ -4,6 +4,7 @@ import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { HeaderSlotContext } from './components/HeaderSlot';
 import { MobileChromeProvider, useMobileChrome } from './components/mobile/MobileChromeContext';
 import { Toaster } from './components/ui/Toaster';
+import { VideowandMark } from './components/VideowandMark';
 import { cn, ui } from './lib/ui';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { DatenschutzPage } from './pages/DatenschutzPage';
@@ -41,7 +42,7 @@ function AppShell() {
               title="Videowand HSBI"
               className="flex h-9 min-w-8 shrink-0 items-center gap-2.5 text-[14px] font-semibold tracking-tight text-zinc-50"
             >
-              <span className="size-2.5 rounded-[3px] bg-white" aria-hidden="true" />
+              <VideowandMark className="size-9 shrink-0" />
               <span className="hidden lg:inline">Videowand HSBI</span>
             </Link>
 
