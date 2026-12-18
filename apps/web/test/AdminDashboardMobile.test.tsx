@@ -1,0 +1,379 @@
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import {
+  DEFAULT_INSTAGRAM_SETTINGS,
+  STORY_PRESETS,
+  type AdminDashboardResponse,
+  type AdminInstagramOverviewResponse,
+  type Beitrag,
+  type InstagramStory,
+} from '@videowand/shared';
+import * as api from '../src/api/client';
+import { App } from '../src/App';
+import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobile';
+
+vi.mock('../src/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/api/client')>();
+  return {
+    ...actual,
+    adminMe: vi.fn(),
+    adminLogin: vi.fn(),
+    adminLogout: vi.fn(),
+    getDashboard: vi.fn(),
+    freigeben: vi.fn(),
+    ablehnen: vi.fn(),
+    playNow: vi.fn(),
+    putQueue: vi.fn(),
+    removeFromQueue: vi.fn(),
+    sofortRendern: vi.fn(),
+    archivieren: vi.fn(),
+    archivExport: vi.fn(),
+    setKalibrierung: vi.fn(),
+    neuRendernAlle: vi.fn(),
+    runAdminCleanup: vi.fn(),
+    adminDeleteBeitrag: vi.fn(),
+    adminUpdateBeitrag: vi.fn(),
+    runAdminArchiveCleanup: vi.fn(),
+    updateAdminEinstellungen: vi.fn(),
+    getInstagramOverview: vi.fn(),
+    blockInstagramStory: vi.fn(),
+    unblockInstagramStory: vi.fn(),
+  };
+});
+
+const originalMatchMedia: typeof window.matchMedia | undefined = window.matchMedia;
+
+function installMobileMatchMedia() {
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query === MOBILE_MEDIA_QUERY,
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+}
+
+function restoreMatchMedia() {
+  if (originalMatchMedia === undefined) {
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+  } else {
+    window.matchMedia = originalMatchMedia;
+  }
+}
+
+const NOW = '2026-12-09T10:00:00.000Z';
+
+function makeBeitrag(overrides: Partial<Beitrag>): Beitrag {
+  return {
+    id: 'id-1',
+    titel: 'Beitrag',
+    einreicherName: 'Person',
+    status: 'eingereicht',
+    erstelltAm: NOW,
+    aktualisiertAm: NOW,
+    timeline: { version: 1, clips: [] },
+    renderStatus: 'ausstehend',
+    sofortRendern: false,
+    dauer: 30,
+    ...overrides,
+  };
+}
+
+function makeStory(overrides: Partial<InstagramStory> = {}): InstagramStory {
+  return {
+    id: 'st-1',
+    channelId: 'ch-digital',
+    channelHandle: 'digital_hsbi',
+    igMediaId: 'ig-1',
+    mediaType: 'VIDEO',
+    sourceKind: 'video',
+    postedAt: NOW,
+    expiresAt: new Date(Date.now() + 5 * 3600 * 1000).toISOString(),
+    status: 'active',
+    renderStatus: 'fertig',
+    sourceDauer: 12,
+    renderedDauer: 24,
+    activeRenderId: 'story_st-1_abcd1234',
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+const queueBeitrag1 = makeBeitrag({
+  id: 'b-q1',
+  titel: 'Queue-Eins',
+  einreicherName: 'Clara Queue',
+  status: 'freigegeben',
+  renderStatus: 'fertig',
+});
+const queueBeitrag2 = makeBeitrag({
+  id: 'b-q2',
+  titel: 'Queue-Zwei',
+  einreicherName: 'Dora Queue',
+  status: 'freigegeben',
+  renderStatus: 'fertig',
+});
+
+const SAMPLE_DASHBOARD: AdminDashboardResponse = {
+  jetztLaeuft: {
+    online: true,
+    playerStatus: {
+      currentBeitragId: 'b-live',
+      positionSeconds: 12,
+      ndiActive: true,
+      diskUsedBytes: 2_000_000_000,
+      diskFreeBytes: 50_000_000_000,
+      hasPreviewImage: true,
+      updatedAt: '2026-12-09T10:05:00.000Z',
+    },
+    aktuellerBeitrag: makeBeitrag({
+      id: 'b-live',
+      titel: 'Live-Beitrag',
+      einreicherName: 'Anna Live',
+      status: 'freigegeben',
+      renderStatus: 'fertig',
+      dauer: 60,
+    }),
+  },
+  eingang: [
+    {
+      beitrag: makeBeitrag({ id: 'b-in', titel: 'Neuer Entwurf', einreicherName: 'Bernd Eingang' }),
+      assets: [],
+    },
+  ],
+  queue: [
+    { position: 0, beitrag: queueBeitrag1 },
+    { position: 1, beitrag: queueBeitrag2 },
+  ],
+  renderListe: [queueBeitrag1, queueBeitrag2],
+  archivierte: [],
+  abgelehnte: [],
+  einstellungen: {
+    bezelPx: 99,
+    fps: 30,
+    notfallBeitragId: null,
+    renderFensterStart: '23:00',
+    renderFensterEnde: '05:00',
+    archivZiel: '/Volumes/Archiv',
+    drehungProMonitor: ['cw', 'cw', 'cw'],
+  },
+  speicher: {
+    serverBytes: 5_000_000,
+    macUsedBytes: 2_000_000_000,
+    macFreeBytes: 50_000_000_000,
+  },
+};
+
+const EMPTY_EINGANG: AdminDashboardResponse = { ...SAMPLE_DASHBOARD, eingang: [] };
+
+const SAMPLE_INSTAGRAM: AdminInstagramOverviewResponse = {
+  configured: true,
+  presets: [...STORY_PRESETS],
+  channels: [],
+  settings: { ...DEFAULT_INSTAGRAM_SETTINGS },
+  stories: [makeStory()],
+};
+
+function renderAdmin() {
+  return render(
+    <MemoryRouter initialEntries={['/admin']}>
+      <App />
+    </MemoryRouter>,
+  );
+}
+
+function tabBar() {
+  return screen.getByRole('navigation', { name: 'Admin-Bereiche' });
+}
+
+function bottomTab(name: string) {
+  return within(tabBar()).getByRole('button', { name });
+}
+
+describe('AdminDashboardPage (mobile)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    installMobileMatchMedia();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockResolvedValue(SAMPLE_DASHBOARD);
+    vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
+    vi.mocked(api.freigeben).mockResolvedValue({});
+    vi.mocked(api.ablehnen).mockResolvedValue({});
+    vi.mocked(api.playNow).mockResolvedValue({});
+    vi.mocked(api.putQueue).mockResolvedValue({});
+    vi.mocked(api.setKalibrierung).mockResolvedValue({ active: false, playlist: {} });
+    vi.mocked(api.blockInstagramStory).mockResolvedValue({ story: makeStory({ status: 'blocked' }) });
+    vi.mocked(api.updateAdminEinstellungen).mockResolvedValue({ ...SAMPLE_DASHBOARD.einstellungen });
+  });
+
+  afterEach(() => {
+    restoreMatchMedia();
+    vi.useRealTimers();
+  });
+
+  it('shows 5 labelled bottom tabs, hides the app header and opens Eingang when submissions are pending', async () => {
+    const { container } = renderAdmin();
+
+    expect(await screen.findByRole('navigation', { name: 'Admin-Bereiche' })).toBeInTheDocument();
+    for (const label of ['Live', 'Eingang', 'Queue', 'Stories', 'Mehr']) {
+      expect(bottomTab(label)).toBeInTheDocument();
+    }
+    await waitFor(() => expect(container.querySelector('header')).toBeNull());
+    expect(bottomTab('Eingang')).toHaveTextContent('1');
+    expect(bottomTab('Eingang')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { level: 1, name: 'Eingang' })).toBeInTheDocument();
+    expect(screen.getByText('Neuer Entwurf')).toBeInTheDocument();
+  });
+
+  it('opens Live by default when nothing is pending', async () => {
+    vi.mocked(api.getDashboard).mockResolvedValue(EMPTY_EINGANG);
+    renderAdmin();
+
+    await screen.findByRole('navigation', { name: 'Admin-Bereiche' });
+    expect(bottomTab('Live')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
+  });
+
+  it('Eingang detail sheet: read-only preview, confirmed reject and approve', async () => {
+    const user = userEvent.setup();
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: /Neuer Entwurf/ }));
+    const sheet = await screen.findByRole('dialog');
+    await user.click(within(sheet).getByRole('button', { name: 'Vorschau laden' }));
+    expect(await within(sheet).findByRole('group', { name: 'Ausschnitt wählen' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Vorlagen' })).toBeNull();
+    expect(screen.queryByLabelText('Clip-Einstellungen')).toBeNull();
+
+    // Ablehnen fragt zuerst nach.
+    await user.click(within(sheet).getByRole('button', { name: 'Ablehnen' }));
+    expect(api.ablehnen).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+    await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
+    await waitFor(() => expect(api.ablehnen).toHaveBeenCalledWith('b-in'));
+  });
+
+  it('Eingang detail sheet: Freigeben calls api.freigeben', async () => {
+    const user = userEvent.setup();
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: /Neuer Entwurf/ }));
+    const sheet = await screen.findByRole('dialog');
+    await user.click(within(sheet).getByRole('button', { name: 'Freigeben' }));
+    await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in'));
+  });
+
+  it('Queue: play-now is confirmed and sort mode commits a single putQueue', async () => {
+    const user = userEvent.setup();
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+    const playButtons = await screen.findAllByRole('button', { name: 'Jetzt abspielen' });
+    await user.click(playButtons[0]);
+    expect(api.playNow).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole('dialog', { name: 'Jetzt abspielen' });
+    await user.click(within(confirm).getByRole('button', { name: 'Jetzt abspielen' }));
+    await waitFor(() => expect(api.playNow).toHaveBeenCalledWith('b-q1'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Sortieren' }));
+    await user.click(screen.getByRole('button', { name: 'Queue-Zwei nach oben' }));
+    expect(api.putQueue).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Fertig' }));
+    await waitFor(() => expect(api.putQueue).toHaveBeenCalledTimes(1));
+    expect(api.putQueue).toHaveBeenCalledWith(['b-q2', 'b-q1']);
+  });
+
+  it('keeps the Testbild banner across tabs and ends calibration from it', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...EMPTY_EINGANG, kalibrierungAktiv: true });
+    renderAdmin();
+
+    const banner = await screen.findByRole('status', { name: 'Testbild aktiv' });
+    expect(banner).toHaveTextContent('Testbild aktiv');
+
+    await user.click(bottomTab('Queue'));
+    expect(screen.getByRole('status', { name: 'Testbild aktiv' })).toBeInTheDocument();
+    await user.click(bottomTab('Mehr'));
+    const bannerOnMehr = screen.getByRole('status', { name: 'Testbild aktiv' });
+
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...EMPTY_EINGANG, kalibrierungAktiv: false });
+    await user.click(within(bannerOnMehr).getByRole('button', { name: 'Beenden' }));
+    await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Testbild aktiv' })).toBeNull());
+  });
+
+  it('Stories tab shows the Stories segment with Ausblenden; settings only after tapping Einstellungen', async () => {
+    const user = userEvent.setup();
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Stories' }));
+    expect(screen.getByRole('tab', { name: 'Stories' })).toHaveAttribute('aria-selected', 'true');
+    const hide = await screen.findByRole('button', { name: 'Ausblenden' });
+    expect(screen.queryByLabelText(/Abruf-Intervall/)).toBeNull();
+
+    await user.click(hide);
+    await waitFor(() => expect(api.blockInstagramStory).toHaveBeenCalledWith('st-1'));
+
+    await user.click(screen.getByRole('tab', { name: 'Einstellungen' }));
+    expect(await screen.findByLabelText(/Abruf-Intervall/)).toBeInTheDocument();
+  });
+
+  it('Mehr: rotation draft is marked unsaved, saved without leaking FPS, and leaving prompts confirmation', async () => {
+    const user = userEvent.setup();
+    let saved = SAMPLE_DASHBOARD.einstellungen;
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...EMPTY_EINGANG, einstellungen: saved }));
+    vi.mocked(api.updateAdminEinstellungen).mockImplementation(async (payload) => {
+      saved = { ...saved, ...payload };
+      return saved;
+    });
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Mehr' }));
+
+    // FPS-Entwurf (ungespeichert)
+    await user.click(screen.getByRole('button', { name: /Erweitert/ }));
+    const fpsInput = screen.getByLabelText(/Bildrate/);
+    await user.clear(fpsInput);
+    await user.type(fpsInput, '25');
+
+    // Monitor 1 drehen
+    const monitor1 = screen.getByRole('group', { name: 'Drehung Monitor 1' });
+    await user.click(within(monitor1).getByRole('button', { name: /ccw/ }));
+    expect(screen.getByText('Ungespeichert')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Drehungen speichern' }));
+    await waitFor(() => expect(api.updateAdminEinstellungen).toHaveBeenCalledTimes(1));
+    const payload = vi.mocked(api.updateAdminEinstellungen).mock.calls[0][0];
+    expect(payload.drehungProMonitor).toEqual(['ccw', 'cw', 'cw']);
+    expect(payload.fps).toBe(30);
+    await waitFor(() => expect(screen.queryByText('Ungespeichert')).toBeNull());
+
+    // FPS bleibt ungespeichert → Wechsel fragt nach.
+    await user.click(bottomTab('Live'));
+    const confirm = await screen.findByRole('dialog', { name: 'Ungespeicherte Einstellungen' });
+    // Seite liegt hinter dem Sheet (aria-hidden) – Tab hat nicht gewechselt.
+    expect(screen.getByRole('heading', { level: 1, name: 'Mehr', hidden: true })).toBeInTheDocument();
+
+    await user.click(within(confirm).getByRole('button', { name: 'Hier bleiben' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('heading', { level: 1, name: 'Mehr' })).toBeInTheDocument();
+
+    await user.click(bottomTab('Live'));
+    const confirm2 = await screen.findByRole('dialog', { name: 'Ungespeicherte Einstellungen' });
+    await user.click(within(confirm2).getByRole('button', { name: 'Verwerfen & wechseln' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
+
+    // Zurück zu Mehr: Entwurf wurde verworfen, kein erneuter Hinweis.
+    await user.click(bottomTab('Mehr'));
+    await user.click(bottomTab('Queue'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: 'Queue' })).toBeInTheDocument();
+  });
+});

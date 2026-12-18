@@ -1,0 +1,173 @@
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+
+const MAX_TICK_DT = 0.25;
+
+export interface PlaybackClockOptions {
+  /** Runs synchronously inside the user gesture, right before playback starts (iOS unlock). */
+  onBeforePlay?: () => void;
+}
+
+export interface PlaybackClock {
+  getTime(): number;
+  getPlaying(): boolean;
+  getTotal(): number;
+  subscribeTime(fn: () => void): () => void;
+  subscribePlaying(fn: () => void): () => void;
+  seek(t: number): void;
+  play(): void;
+  pause(): void;
+  togglePlay(): void;
+  rewind(): void;
+  setTotal(t: number): void;
+  setOnBeforePlay(fn?: () => void): void;
+  /** Stops the rAF loop and drops all subscribers. */
+  destroy(): void;
+}
+
+/**
+ * Pub/sub playback clock. Time and playing state live outside React state so a 60 fps rAF loop only
+ * re-renders components that subscribe via `useClockTime` / `useClockPlaying`.
+ */
+export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOptions = {}): PlaybackClock {
+  let time = 0;
+  let playing = false;
+  let total = Math.max(0, initialTotal);
+  let onBeforePlay = options.onBeforePlay;
+  let raf: number | null = null;
+  let last: number | null = null;
+  const timeSubs = new Set<() => void>();
+  const playingSubs = new Set<() => void>();
+
+  const emit = (subs: Set<() => void>) => {
+    Array.from(subs).forEach((fn) => fn());
+  };
+
+  const setTime = (t: number) => {
+    if (t === time) return;
+    time = t;
+    emit(timeSubs);
+  };
+
+  const cancelRaf = () => {
+    if (raf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+    raf = null;
+    last = null;
+  };
+
+  const setPlaying = (next: boolean) => {
+    if (playing === next) return;
+    playing = next;
+    if (!next) cancelRaf();
+    emit(playingSubs);
+  };
+
+  const tick = (now: number) => {
+    if (!playing) return;
+    if (last === null) last = now;
+    // Clamp so a suspended/backgrounded tab never jumps the clock to the end.
+    const dt = Math.max(0, Math.min((now - last) / 1000, MAX_TICK_DT));
+    last = now;
+    const next = time + dt;
+    if (next >= total) {
+      setTime(total);
+      setPlaying(false);
+      return;
+    }
+    setTime(next);
+    raf = requestAnimationFrame(tick);
+  };
+
+  const startPlaying = () => {
+    if (playing) return;
+    if (total <= 0) return;
+    // Must run synchronously inside the user gesture (iOS Low Power Mode blocks later play()).
+    onBeforePlay?.();
+    if (time >= total) setTime(0);
+    last = null;
+    playing = true;
+    emit(playingSubs);
+    if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(tick);
+  };
+
+  const onVisibilityChange = () => {
+    if (document.hidden === true) setPlaying(false);
+  };
+  const hasDocument = typeof document !== 'undefined';
+  if (hasDocument) document.addEventListener('visibilitychange', onVisibilityChange);
+
+  const clock: PlaybackClock = {
+    getTime: () => time,
+    getPlaying: () => playing,
+    getTotal: () => total,
+    subscribeTime(fn) {
+      timeSubs.add(fn);
+      return () => void timeSubs.delete(fn);
+    },
+    subscribePlaying(fn) {
+      playingSubs.add(fn);
+      return () => void playingSubs.delete(fn);
+    },
+    seek(t) {
+      setTime(Math.max(0, Math.min(total, Number.isFinite(t) ? t : 0)));
+    },
+    play: startPlaying,
+    pause() {
+      setPlaying(false);
+    },
+    togglePlay() {
+      if (playing) setPlaying(false);
+      else startPlaying();
+    },
+    rewind() {
+      setPlaying(false);
+      setTime(0);
+    },
+    setTotal(t) {
+      total = Math.max(0, Number.isFinite(t) ? t : 0);
+      if (total <= 0) {
+        setPlaying(false);
+        setTime(0);
+      } else if (time > total) {
+        setTime(total);
+      }
+    },
+    setOnBeforePlay(fn) {
+      onBeforePlay = fn;
+    },
+    destroy() {
+      if (hasDocument) document.removeEventListener('visibilitychange', onVisibilityChange);
+      cancelRaf();
+      playing = false;
+      timeSubs.clear();
+      playingSubs.clear();
+    },
+  };
+  return clock;
+}
+
+/** Stable-reference playback clock for the lifetime of the component. */
+export function usePlaybackClock(totalDuration: number, options: PlaybackClockOptions = {}): PlaybackClock {
+  const ref = useRef<PlaybackClock | null>(null);
+  if (ref.current === null) ref.current = createPlaybackClock(totalDuration, options);
+  const clock = ref.current;
+
+  useEffect(() => {
+    clock.setTotal(totalDuration);
+  }, [clock, totalDuration]);
+
+  useEffect(() => {
+    clock.setOnBeforePlay(options.onBeforePlay);
+  }, [clock, options.onBeforePlay]);
+
+  useEffect(() => () => clock.pause(), [clock]);
+
+  return clock;
+}
+
+export function useClockTime(clock: PlaybackClock): number {
+  return useSyncExternalStore(clock.subscribeTime, clock.getTime, clock.getTime);
+}
+
+export function useClockPlaying(clock: PlaybackClock): boolean {
+  return useSyncExternalStore(clock.subscribePlaying, clock.getPlaying, clock.getPlaying);
+}

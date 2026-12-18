@@ -70,12 +70,18 @@ export function DatenschutzPage() {
         <section className="flex flex-col gap-2" aria-labelledby="ds-browser">
           <h2 id="ds-browser" className={H2}>Speicherung im Browser</h2>
           <p className={P}>
-            Die Seite speichert in deinem Browser nur einen Eintrag im <code>localStorage</code> mit dem
-            Schlüssel <code className="font-mono text-zinc-100">videowand.tutorial.v1</code>. Er merkt
-            sich, dass du das Tutorial auf der Startseite gesehen oder übersprungen hast, damit es nicht
-            bei jedem Besuch erneut startet. Für Einreichende werden keine Cookies gesetzt; nur der
-            Admin-Bereich nutzt ein Anmelde-Cookie. Es wird kein Tracking eingesetzt und keine Daten an
-            Dritte weitergegeben.
+            Die Seite speichert in deinem Browser nur Einträge im <code>localStorage</code>. Der Schlüssel{' '}
+            <code className="font-mono text-zinc-100">videowand.tutorial.v1</code> merkt sich, dass du das
+            Tutorial auf der Startseite gesehen oder übersprungen hast, damit es nicht bei jedem Besuch
+            erneut startet. Der Schlüssel{' '}
+            <code className="font-mono text-zinc-100">videowand.mobileDraftId.v1</code> wird nur auf
+            Smartphones genutzt: Er speichert vorübergehend die ID deines unvollendeten Entwurfs (dein
+            privater Status-Link), damit deine Eingaben bei einem App-Wechsel oder Neuladen nicht verloren
+            gehen. Der Eintrag wird gelöscht, sobald du den Entwurf einreichst oder verwerfst. Bis dahin
+            könnte jeder, der Zugriff auf die Browserdaten deines Geräts hat, die Entwurfs-ID sehen; das
+            zeigt die ID selbst, nicht aber den Inhalt deines Beitrags. Für Einreichende werden keine
+            Cookies gesetzt; nur der Admin-Bereich nutzt ein Anmelde-Cookie. Es wird kein Tracking
+            eingesetzt und keine Daten an Dritte weitergegeben.
           </p>
           <p className={P}>
             Die Speicherung ist für den von dir gewünschten Dienst unbedingt erforderlich (§ 25 Abs. 2

@@ -69,7 +69,7 @@ function ToastCard({ toast }: { toast: ToastItem }) {
         type="button"
         aria-label="Hinweis schließen"
         onClick={() => dismissToast(toast.id)}
-        className="-m-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-zinc-500 hover:bg-white/10 hover:text-white"
+        className="-m-1 inline-flex size-11 sm:size-6 shrink-0 cursor-pointer items-center justify-center rounded text-zinc-500 hover:bg-white/10 hover:text-white"
       >
         <Xmark className="size-3.5" aria-hidden="true" />
       </button>
@@ -84,7 +84,7 @@ export function Toaster() {
   return createPortal(
     <div
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-4 bottom-4 z-[100] flex flex-col gap-2 sm:left-auto sm:right-4 sm:w-[360px]"
+      className="pointer-events-none fixed inset-x-4 bottom-[var(--toaster-bottom,1rem)] z-[100] flex flex-col gap-2 sm:left-auto sm:right-4 sm:w-[360px]"
     >
       {items.map((t) => (
         <ToastCard key={t.id} toast={t} />

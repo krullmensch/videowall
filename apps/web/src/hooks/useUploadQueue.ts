@@ -1,0 +1,290 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Asset } from '@videowand/shared';
+import { uploadAssetWithTus } from '../api/client';
+
+export const HEIC_ERROR_MESSAGE =
+  "HEIC-Fotos werden nicht direkt unterstützt. Bitte als JPEG auswählen oder in den iOS-Kameraeinstellungen 'Maximale Kompatibilität' aktivieren.";
+export const LARGE_FILE_WARNING = 'Große Datei – Upload kann im Mobilfunk länger dauern. App offen lassen.';
+export const LARGE_FILE_BYTES = 200 * 1024 * 1024;
+
+export type UploadQueueStatus = 'queued' | 'uploading' | 'done' | 'error' | 'aborted';
+
+export interface UploadQueueItem {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  progress: number;
+  status: UploadQueueStatus;
+  error?: string;
+  warning?: string;
+}
+
+export interface EnqueueOptions {
+  onAssetUploaded?: (assetId: string | null, item: UploadQueueItem) => void;
+}
+
+export interface UploadQueue {
+  items: UploadQueueItem[];
+  hasActiveUploads: boolean;
+  activeCount: number;
+  enqueueFiles: (files: FileList | File[], opts?: EnqueueOptions) => Promise<void>;
+  cancelUpload: (uploadId: string) => void;
+  dismissUpload: (uploadId: string) => void;
+  clearAll: () => void;
+}
+
+export interface UseUploadQueueOptions {
+  ensureBeitrag: () => Promise<string>;
+  onReloadAssets: () => Promise<Asset[] | void>;
+  onNotifyError?: (msg: string) => void;
+  onNotifyWarning?: (msg: string) => void;
+}
+
+export function isHeicFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const name = file.name.toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return name.endsWith('.heic') || name.endsWith('.heif') || type === 'image/heic' || type === 'image/heif';
+}
+
+interface Job {
+  id: string;
+  file: File;
+  opts?: EnqueueOptions;
+  settle: () => void;
+  cancelled: boolean;
+  cancel: () => void;
+  cancelPromise: Promise<never>;
+}
+
+interface WakeLockSentinelLike {
+  release?: () => Promise<void>;
+}
+
+let uploadCounter = 0;
+function makeUploadId(): string {
+  uploadCounter += 1;
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : Math.random().toString(36).slice(2, 10);
+  return `upload-${uploadCounter}-${rand}`;
+}
+
+const CANCELLED = Symbol('upload-cancelled');
+
+/** Serial (concurrency 1) tus upload queue with per-file ids, HEIC rejection and screen wake lock. */
+export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
+  const [items, setItems] = useState<UploadQueueItem[]>([]);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  const pendingRef = useRef<Job[]>([]);
+  const jobsRef = useRef<Map<string, Job>>(new Map());
+  const abortsRef = useRef<Map<string, () => void>>(new Map());
+  const runningRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  const patchItem = useCallback((id: string, patch: Partial<UploadQueueItem>) => {
+    if (!mountedRef.current) return;
+    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  }, []);
+
+  const runJob = useCallback(
+    async (job: Job) => {
+      if (job.cancelled) {
+        patchItem(job.id, { status: 'aborted' });
+        return;
+      }
+      patchItem(job.id, { status: 'uploading', progress: 0 });
+      try {
+        const beitragId = await optionsRef.current.ensureBeitrag();
+        if (job.cancelled) throw CANCELLED;
+        const { promise, abort } = uploadAssetWithTus({
+          beitragId,
+          file: job.file,
+          onProgress: (percent) => patchItem(job.id, { progress: percent }),
+        });
+        abortsRef.current.set(job.id, abort);
+        let assetId: string | null;
+        try {
+          assetId = await Promise.race([promise, job.cancelPromise]);
+        } finally {
+          abortsRef.current.delete(job.id);
+        }
+        await optionsRef.current.onReloadAssets();
+        patchItem(job.id, { status: 'done', progress: 100 });
+        try {
+          job.opts?.onAssetUploaded?.(assetId, {
+            id: job.id,
+            name: job.file.name,
+            sizeBytes: job.file.size,
+            progress: 100,
+            status: 'done',
+          });
+        } catch {
+          /* caller callback errors must not break the queue */
+        }
+      } catch (e) {
+        if (e === CANCELLED || job.cancelled) {
+          patchItem(job.id, { status: 'aborted' });
+          return;
+        }
+        const msg = e instanceof Error && e.message ? e.message : 'Upload fehlgeschlagen.';
+        patchItem(job.id, { status: 'error', error: msg });
+        optionsRef.current.onNotifyError?.(`„${job.file.name}“ konnte nicht hochgeladen werden: ${msg}`);
+      }
+    },
+    [patchItem],
+  );
+
+  const pump = useCallback(async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    let lock: WakeLockSentinelLike | null = null;
+    try {
+      try {
+        const wl = (navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<WakeLockSentinelLike> } })
+          .wakeLock;
+        lock = (await wl?.request('screen')) ?? null;
+      } catch {
+        lock = null;
+      }
+      while (pendingRef.current.length > 0) {
+        const job = pendingRef.current.shift()!;
+        try {
+          await runJob(job);
+        } finally {
+          jobsRef.current.delete(job.id);
+          job.settle();
+        }
+      }
+    } finally {
+      runningRef.current = false;
+      try {
+        await lock?.release?.();
+      } catch {
+        /* ignore */
+      }
+      // A file may have been enqueued between the last loop check and the flag reset.
+      if (pendingRef.current.length > 0) void pump();
+    }
+  }, [runJob]);
+
+  const enqueueFiles = useCallback(
+    (files: FileList | File[], opts?: EnqueueOptions): Promise<void> => {
+      const list = Array.from(files);
+      const newItems: UploadQueueItem[] = [];
+      const waits: Promise<void>[] = [];
+      const newJobs: Job[] = [];
+
+      for (const file of list) {
+        const id = makeUploadId();
+        const base: UploadQueueItem = {
+          id,
+          name: file.name,
+          sizeBytes: file.size,
+          progress: 0,
+          status: 'queued',
+        };
+        if (isHeicFile(file)) {
+          newItems.push({ ...base, status: 'error', error: HEIC_ERROR_MESSAGE });
+          optionsRef.current.onNotifyError?.(`„${file.name}“: ${HEIC_ERROR_MESSAGE}`);
+          continue;
+        }
+        if (file.size > LARGE_FILE_BYTES) {
+          base.warning = LARGE_FILE_WARNING;
+          optionsRef.current.onNotifyWarning?.(LARGE_FILE_WARNING);
+        }
+        newItems.push(base);
+
+        let settle: () => void = () => undefined;
+        waits.push(new Promise<void>((resolve) => (settle = resolve)));
+        let rejectCancel: (reason: unknown) => void = () => undefined;
+        const cancelPromise = new Promise<never>((_, reject) => (rejectCancel = reject));
+        cancelPromise.catch(() => undefined);
+        const job: Job = {
+          id,
+          file,
+          opts,
+          settle,
+          cancelled: false,
+          cancel: () => rejectCancel(CANCELLED),
+          cancelPromise,
+        };
+        newJobs.push(job);
+      }
+
+      if (newItems.length === 0) return Promise.resolve();
+      setItems((prev) => [...prev, ...newItems]);
+      for (const job of newJobs) {
+        jobsRef.current.set(job.id, job);
+        pendingRef.current.push(job);
+      }
+      if (newJobs.length > 0) void pump();
+      return Promise.all(waits).then(() => undefined);
+    },
+    [pump],
+  );
+
+  const cancelUpload = useCallback((uploadId: string) => {
+    const job = jobsRef.current.get(uploadId);
+    if (!job || job.cancelled) return;
+    job.cancelled = true;
+    const idx = pendingRef.current.indexOf(job);
+    if (idx >= 0) {
+      pendingRef.current.splice(idx, 1);
+      jobsRef.current.delete(uploadId);
+      if (mountedRef.current) {
+        setItems((prev) => prev.map((it) => (it.id === uploadId ? { ...it, status: 'aborted' } : it)));
+      }
+      job.settle();
+      return;
+    }
+    try {
+      abortsRef.current.get(uploadId)?.();
+    } catch {
+      /* ignore */
+    }
+    job.cancel();
+  }, []);
+
+  const dismissUpload = useCallback(
+    (uploadId: string) => {
+      cancelUpload(uploadId);
+      setItems((prev) => prev.filter((it) => it.id !== uploadId));
+    },
+    [cancelUpload],
+  );
+
+  const clearAll = useCallback(() => {
+    Array.from(jobsRef.current.keys()).forEach((id) => cancelUpload(id));
+    setItems([]);
+  }, [cancelUpload]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const jobs = jobsRef.current;
+    return () => {
+      mountedRef.current = false;
+      Array.from(jobs.keys()).forEach((id) => cancelUpload(id));
+    };
+  }, [cancelUpload]);
+
+  const activeCount = useMemo(
+    () => items.filter((it) => it.status === 'queued' || it.status === 'uploading').length,
+    [items],
+  );
+
+  return useMemo(
+    () => ({
+      items,
+      hasActiveUploads: activeCount > 0,
+      activeCount,
+      enqueueFiles,
+      cancelUpload,
+      dismissUpload,
+      clearAll,
+    }),
+    [items, activeCount, enqueueFiles, cancelUpload, dismissUpload, clearAll],
+  );
+}

@@ -1,12 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   computeTimelineDuration,
-  DEFAULT_BEZEL_PX,
   formatAbspielzeitraum,
-  validateAbspielzeitraum,
-  type Asset,
-  type Beitrag,
   type BeitragStatus,
   type Clip,
   type RenderStatus,
@@ -21,22 +17,15 @@ import {
   PauseSolid,
   PlaySolid,
   SendDiagonal,
+  ShareIos,
   SkipPrev,
   Trash,
 } from 'iconoir-react';
-import {
-  ApiError,
-  beitragPreviewUrl,
-  deleteAsset,
-  einreichen,
-  getBeitrag,
-  getPublicEinstellungen,
-  updateBeitrag,
-  zurueckziehen,
-} from '../api/client';
+import { ApiError, beitragPreviewUrl, zurueckziehen } from '../api/client';
 import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
+import { MobileStudio } from '../components/mobile/MobileStudio';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
@@ -49,8 +38,12 @@ import {
 } from '../components/TimelineEditor';
 import { ActionMenu } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { showToast } from '../components/ui/Toaster';
 import { WallPreviewCanvas, formatTime } from '../components/WallPreviewCanvas';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { usePlayback } from '../hooks/usePlayback';
+import { useStudioController } from '../hooks/useStudioController';
+import { useUploadQueue } from '../hooks/useUploadQueue';
 import { cn, ui } from '../lib/ui';
 
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
@@ -87,61 +80,140 @@ function renderStatusText(status: RenderStatus, fortschritt?: number, fehler?: s
   }
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through to the legacy path */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function canUseWebShare(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof window !== 'undefined' &&
+    window.isSecureContext
+  );
+}
+
+const RENDER_POLL_MS = 5000;
+const RENDER_POLL_MAX = 120;
+
 export function StatusPage() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const justSubmitted = Boolean((location.state as { justSubmitted?: boolean } | null)?.justSubmitted);
 
-  const [bezelPx, setBezelPx] = useState(DEFAULT_BEZEL_PX);
-  const [beitrag, setBeitrag] = useState<Beitrag | null>(null);
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [inspectorConflict, setInspectorConflict] = useState<string | null>(null);
+  const isMobile = useIsMobile();
+  // The controller owns the single getBeitrag() fetch for this page (draft and submitted views).
+  const controller = useStudioController({
+    initialBeitragId: id,
+    persistDraft: false,
+    autoSaveEnabled: isMobile,
+  });
+  const uploadQueue = useUploadQueue({
+    ensureBeitrag: controller.ensureBeitrag,
+    onReloadAssets: () => controller.reloadBeitrag(),
+    onNotifyError: (msg) => showToast({ title: msg }),
+    onNotifyWarning: (msg) => showToast({ title: msg }),
+  });
 
-  const [titel, setTitel] = useState('');
-  const [einreicherName, setEinreicherName] = useState('');
-  const [kontakt, setKontakt] = useState('');
-  const [abspielVon, setAbspielVon] = useState('');
-  const [abspielBis, setAbspielBis] = useState('');
-  const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE);
-  const [templateHint, setTemplateHint] = useState<string | null>(null);
+  const {
+    bezelPx,
+    loadedBeitrag: beitrag,
+    loadingDraft: loading,
+    loadError,
+    assets,
+    selectedAssetIds,
+    toggleSelectAsset,
+    selectedClipId,
+    setSelectedClipId,
+    inspectorConflict,
+    setInspectorConflict,
+    titel,
+    einreicherName,
+    kontakt,
+    abspielVon,
+    abspielBis,
+    setTitel,
+    setEinreicherName,
+    setKontakt,
+    setAbspielVon,
+    setAbspielBis,
+    timeline,
+    setTimeline,
+    templateHint,
+    setTemplateHint,
+    busy: controllerBusy,
+    error,
+    setError,
+    notice,
+    setNotice,
+    reloadBeitrag,
+    reloadFromServer,
+    setHasActiveUploads,
+  } = controller;
 
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [withdrawBusy, setWithdrawBusy] = useState(false);
   const [withdrawn, setWithdrawn] = useState(false);
   const [confirmWithdrawOpen, setConfirmWithdrawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const busy = controllerBusy || withdrawBusy;
+
+  useEffect(() => {
+    setHasActiveUploads(uploadQueue.hasActiveUploads);
+  }, [setHasActiveUploads, uploadQueue.hasActiveUploads]);
 
   const load = useCallback(async () => {
-    if (!id) return;
     try {
-      const [detail, pub] = await Promise.all([
-        getBeitrag(id),
-        getPublicEinstellungen().catch(() => ({ bezelPx: DEFAULT_BEZEL_PX, fps: 30 })),
-      ]);
-      setBeitrag(detail.beitrag);
-      setAssets(detail.assets);
-      setTitel(detail.beitrag.titel);
-      setEinreicherName(detail.beitrag.einreicherName);
-      setKontakt(detail.beitrag.kontakt ?? '');
-      setAbspielVon(detail.beitrag.abspielVon ?? '');
-      setAbspielBis(detail.beitrag.abspielBis ?? '');
-      setTimeline(detail.beitrag.timeline);
-      setBezelPx(pub.bezelPx);
+      await reloadFromServer();
       setError(null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Beitrag konnte nicht geladen werden.');
-    } finally {
-      setLoading(false);
     }
-  }, [id]);
+  }, [reloadFromServer, setError]);
 
+  // Auto-refresh the render status while an approved contribution is being rendered.
+  const pollStatus = beitrag?.status;
+  const pollRenderStatus = beitrag?.renderStatus;
+  const pollCountRef = useRef(0);
   useEffect(() => {
-    void load();
-  }, [load]);
+    pollCountRef.current = 0;
+  }, [id]);
+  useEffect(() => {
+    if (!id || pollStatus !== 'freigegeben') return;
+    if (pollRenderStatus !== 'geplant' && pollRenderStatus !== 'laeuft') return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (pollCountRef.current >= RENDER_POLL_MAX) {
+        window.clearInterval(timer);
+        return;
+      }
+      pollCountRef.current += 1;
+      void reloadBeitrag(id).catch(() => undefined);
+    }, RENDER_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [id, pollStatus, pollRenderStatus, reloadBeitrag]);
 
   const isDraft = beitrag?.status === 'entwurf';
   // Hook muss vor allen frühen Returns stehen; treibt die Vorschau nach dem Einreichen
@@ -191,7 +263,7 @@ export function StatusPage() {
     return (
       <main className="mx-auto flex max-w-lg flex-col gap-3 p-6">
         <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-300" role="alert">
-          {error ?? 'Beitrag nicht gefunden.'}
+          {loadError ?? error ?? 'Beitrag nicht gefunden.'}
         </div>
         <div>
           <Link to="/" className={ui.secondary}>
@@ -203,100 +275,89 @@ export function StatusPage() {
   }
 
   const privateLink = `${window.location.origin}/beitrag/${beitrag.id}`;
+  const shareAvailable = canUseWebShare();
 
   const handleCopyLink = async () => {
-    try {
-      await navigator.clipboard?.writeText(privateLink);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
+    const ok = await copyTextToClipboard(privateLink);
+    if (!ok) {
       setCopied(false);
+      showToast({ title: 'Link konnte nicht kopiert werden.' });
+      return;
     }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+    if (isMobile) showToast({ id: 'status-link-copied', title: 'Status-Link kopiert.', durationMs: 2500 });
   };
 
-  const checkAbspielzeitraum = (): boolean => {
-    const result = validateAbspielzeitraum(abspielVon || null, abspielBis || null);
-    if (!result.valid) {
-      setError(result.error);
-      return false;
+  const handleShareLink = async () => {
+    try {
+      await navigator.share({ title: beitrag.titel || 'Videowand-Beitrag', url: privateLink });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      showToast({ title: 'Link konnte nicht geteilt werden.' });
     }
-    return true;
   };
 
   const handleSave = async () => {
-    setError(null);
-    setNotice(null);
-    if (!checkAbspielzeitraum()) return;
-    setBusy(true);
-    try {
-      const updated = await updateBeitrag(beitrag.id, {
-        titel: titel.trim(),
-        einreicherName: einreicherName.trim(),
-        kontakt: kontakt.trim(),
-        timeline,
-        abspielVon: abspielVon || null,
-        abspielBis: abspielBis || null,
-      });
-      setBeitrag(updated.beitrag);
-      setAssets(updated.assets);
-      setTimeline(updated.beitrag.timeline);
-      setNotice('Änderungen gespeichert.');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Speichern fehlgeschlagen.');
-    } finally {
-      setBusy(false);
-    }
+    await controller.saveDraft({ notice: 'Änderungen gespeichert.', errorMessage: 'Speichern fehlgeschlagen.' });
   };
 
   const handleSubmit = async () => {
-    setError(null);
-    setNotice(null);
-    if (!checkAbspielzeitraum()) return;
-    setBusy(true);
-    try {
-      await updateBeitrag(beitrag.id, {
-        titel: titel.trim(),
-        einreicherName: einreicherName.trim(),
-        kontakt: kontakt.trim(),
-        timeline,
-        abspielVon: abspielVon || null,
-        abspielBis: abspielBis || null,
-      });
-      const submitted = await einreichen(beitrag.id);
-      setBeitrag(submitted.beitrag);
-      setAssets(submitted.assets);
-      setNotice('Beitrag wurde eingereicht.');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Einreichen fehlgeschlagen.');
-    } finally {
-      setBusy(false);
-    }
+    const res = await controller.submit({ hasActiveUploads: uploadQueue.hasActiveUploads });
+    if (res.ok) setNotice('Beitrag wurde eingereicht.');
   };
 
   const handleWithdraw = async () => {
     setError(null);
-    setBusy(true);
+    setWithdrawBusy(true);
     try {
       await zurueckziehen(beitrag.id);
+      uploadQueue.clearAll();
       setWithdrawn(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Zurückziehen fehlgeschlagen.');
+      const message = err instanceof ApiError ? err.message : 'Zurückziehen fehlgeschlagen.';
+      setError(message);
+      if (isMobile) showToast({ title: message });
     } finally {
-      setBusy(false);
+      setWithdrawBusy(false);
       setConfirmWithdrawOpen(false);
     }
   };
 
-  const handleDeleteAsset = async (assetId: string) => {
-    setError(null);
-    try {
-      await deleteAsset(beitrag.id, assetId);
-      setSelectedAssetIds((prev) => prev.filter((x) => x !== assetId));
-      await load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Datei konnte nicht gelöscht werden.');
-    }
+  const handleDeleteAsset = async (assetId: string): Promise<void> => {
+    // Prunes clips and PATCHes the timeline before the DELETE; no full reload needed.
+    await controller.deleteAssetWithPrune(assetId);
   };
+
+  const withdrawDialog = (
+    <ConfirmDialog
+      open={confirmWithdrawOpen}
+      onOpenChange={setConfirmWithdrawOpen}
+      title="Beitrag endgültig zurückziehen?"
+      description="Alle hochgeladenen Medien und Timeline-Daten dieses Beitrags werden unwiderruflich gelöscht."
+      confirmLabel="Endgültig zurückziehen"
+      destructive
+      busy={busy}
+      onConfirm={() => void handleWithdraw()}
+    />
+  );
+
+  if (isDraft && isMobile) {
+    return (
+      <>
+        <MobileStudio
+          controller={controller}
+          uploadQueue={uploadQueue}
+          isStatusPageDraft
+          privateLink={privateLink}
+          onCopyLink={() => void handleCopyLink()}
+          onWithdraw={() => setConfirmWithdrawOpen(true)}
+          onSubmitted={load}
+        />
+        {withdrawDialog}
+      </>
+    );
+  }
 
   const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedAsset = selectedClip ? assets.find((a) => a.id === selectedClip.assetId) : undefined;
@@ -404,14 +465,30 @@ export function StatusPage() {
             {privateLink}
           </code>
         </div>
-        <button type="button" onClick={handleCopyLink} className={cn(ui.ghost, 'h-8 px-2.5 text-[12px]')}>
-          {copied ? (
-            <Check className="size-4 text-emerald-400" aria-hidden="true" />
-          ) : (
-            <Copy className="size-4" aria-hidden="true" />
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void handleCopyLink()}
+            className={cn(ui.ghost, 'h-8 px-2.5 text-[12px]')}
+          >
+            {copied ? (
+              <Check className="size-4 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Copy className="size-4" aria-hidden="true" />
+            )}
+            <span>{copied ? 'Kopiert!' : 'Link kopieren'}</span>
+          </button>
+          {shareAvailable && (
+            <button
+              type="button"
+              onClick={() => void handleShareLink()}
+              className={cn(ui.ghost, 'h-8 px-2.5 text-[12px]')}
+            >
+              <ShareIos className="size-4" aria-hidden="true" />
+              <span>Teilen</span>
+            </button>
           )}
-          <span>{copied ? 'Kopiert!' : 'Link kopieren'}</span>
-        </button>
+        </div>
       </div>
 
       {justSubmitted && (
@@ -443,15 +520,13 @@ export function StatusPage() {
           <aside className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-52 md:overflow-y-auto md:border-r md:border-t-0 lg:w-64 xl:w-72">
             <MediaLibrary
               beitragId={beitrag.id}
-              ensureBeitrag={async () => beitrag.id}
+              ensureBeitrag={controller.ensureBeitrag}
               assets={assets}
               selectedAssetIds={selectedAssetIds}
-              onToggleSelect={(assetId) =>
-                setSelectedAssetIds((prev) =>
-                  prev.includes(assetId) ? prev.filter((x) => x !== assetId) : [...prev, assetId],
-                )
-              }
-              onUploaded={load}
+              onToggleSelect={toggleSelectAsset}
+              onUploaded={async () => {
+                await reloadBeitrag();
+              }}
               onDeleteAsset={handleDeleteAsset}
             />
           </aside>
@@ -575,7 +650,7 @@ export function StatusPage() {
                   </button>
                   <button
                     type="button"
-                    className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40"
+                    className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40 sm:size-9"
                     aria-label={submittedPlayback.playing ? 'Pause' : 'Abspielen'}
                     disabled={submittedDuration <= 0}
                     onClick={() => submittedPlayback.togglePlay()}
@@ -657,15 +732,7 @@ export function StatusPage() {
         </Link>
       </div>
 
-      <ConfirmDialog
-        open={confirmWithdrawOpen}
-        onOpenChange={setConfirmWithdrawOpen}
-        title="Beitrag endgültig zurückziehen?"
-        description="Alle hochgeladenen Medien und Timeline-Daten dieses Beitrags werden unwiderruflich gelöscht."
-        confirmLabel="Endgültig zurückziehen"
-        busy={busy}
-        onConfirm={() => void handleWithdraw()}
-      />
+      {withdrawDialog}
     </main>
   );
 }

@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import {
   DEFAULT_CENTER_BLUR_QR_CONFIG,
   STORY_PRESETS,
   ZOOM_FACTOR_MAX,
   ZOOM_FACTOR_MIN,
-  type AdminInstagramOverviewResponse,
   type BlurStrength,
   type CenterBlurQrConfig,
   type InstagramChannel,
-  type InstagramSettings,
   type InstagramStory,
   type QrPlacement,
   type StoryPresetId,
+  type UpdateInstagramChannelRequest,
 } from '@videowand/shared';
 import {
   Eye,
@@ -27,20 +26,15 @@ import {
   Refresh,
   Trash,
 } from 'iconoir-react';
+import { instagramOAuthStartUrl, instagramStoryPreviewUrl } from '../api/client';
 import {
-  ApiError,
-  blockInstagramStory,
-  createInstagramChannel,
-  deleteInstagramChannel,
-  disconnectInstagramChannel,
-  getInstagramOverview,
-  instagramOAuthStartUrl,
-  instagramStoryPreviewUrl,
-  syncInstagramNow,
-  unblockInstagramStory,
-  updateInstagramChannel,
-  updateInstagramSettings,
-} from '../api/client';
+  SETTING_RANGES,
+  ZOOM_ERROR,
+  connectionBadge,
+  formatRemaining,
+  mediaLabel,
+  useInstagramStoriesController,
+} from '../hooks/useInstagramStoriesController';
 import { cn, ui } from '../lib/ui';
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -51,108 +45,6 @@ export interface InstagramStoriesTabProps {
   onError: (message: string | null) => void;
   onNotice: (message: string | null) => void;
   refreshToken?: number;
-}
-
-type SettingsDraft = Record<Exclude<keyof InstagramSettings, 'musicFallbackAsImage'>, string> & {
-  musicFallbackAsImage: boolean;
-};
-
-const SETTING_RANGES: ReadonlyArray<{
-  key: Exclude<keyof InstagramSettings, 'musicFallbackAsImage'>;
-  min: number;
-  max: number;
-  label: string;
-  error: string;
-}> = [
-  {
-    key: 'pollIntervalMinutes',
-    min: 1,
-    max: 60,
-    label: 'Abruf-Intervall (Minuten)',
-    error: 'Abruf-Intervall muss eine ganze Zahl von 1–60 Minuten sein.',
-  },
-  {
-    key: 'minVideoDurationSec',
-    min: 5,
-    max: 120,
-    label: 'Mindestdauer Video-Stories (Sekunden)',
-    error: 'Mindestdauer für Video-Stories muss eine ganze Zahl von 5–120 Sekunden sein.',
-  },
-  {
-    key: 'imageDurationSec',
-    min: 5,
-    max: 60,
-    label: 'Dauer Foto-Stories (Sekunden)',
-    error: 'Dauer für Foto-Stories muss eine ganze Zahl von 5–60 Sekunden sein.',
-  },
-  {
-    key: 'insertEveryNBeitraege',
-    min: 1,
-    max: 20,
-    label: 'Einschub nach jedem N-ten Beitrag',
-    error: 'Häufigkeit muss eine ganze Zahl von 1–20 sein.',
-  },
-  {
-    key: 'storiesPerSlot',
-    min: 0,
-    max: 10,
-    label: 'Stories pro Einschub (0 = alle)',
-    error: 'Stories pro Einschub muss eine ganze Zahl von 0–10 sein (0 = alle).',
-  },
-];
-
-const ZOOM_ERROR = 'Zoom-Faktor muss zwischen 1,5 und 3,5 liegen.';
-
-function toDraft(settings: InstagramSettings): SettingsDraft {
-  return {
-    pollIntervalMinutes: String(settings.pollIntervalMinutes),
-    minVideoDurationSec: String(settings.minVideoDurationSec),
-    imageDurationSec: String(settings.imageDurationSec),
-    insertEveryNBeitraege: String(settings.insertEveryNBeitraege),
-    storiesPerSlot: String(settings.storiesPerSlot),
-    musicFallbackAsImage: settings.musicFallbackAsImage,
-  };
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof ApiError ? err.message : 'Aktion fehlgeschlagen.';
-}
-
-function formatDaysSuffix(days: number | null): string {
-  return days === null ? '' : ` (${days} ${days === 1 ? 'Tag' : 'Tage'})`;
-}
-
-function connectionBadge(channel: InstagramChannel): { label: string; dot: string } {
-  switch (channel.connectionStatus) {
-    case 'connected':
-      return {
-        label: `Verbunden${formatDaysSuffix(channel.tokenDaysRemaining)}`,
-        dot: 'bg-emerald-400',
-      };
-    case 'expiring':
-      return {
-        label: `Läuft bald ab${formatDaysSuffix(channel.tokenDaysRemaining)}`,
-        dot: 'bg-amber-400',
-      };
-    case 'error':
-      return { label: 'Fehler', dot: 'bg-red-400' };
-    default:
-      return { label: 'Nicht verbunden', dot: 'bg-zinc-500' };
-  }
-}
-
-function formatRemaining(expiresAt: string, nowMs: number): string {
-  const ms = Date.parse(expiresAt) - nowMs;
-  if (!Number.isFinite(ms) || ms <= 0) return 'abgelaufen';
-  const totalMinutes = Math.floor(ms / 60000);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return hours > 0 ? `noch ${hours} Std. ${minutes} Min.` : `noch ${minutes} Min.`;
-}
-
-function mediaLabel(story: InstagramStory): string {
-  if (story.sourceKind === 'music_thumbnail_fallback') return 'Foto (Musik-Standbild-Fallback)';
-  return story.mediaType === 'VIDEO' ? 'Video' : 'Foto';
 }
 
 function qrMonitors(config: CenterBlurQrConfig): Set<'left' | 'right'> {
@@ -221,7 +113,7 @@ interface ChannelCardProps {
   channel: InstagramChannel;
   configured: boolean;
   busy: boolean;
-  onUpdate: (channel: InstagramChannel, body: Parameters<typeof updateInstagramChannel>[1]) => void;
+  onUpdate: (channel: InstagramChannel, body: UpdateInstagramChannelRequest) => void;
   onRequestDisconnect: (channel: InstagramChannel) => void;
   onRequestDelete: (channel: InstagramChannel) => void;
   onError: (message: string | null) => void;
@@ -473,188 +365,32 @@ export function InstagramStoriesTab({
   onNotice,
   refreshToken,
 }: InstagramStoriesTabProps) {
-  const [overview, setOverview] = useState<AdminInstagramOverviewResponse | null>(null);
-  const [draft, setDraft] = useState<SettingsDraft | null>(null);
-  const [newHandle, setNewHandle] = useState('');
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [settingsOpen, setSettingsOpen] = useState(true);
-  const [pendingAction, setPendingAction] = useState<{
-    kind: 'disconnect' | 'delete';
-    channel: InstagramChannel;
-  } | null>(null);
-
-  const callbacks = useRef({ onBusy, onError, onNotice });
-  callbacks.current = { onBusy, onError, onNotice };
-  const prevRefreshToken = useRef(refreshToken ?? 0);
-
-  const load = useCallback(
-    async (override?: { channel?: InstagramChannel; settings?: InstagramSettings }) => {
-      const data = await getInstagramOverview();
-      const channels = override?.channel
-        ? data.channels.map((c) => (c.id === override.channel!.id ? override.channel! : c))
-        : data.channels;
-      const settings = override?.settings ?? data.settings;
-      setOverview({ ...data, channels, settings });
-      setDraft(toDraft(settings));
-    },
-    [],
-  );
-
-  useEffect(() => {
-    let active = true;
-    getInstagramOverview()
-      .then((data) => {
-        if (!active) return;
-        setOverview(data);
-        setDraft(toDraft(data.settings));
-      })
-      .catch((err) => {
-        if (active)
-          callbacks.current.onError(
-            err instanceof ApiError ? err.message : 'Instagram-Daten konnten nicht geladen werden.',
-          );
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    const current = refreshToken ?? 0;
-    if (current > 0 && current !== prevRefreshToken.current) {
-      prevRefreshToken.current = current;
-      void load().catch((err) => {
-        callbacks.current.onError(
-          err instanceof ApiError ? err.message : 'Instagram-Daten konnten nicht geladen werden.',
-        );
-      });
-    }
-  }, [refreshToken, load]);
-
-  useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const act = async (fn: () => Promise<void>) => {
-    onBusy(true);
-    onError(null);
-    onNotice(null);
-    try {
-      await fn();
-    } catch (err) {
-      onError(errorMessage(err));
-    } finally {
-      onBusy(false);
-    }
-  };
-
-  const replaceChannel = (channel: InstagramChannel) =>
-    setOverview((prev) =>
-      prev ? { ...prev, channels: prev.channels.map((c) => (c.id === channel.id ? channel : c)) } : prev,
-    );
-  const replaceStory = (story: InstagramStory) =>
-    setOverview((prev) =>
-      prev ? { ...prev, stories: prev.stories.map((s) => (s.id === story.id ? story : s)) } : prev,
-    );
-
-  const handleUpdate = (channel: InstagramChannel, body: Parameters<typeof updateInstagramChannel>[1]) =>
-    act(async () => {
-      const res = await updateInstagramChannel(channel.id, body);
-      replaceChannel(res.channel);
-      if (body.presetId !== undefined || body.presetConfig !== undefined) {
-        await load({ channel: res.channel });
-      }
-    });
-
-  const executePendingAction = () => {
-    if (!pendingAction) return;
-    const { kind, channel } = pendingAction;
-    setPendingAction(null);
-    if (kind === 'disconnect') {
-      void act(async () => {
-        const res = await disconnectInstagramChannel(channel.id);
-        replaceChannel(res.channel);
-        onNotice(`Verbindung zu @${channel.handle} getrennt.`);
-      });
-    } else {
-      void act(async () => {
-        await deleteInstagramChannel(channel.id);
-        setOverview((prev) =>
-          prev
-            ? {
-                ...prev,
-                channels: prev.channels.filter((c) => c.id !== channel.id),
-                stories: prev.stories.filter((s) => s.channelId !== channel.id),
-              }
-            : prev,
-        );
-        onNotice(`Kanal @${channel.handle} entfernt.`);
-      });
-    }
-  };
-
-  const handleAddChannel = (e: FormEvent) => {
-    e.preventDefault();
-    const handle = newHandle.trim();
-    if (!handle) {
-      onError('Bitte einen Instagram-Handle eingeben.');
-      return;
-    }
-    void act(async () => {
-      const res = await createInstagramChannel({ handle });
-      setOverview((prev) => (prev ? { ...prev, channels: [...prev.channels, res.channel] } : prev));
-      setNewHandle('');
-      onNotice(`Kanal @${res.channel.handle} hinzugefügt.`);
-    });
-  };
-
-  const handleSync = () =>
-    void act(async () => {
-      const result = await syncInstagramNow();
-      await load();
-      const newStories = result.channels.reduce((sum, c) => sum + c.newStories, 0);
-      const expiredStories = result.channels.reduce((sum, c) => sum + c.expiredStories, 0);
-      const stories = newStories === 1 ? '1 neue Story' : `${newStories} neue Stories`;
-      const failed = result.failed > 0 ? `, ${result.failed} Kanal/Kanäle mit Fehler` : '';
-      onNotice(`Abruf abgeschlossen: ${stories}, ${expiredStories} abgelaufen${failed}.`);
-    });
-
-  const handleBlock = (story: InstagramStory) =>
-    void act(async () => {
-      const res = await (story.status === 'blocked' ? unblockInstagramStory(story.id) : blockInstagramStory(story.id));
-      replaceStory(res.story);
-    });
-
-  const handleSaveSettings = (e: FormEvent) => {
-    e.preventDefault();
-    if (!draft) return;
-    const values: Partial<Record<keyof InstagramSettings, number>> = {};
-    for (const range of SETTING_RANGES) {
-      const raw = draft[range.key].trim();
-      const value = Number(raw);
-      if (raw === '' || !Number.isInteger(value) || value < range.min || value > range.max) {
-        onError(range.error);
-        return;
-      }
-      values[range.key] = value;
-    }
-    const body: InstagramSettings = {
-      pollIntervalMinutes: values.pollIntervalMinutes!,
-      minVideoDurationSec: values.minVideoDurationSec!,
-      imageDurationSec: values.imageDurationSec!,
-      insertEveryNBeitraege: values.insertEveryNBeitraege!,
-      storiesPerSlot: values.storiesPerSlot!,
-      musicFallbackAsImage: draft.musicFallbackAsImage,
-    };
-    void act(async () => {
-      const res = await updateInstagramSettings(body);
-      setOverview((prev) => (prev ? { ...prev, settings: res.settings } : prev));
-      setDraft(toDraft(res.settings));
-      await load({ settings: res.settings });
-      onNotice('Story-Einstellungen gespeichert.');
-    });
-  };
+  const {
+    overview,
+    draft,
+    setDraft,
+    channels,
+    stories,
+    newHandle,
+    setNewHandle,
+    nowMs,
+    settingsOpen,
+    setSettingsOpen,
+    pendingAction,
+    setPendingAction,
+    handleUpdate,
+    executePendingAction,
+    handleAddChannel,
+    handleSync,
+    handleBlock,
+    handleSaveSettings,
+  } = useInstagramStoriesController({
+    disabled: busy,
+    onBusyChange: onBusy,
+    onError,
+    onNotice,
+    refreshToken,
+  });
 
   if (!overview || !draft) {
     return (
@@ -664,11 +400,6 @@ export function InstagramStoriesTab({
       </section>
     );
   }
-
-  const channels = [...overview.channels].sort(
-    (a, b) => a.sortOrder - b.sortOrder || a.handle.localeCompare(b.handle),
-  );
-  const stories = overview.stories.filter((s) => s.status !== 'expired');
 
   return (
     <div className="flex flex-col gap-5">

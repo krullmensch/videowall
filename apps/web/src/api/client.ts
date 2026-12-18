@@ -227,7 +227,8 @@ export function uploadAssetWithTus({ beitragId, file, onProgress }: TusUploadArg
     upload = new Upload(file, {
       endpoint: '/api/uploads',
       chunkSize: 5 * 1024 * 1024,
-      retryDelays: [0, 1000, 3000, 5000],
+      retryDelays: [0, 1000, 3000, 5000, 10000, 15000],
+      storeFingerprintForResuming: false,
       metadata: {
         beitragId,
         filename: file.name,

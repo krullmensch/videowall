@@ -1,0 +1,200 @@
+import type { AdminCleanupResult, AdminDashboardResponse, ArchivStatus, Beitrag } from '@videowand/shared';
+
+export type Tab = 'uebersicht' | 'archiv' | 'instagram' | 'einstellungen';
+
+export const TAB_LABELS: Record<Tab, string> = {
+  uebersicht: 'Übersicht',
+  archiv: 'Archiv & Abgelehnt',
+  instagram: 'Instagram Stories',
+  einstellungen: 'Einstellungen',
+};
+
+export const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  invalid_state: 'Die Anmeldung ist abgelaufen oder ungültig. Bitte erneut versuchen.',
+  access_denied: 'Der Zugriff wurde bei Instagram abgelehnt.',
+  missing_code: 'Instagram hat keinen Autorisierungscode geliefert. Bitte erneut versuchen.',
+  not_configured: 'Instagram ist auf dem Server noch nicht konfiguriert.',
+  channel_not_found: 'Der Kanal wurde nicht gefunden.',
+  handle_mismatch: 'Das angemeldete Instagram-Konto passt nicht zum gewählten Kanal.',
+  oauth_failed: 'Die Verbindung mit Instagram ist fehlgeschlagen. Bitte erneut versuchen.',
+};
+export const OAUTH_ERROR_FALLBACK = 'Die Verbindung mit Instagram ist fehlgeschlagen.';
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+export function formatTime(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/** Zusammengefasster Status eines Beitrags in der Warteschlange (Render-Pipeline + Bereitschaft). */
+export function pipelineStatus(b: Beitrag): { label: string; dot: string } {
+  switch (b.renderStatus) {
+    case 'laeuft':
+      return { label: 'Wird gerendert', dot: 'bg-sky-400' };
+    case 'fertig':
+      return { label: 'Bereit', dot: 'bg-emerald-400' };
+    case 'fehler':
+      return { label: 'Render-Fehler', dot: 'bg-red-400' };
+    default:
+      return { label: 'Muss gerendert werden', dot: 'bg-amber-400' };
+  }
+}
+
+/** Wann der Render-Job läuft (nur für noch nicht fertig gerenderte Beiträge). */
+export function renderPlanText(b: Beitrag, start: string, ende: string): string | null {
+  switch (b.renderStatus) {
+    case 'geplant':
+      return b.sofortRendern ? 'Sofort geplant' : `Geplant im Nachtfenster ${start}–${ende} Uhr`;
+    case 'ausstehend':
+      return 'Wartet auf Einplanung';
+    default:
+      return null;
+  }
+}
+
+export function formatClock(ms: number): string {
+  return new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+}
+
+/** Relative Angabe für das Player-Lebenszeichen, z. B. „vor 8 s“, „vor 3 min“, „vor 2 Std.“. */
+export function formatRelativeHeartbeat(iso: string, nowMs: number = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return 'unbekannt';
+  const diffSec = Math.max(0, Math.floor((nowMs - then) / 1000));
+  if (diffSec < 60) return `vor ${diffSec} s`;
+  const minutes = Math.floor(diffSec / 60);
+  if (minutes < 60) return `vor ${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `vor ${hours} Std.`;
+  const days = Math.floor(hours / 24);
+  return `vor ${days} ${days === 1 ? 'Tag' : 'Tagen'}`;
+}
+
+/**
+ * Schätzt den frühesten nächsten Abspielzeitpunkt jedes Warteschlangen-Eintrags.
+ * Reguläre Beiträge laufen in Warteschlangen-Reihenfolge in Schleife; Instagram-Stories
+ * werden dazwischen eingefügt und verschieben die Zeiten nur nach hinten — daher „frühestens“.
+ * Ohne laufenden Warteschlangen-Beitrag als Anker (z. B. während einer Story) gibt es keine Schätzung.
+ */
+export function estimateQueueStarts(
+  queue: { beitrag: Beitrag }[],
+  currentId: string | null,
+  positionSeconds: number,
+  heartbeatMs: number,
+  nowMs: number,
+): Map<string, number> {
+  const starts = new Map<string, number>();
+  const n = queue.length;
+  const currentIdx = currentId ? queue.findIndex((q) => q.beitrag.id === currentId) : -1;
+  if (currentIdx < 0 || Number.isNaN(heartbeatMs)) return starts;
+  // Die Position stammt vom letzten Lebenszeichen, daher von dort aus hochrechnen.
+  let t = Math.max(nowMs, heartbeatMs + Math.max(0, queue[currentIdx].beitrag.dauer - positionSeconds) * 1000);
+  for (let k = 1; k < n; k++) {
+    const b = queue[(currentIdx + k) % n].beitrag;
+    starts.set(b.id, t);
+    t += Math.max(0, b.dauer) * 1000;
+  }
+  return starts;
+}
+
+export const ARCHIV_STATUS_LABELS: Record<ArchivStatus, { label: string; dot: string }> = {
+  warte_auf_video: { label: 'Wartet auf Video vom Mac', dot: 'bg-amber-400' },
+  exportiert: { label: 'Exportiert', dot: 'bg-emerald-400' },
+  fehler: { label: 'Export-Fehler', dot: 'bg-red-400' },
+};
+
+export function formatCleanupSummary(res: AdminCleanupResult): string {
+  return `Aufgeräumt: ${res.deletedDrafts} Entwürfe, ${res.cleanedRejectedAssets} abgelehnte Medien, ${res.deletedStaleUploads} veraltete Uploads (${formatBytes(res.freedBytes)} freigegeben).`;
+}
+
+/** Sortierreihenfolge für noch nicht fertig gerenderte Beiträge außerhalb der Warteschlange. */
+export const PENDING_ORDER: Record<string, number> = { laeuft: 0, geplant: 1, ausstehend: 2, fehler: 3 };
+
+/** Gemeinsam genutzte abgeleitete Listen/Kennzahlen für Desktop- und Mobile-Ansicht. */
+export function deriveDashboardView(dashboard: AdminDashboardResponse, nowMs: number = Date.now()) {
+  const eingang = dashboard.eingang;
+  const queueItems = dashboard.queue;
+  const archivierte = dashboard.archivierte;
+  const abgelehnte = dashboard.abgelehnte;
+
+  const finishedBeitraege = dashboard.renderListe.filter((b) => b.renderStatus === 'fertig');
+  const currentQueueIds = queueItems.map((q) => q.beitrag.id);
+  const queueIdSet = new Set(currentQueueIds);
+  const unqueuedFinished = finishedBeitraege.filter((b) => !queueIdSet.has(b.id));
+  const unqueuedPending = dashboard.renderListe
+    .filter((b) => b.renderStatus !== 'fertig' && !queueIdSet.has(b.id))
+    .sort((a, b) => (PENDING_ORDER[a.renderStatus] ?? 9) - (PENDING_ORDER[b.renderStatus] ?? 9));
+  /** „Noch nicht in der Wiedergabe“: erst offene Render-Jobs, dann fertige Beiträge. */
+  const notInQueue: Beitrag[] = [...unqueuedPending, ...unqueuedFinished];
+
+  const { playerStatus, aktuellerBeitrag, aktuelleStory, online } = dashboard.jetztLaeuft;
+  const playbackDuration = aktuelleStory?.dauer ?? aktuellerBeitrag?.dauer ?? 0;
+  const playbackPos = playerStatus?.positionSeconds ?? 0;
+  const playbackPercent =
+    playbackDuration > 0 ? Math.min(100, Math.max(0, (playbackPos / playbackDuration) * 100)) : 0;
+  const currentPlayingId = playerStatus?.currentBeitragId ?? null;
+
+  const etaById = online
+    ? estimateQueueStarts(
+        queueItems,
+        currentPlayingId,
+        playbackPos,
+        playerStatus ? Date.parse(playerStatus.updatedAt) : Number.NaN,
+        nowMs,
+      )
+    : new Map<string, number>();
+  const next = queueItems
+    .map((q) => q.beitrag)
+    .filter((b) => etaById.has(b.id))
+    .sort((a, b) => etaById.get(a.id)! - etaById.get(b.id)!)[0];
+  const alsNaechstes: { beitrag: Beitrag; startMs: number } | null = next
+    ? { beitrag: next, startMs: etaById.get(next.id)! }
+    : null;
+
+  const allBeitraege = [...queueItems.map((q) => q.beitrag), ...dashboard.renderListe];
+  const countBy = (pred: (b: Beitrag) => boolean) => new Set(allBeitraege.filter(pred).map((b) => b.id)).size;
+
+  return {
+    eingang,
+    queueItems,
+    archivierte,
+    abgelehnte,
+    finishedBeitraege,
+    currentQueueIds,
+    queueIdSet,
+    unqueuedFinished,
+    unqueuedPending,
+    notInQueue,
+    jetztLaufend: {
+      online,
+      playerStatus,
+      aktuellerBeitrag,
+      aktuelleStory,
+      currentPlayingId,
+      playbackDuration,
+      playbackPos,
+      playbackPercent,
+    },
+    etaById,
+    alsNaechstes,
+    fensterStart: dashboard.einstellungen.renderFensterStart,
+    fensterEnde: dashboard.einstellungen.renderFensterEnde,
+    mussRendernCount: countBy((b) => b.renderStatus === 'ausstehend' || b.renderStatus === 'geplant'),
+    wirdGerendertCount: countBy((b) => b.renderStatus === 'laeuft'),
+    bereitCount: countBy((b) => b.renderStatus === 'fertig'),
+    fehlerCount: countBy((b) => b.renderStatus === 'fehler'),
+    archivCount: archivierte.length + abgelehnte.length,
+  };
+}
+
+export type DashboardView = ReturnType<typeof deriveDashboardView>;
