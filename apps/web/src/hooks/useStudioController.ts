@@ -99,6 +99,9 @@ export function useStudioController({
     () => Boolean(initialBeitragId) || (persistDraft && readDraftId() !== null),
   );
   const [loadError, setLoadError] = useState<string | null>(null);
+  const loadErrorRef = useRef<string | null>(null);
+  loadErrorRef.current = loadError;
+  const loadSeqRef = useRef(0);
   const [redirectToStatusPath, setRedirectToStatusPath] = useState<string | null>(null);
 
   const [titel, setTitelRaw] = useState('');
@@ -250,22 +253,18 @@ export function useStudioController({
     };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const recoverId = initialBeitragId ? null : optionsRef.current.persistDraft ? readDraftId() : null;
-    const loadId = initialBeitragId ?? recoverId;
-    if (!loadId) {
-      setLoadingDraft(false);
-      return () => {
-        active = false;
-      };
-    }
-    setLoadingDraft(true);
-    setLoadError(null);
-    void (async () => {
+  /** Loads a stored/initial draft. Stale results (superseded by a newer load or a fresh start) are dropped. */
+  const performLoad = useCallback(
+    async (loadId: string, recoverId: string | null, isActive: () => boolean): Promise<void> => {
+      loadSeqRef.current += 1;
+      const seq = loadSeqRef.current;
+      const current = () => isActive() && seq === loadSeqRef.current;
+      setLoadingDraft(true);
+      setLoadError(null);
+      loadErrorRef.current = null;
       try {
         const detail = await getBeitrag(loadId);
-        if (!active) return;
+        if (!current()) return;
         if (recoverId) {
           if (detail.beitrag.status !== 'entwurf') {
             clearDraftId();
@@ -277,24 +276,58 @@ export function useStudioController({
           hydrate(detail);
         }
       } catch (err) {
-        if (!active) return;
+        if (!current()) return;
         if (recoverId && err instanceof ApiError && err.status === 404) {
           clearDraftId();
           return;
         }
-        setLoadError(err instanceof ApiError ? err.message : 'Beitrag konnte nicht geladen werden.');
+        const message = err instanceof ApiError ? err.message : 'Beitrag konnte nicht geladen werden.';
+        loadErrorRef.current = message;
+        setLoadError(message);
       } finally {
-        if (active) setLoadingDraft(false);
+        if (current()) setLoadingDraft(false);
       }
-    })();
+    },
+    [hydrate],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const recoverId = initialBeitragId ? null : optionsRef.current.persistDraft ? readDraftId() : null;
+    const loadId = initialBeitragId ?? recoverId;
+    if (!loadId) {
+      setLoadingDraft(false);
+      return () => {
+        active = false;
+      };
+    }
+    void performLoad(loadId, recoverId, () => active);
     return () => {
       active = false;
     };
-  }, [initialBeitragId, hydrate]);
+  }, [initialBeitragId, performLoad]);
+
+  const retryLoadDraft = useCallback(async (): Promise<void> => {
+    const recoverId = initialBeitragId ? null : optionsRef.current.persistDraft ? readDraftId() : null;
+    const loadId = initialBeitragId ?? recoverId;
+    if (!loadId) {
+      loadErrorRef.current = null;
+      setLoadError(null);
+      setLoadingDraft(false);
+      return;
+    }
+    await performLoad(loadId, recoverId, () => true);
+  }, [initialBeitragId, performLoad]);
 
   // --- ensureBeitrag (single flight) ---------------------------------------------------------------
   const ensureBeitrag = useCallback((): Promise<string> => {
     if (beitragIdRef.current) return Promise.resolve(beitragIdRef.current);
+    if (loadErrorRef.current !== null) {
+      // The stored draft failed to load: creating a new one would overwrite its id in localStorage.
+      return Promise.reject(
+        new Error('Entwurf konnte nicht geladen werden. Bitte erneut versuchen oder neu beginnen.'),
+      );
+    }
     if (ensurePromiseRef.current) return ensurePromiseRef.current;
     const p = (async () => {
       try {
@@ -435,36 +468,52 @@ export function useStudioController({
     return ok;
   }, [cancelAutosaveTimer, runSave]);
 
+  /** Fire-and-forget PATCH that survives page unload / SPA unmount. No-op when nothing needs saving. */
+  const sendKeepaliveSave = useCallback((): void => {
+    const id = beitragIdRef.current;
+    if (!id || !isDirtyRef.current || hasActiveUploadsRef.current || !isDraftEditable()) return;
+    const body = payloadRef.current;
+    if (!validateAbspielzeitraum(body.abspielVon, body.abspielBis).valid) return;
+    try {
+      void fetch(`/api/beitraege/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        keepalive: true,
+      }).catch(() => undefined);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   useEffect(() => {
     if (!autoSaveEnabled) return;
-    const flushKeepalive = () => {
-      const id = beitragIdRef.current;
-      if (!id || !isDirtyRef.current || hasActiveUploadsRef.current || !isDraftEditable()) return;
-      const body = payloadRef.current;
-      if (!validateAbspielzeitraum(body.abspielVon, body.abspielBis).valid) return;
-      try {
-        void fetch(`/api/beitraege/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          keepalive: true,
-        }).catch(() => undefined);
-      } catch {
-        /* ignore */
-      }
-    };
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') flushKeepalive();
+      if (document.visibilityState === 'hidden') sendKeepaliveSave();
     };
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', flushKeepalive);
+    window.addEventListener('pagehide', sendKeepaliveSave);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', flushKeepalive);
+      window.removeEventListener('pagehide', sendKeepaliveSave);
     };
-  }, [autoSaveEnabled]);
+  }, [autoSaveEnabled, sendKeepaliveSave]);
 
-  useEffect(() => cancelAutosaveTimer, [cancelAutosaveTimer]);
+  // Unmount (e.g. SPA navigation): drop the debounce timer but never lose the last edits.
+  useEffect(
+    () => () => {
+      cancelAutosaveTimer();
+      if (
+        optionsRef.current.autoSaveEnabled &&
+        beitragIdRef.current &&
+        isDirtyRef.current &&
+        !hasActiveUploadsRef.current
+      ) {
+        sendKeepaliveSave();
+      }
+    },
+    [cancelAutosaveTimer, sendKeepaliveSave],
+  );
 
   // --- assets ---------------------------------------------------------------------------------------------
   const toggleSelectAsset = useCallback((assetId: string) => {
@@ -636,17 +685,9 @@ export function useStudioController({
     [cancelAutosaveTimer, ensureBeitrag, validateSubmit, waitForInFlightSave],
   );
 
-  const resetDraft = useCallback(async (): Promise<void> => {
-    cancelAutosaveTimer();
-    await waitForInFlightSave();
-    const id = beitragIdRef.current;
-    if (id) {
-      try {
-        await zurueckziehen(id);
-      } catch {
-        /* server cleanup removes orphaned drafts; local reset must still succeed */
-      }
-    }
+  /** Clears the stored draft id and returns every piece of draft state to empty. */
+  const resetLocalState = useCallback((): void => {
+    loadSeqRef.current += 1;
     clearDraftId();
     saveSeqRef.current += 1;
     latestSeqRef.current = saveSeqRef.current;
@@ -674,7 +715,29 @@ export function useStudioController({
     setIsDirty(false);
     setSaveStatus('idle');
     setSaveError(null);
-  }, [cancelAutosaveTimer, waitForInFlightSave]);
+    setLoadError(null);
+    loadErrorRef.current = null;
+    setLoadingDraft(false);
+  }, []);
+
+  const startFreshDraft = useCallback((): void => {
+    cancelAutosaveTimer();
+    resetLocalState();
+  }, [cancelAutosaveTimer, resetLocalState]);
+
+  const resetDraft = useCallback(async (): Promise<void> => {
+    cancelAutosaveTimer();
+    await waitForInFlightSave();
+    const id = beitragIdRef.current;
+    if (id) {
+      try {
+        await zurueckziehen(id);
+      } catch {
+        /* server cleanup removes orphaned drafts; local reset must still succeed */
+      }
+    }
+    resetLocalState();
+  }, [cancelAutosaveTimer, resetLocalState, waitForInFlightSave]);
 
   return {
     bezelPx,
@@ -685,6 +748,8 @@ export function useStudioController({
     loadedBeitrag,
     loadingDraft,
     loadError,
+    retryLoadDraft,
+    startFreshDraft,
     redirectToStatusPath,
 
     titel,

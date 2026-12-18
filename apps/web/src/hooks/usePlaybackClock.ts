@@ -1,5 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 
+const MAX_TICK_DT = 0.25;
+
 export interface PlaybackClockOptions {
   /** Runs synchronously inside the user gesture, right before playback starts (iOS unlock). */
   onBeforePlay?: () => void;
@@ -62,7 +64,8 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
   const tick = (now: number) => {
     if (!playing) return;
     if (last === null) last = now;
-    const dt = (now - last) / 1000;
+    // Clamp so a suspended/backgrounded tab never jumps the clock to the end.
+    const dt = Math.max(0, Math.min((now - last) / 1000, MAX_TICK_DT));
     last = now;
     const next = time + dt;
     if (next >= total) {
@@ -85,6 +88,12 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
     emit(playingSubs);
     if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(tick);
   };
+
+  const onVisibilityChange = () => {
+    if (document.hidden === true) setPlaying(false);
+  };
+  const hasDocument = typeof document !== 'undefined';
+  if (hasDocument) document.addEventListener('visibilitychange', onVisibilityChange);
 
   const clock: PlaybackClock = {
     getTime: () => time,
@@ -126,6 +135,7 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
       onBeforePlay = fn;
     },
     destroy() {
+      if (hasDocument) document.removeEventListener('visibilitychange', onVisibilityChange);
       cancelRaf();
       playing = false;
       timeSubs.clear();

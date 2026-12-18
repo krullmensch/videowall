@@ -148,18 +148,18 @@ function MobileAssetTile({
           />
         )}
         <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-1.5 pb-1.5 pt-6 text-left">
-          <span className="min-w-0 truncate text-[10px] font-medium text-zinc-200">
+          <span className="min-w-0 truncate text-[11px] font-medium text-zinc-200">
             {asset.originalName}
           </span>
           {isVideo && typeof asset.dauer === 'number' && (
-            <span className="shrink-0 font-mono text-[10px] text-zinc-300 tabular-nums">
+            <span className="shrink-0 font-mono text-[11px] text-zinc-400 tabular-nums">
               {formatDuration(asset.dauer)}
             </span>
           )}
         </span>
       </button>
       {status === 'processing' && (
-        <span className="absolute left-1 top-1 z-10 rounded-full border border-white/20 bg-black/80 px-2 py-0.5 text-[10px] font-medium text-zinc-100">
+        <span className="absolute left-1 top-1 z-10 rounded-full border border-white/20 bg-black/80 px-2 py-0.5 text-[11px] font-medium text-zinc-100">
           Konvertiert…
         </span>
       )}
@@ -171,7 +171,7 @@ function MobileAssetTile({
           e.stopPropagation();
           onRequestDelete();
         }}
-        className="absolute right-1 top-1 z-10 inline-flex size-9 cursor-pointer items-center justify-center rounded-md bg-black/70 text-zinc-300 hover:bg-black/90 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
+        className="absolute right-1 top-1 z-10 inline-flex size-11 cursor-pointer items-center justify-center rounded-md bg-black/70 text-zinc-300 hover:bg-black/90 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
       >
         <Xmark className="size-4" aria-hidden="true" />
       </button>

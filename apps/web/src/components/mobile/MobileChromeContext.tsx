@@ -40,7 +40,7 @@ export function useMobileStudioChrome(active: boolean): void {
     setHideHeader(true);
     document.documentElement.style.setProperty(
       '--toaster-bottom',
-      'calc(4.75rem + env(safe-area-inset-bottom, 0px))',
+      'calc(13.5rem + env(safe-area-inset-bottom, 0px))',
     );
     return () => {
       setHideHeader(false);

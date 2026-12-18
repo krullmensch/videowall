@@ -169,7 +169,7 @@ describe('MobileStudio', () => {
     expect(screen.getByRole('button', { name: 'Monitor 1' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Monitor 2' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Monitor 3' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Ganze Wand' })).toHaveTextContent('Gesamt');
+    expect(screen.getByRole('button', { name: /Gesamt|Ganze Wand/ })).toHaveTextContent('Gesamt');
     expect(screen.getByRole('button', { name: 'Medien' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Layout/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Bearbeiten' })).toBeInTheDocument();
@@ -529,5 +529,157 @@ describe('MobileStudio', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(api.updateBeitrag).not.toHaveBeenCalled();
+  });
+  describe('Gesamt view vs. full-wall scenes (P0-1)', () => {
+    it('places a picked asset on the last monitor without wiping the other monitors', async () => {
+      const second: Asset = { ...SAMPLE_ASSET, id: 'asset-2', originalName: 'zweit.png' };
+      const threeClips: Clip[] = [1, 2, 3].map((slot) => ({
+        ...SAMPLE_CLIP,
+        id: `clip-m${slot}`,
+        bereich: slot as 1 | 2 | 3,
+      }));
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: makeDraft({ timeline: { version: 1, clips: threeClips }, dauer: DEFAULT_MOBILE_IMAGE_DURATION }),
+        assets: [SAMPLE_ASSET, second],
+      } as BeitragDetailResponse);
+      vi.mocked(api.updateBeitrag).mockResolvedValue({
+        beitrag: DRAFT_WITH_CLIP,
+        assets: [SAMPLE_ASSET, second],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+
+      await user.click(screen.getByRole('button', { name: 'Monitor 3' }));
+      await user.click(screen.getByRole('button', { name: /Gesamt|Ganze Wand/ }));
+      expect(screen.getByRole('button', { name: /Gesamt|Ganze Wand/ })).toHaveAttribute('aria-pressed', 'true');
+
+      await user.click(screen.getByRole('button', { name: 'Medien' }));
+      await screen.findByRole('dialog', { name: /Medium für Monitor 3/ });
+      await user.click(screen.getByRole('button', { name: 'Foto „zweit.png“ platzieren' }));
+
+      await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
+      const body = vi.mocked(api.updateBeitrag).mock.calls.at(-1)![1] as UpdateBeitragRequest;
+      const clips = body.timeline!.clips;
+      expect(clips).toHaveLength(3);
+      expect(clips.some((c) => c.bereich === 'alle')).toBe(false);
+      expect(clips.find((c) => c.bereich === 1)?.assetId).toBe(SAMPLE_ASSET.id);
+      expect(clips.find((c) => c.bereich === 2)?.assetId).toBe(SAMPLE_ASSET.id);
+      expect(clips.find((c) => c.bereich === 3)?.assetId).toBe(second.id);
+      // Overwriting an occupied monitor offers undo.
+      expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeInTheDocument();
+    });
+  });
+
+  describe('clock / scene sync (P0-2)', () => {
+    const TWO_SCENES = makeDraft({
+      timeline: {
+        version: 1,
+        clips: [
+          { ...SAMPLE_CLIP, id: 'clip-a', bereich: 1, start: 0, dauer: 10 },
+          { ...SAMPLE_CLIP, id: 'clip-b', bereich: 2, start: 10, dauer: 10 },
+        ],
+      },
+      dauer: 20,
+    });
+
+    it('updates the active scene when scrubbing while paused', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: TWO_SCENES,
+        assets: [SAMPLE_ASSET],
+      } as BeitragDetailResponse);
+
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+
+      const scene1 = screen.getByRole('button', { name: /Szene 1/ });
+      const scene2 = screen.getByRole('button', { name: /Szene 2/ });
+      expect(scene1).toHaveAttribute('aria-current', 'true');
+      expect(screen.getByRole('button', { name: 'Abspielen' })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByRole('slider', { name: 'Abspielposition' }), { target: { value: '15' } });
+
+      await waitFor(() => expect(scene2).toHaveAttribute('aria-current', 'true'));
+      expect(scene1).not.toHaveAttribute('aria-current');
+    });
+
+    it('pauses playback when the edit or media sheet opens', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: TWO_SCENES,
+        assets: [SAMPLE_ASSET],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+
+      await user.click(screen.getByRole('button', { name: 'Abspielen' }));
+      expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      await screen.findByRole('dialog', { name: /Szene & Clip bearbeiten/ });
+      expect(screen.getByRole('button', { name: 'Abspielen', hidden: true })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Pause', hidden: true })).not.toBeInTheDocument();
+
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await user.click(screen.getByRole('button', { name: 'Abspielen' }));
+      expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Medien' }));
+      await screen.findByRole('dialog', { name: /Medium für/ });
+      expect(screen.queryByRole('button', { name: 'Pause', hidden: true })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('undo (P0-3)', () => {
+    it('clearing a monitor shows "Rückgängig" and restores the removed clip', async () => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: DRAFT_WITH_CLIP,
+        assets: [SAMPLE_ASSET],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      expect(document.querySelector('button[aria-label="Monitor 1"] img')).not.toBeNull();
+
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      await screen.findByRole('dialog', { name: /Szene & Clip bearbeiten/ });
+      await user.click(screen.getByRole('button', { name: 'Monitor leeren' }));
+
+      await waitFor(() => expect(document.querySelector('button[aria-label="Monitor 1"] img')).toBeNull());
+      const undo = await screen.findByRole('button', { name: 'Rückgängig' });
+      expect(screen.getByText('Monitor 1 geleert')).toBeInTheDocument();
+
+      await user.click(undo);
+      await waitFor(() =>
+        expect(document.querySelector('button[aria-label="Monitor 1"] img')).not.toBeNull(),
+      );
+      expect(screen.queryByRole('button', { name: 'Rückgängig' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('draft load failure (P0-4)', () => {
+    it('shows "Erneut laden" / "Neuen Entwurf starten" and never drops the stored draft silently', async () => {
+      localStorage.setItem(MOBILE_DRAFT_STORAGE_KEY, 'b-1');
+      vi.mocked(api.getBeitrag).mockRejectedValue(new Error('offline'));
+
+      const user = userEvent.setup();
+      renderAt('/');
+
+      const retry = await screen.findByRole('button', { name: 'Erneut laden' });
+      expect(screen.getByRole('button', { name: 'Neuen Entwurf starten' })).toBeInTheDocument();
+      expect(screen.getByText('Beitrag konnte nicht geladen werden.')).toBeInTheDocument();
+      expect(localStorage.getItem(MOBILE_DRAFT_STORAGE_KEY)).toBe('b-1');
+
+      await user.click(retry);
+      await waitFor(() => expect(api.getBeitrag).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole('button', { name: 'Erneut laden' })).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Neuen Entwurf starten' }));
+      expect(await screen.findByRole('button', { name: 'Weiter' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Erneut laden' })).not.toBeInTheDocument();
+      expect(localStorage.getItem(MOBILE_DRAFT_STORAGE_KEY)).toBeNull();
+    });
   });
 });

@@ -336,6 +336,7 @@ export function StatusPage() {
       title="Beitrag endgültig zurückziehen?"
       description="Alle hochgeladenen Medien und Timeline-Daten dieses Beitrags werden unwiderruflich gelöscht."
       confirmLabel="Endgültig zurückziehen"
+      destructive
       busy={busy}
       onConfirm={() => void handleWithdraw()}
     />

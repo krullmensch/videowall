@@ -70,7 +70,7 @@ export function DatenschutzPage() {
         <section className="flex flex-col gap-2" aria-labelledby="ds-browser">
           <h2 id="ds-browser" className={H2}>Speicherung im Browser</h2>
           <p className={P}>
-            Die Seite speichert in deinem Browser nur Einträge im <code>localStorage</code>. Der Schlüssel
+            Die Seite speichert in deinem Browser nur Einträge im <code>localStorage</code>. Der Schlüssel{' '}
             <code className="font-mono text-zinc-100">videowand.tutorial.v1</code> merkt sich, dass du das
             Tutorial auf der Startseite gesehen oder übersprungen hast, damit es nicht bei jedem Besuch
             erneut startet. Der Schlüssel{' '}

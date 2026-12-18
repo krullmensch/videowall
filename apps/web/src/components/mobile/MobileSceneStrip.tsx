@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Pause, Play, Plus } from 'iconoir-react';
 import { useClockPlaying, useClockTime, type PlaybackClock } from '../../hooks/usePlaybackClock';
-import type { MobileScene } from '../../lib/mobileScenes';
+import { isSceneEmpty, type MobileScene } from '../../lib/mobileScenes';
 import { cn } from '../../lib/ui';
+import { formatClockDuration } from './MobileTopBar';
 
 export interface MobileSceneStripProps {
   scenes: MobileScene[];
@@ -11,23 +12,35 @@ export interface MobileSceneStripProps {
   clock: PlaybackClock;
   onSelectScene: (sceneId: string) => void;
   onAddScene: () => void;
+  /** Called when the user starts scrubbing (drag or keyboard) the playback position. */
+  onUserScrub?: () => void;
 }
 
 const SLOTS = [1, 2, 3] as const;
 
-/** `0:15` style timecode for the transport row. */
-function formatTimecode(seconds: number): string {
-  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+/** `0:04` style timecode — identical to the duration badge in the top bar. */
+const formatTimecode = formatClockDuration;
+
+function spokenTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds + 1e-6 : 0));
   const m = Math.floor(safe / 60);
-  const s = Math.floor(safe % 60);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  const s = safe % 60;
+  return m > 0 ? `${m} Min ${s} Sek` : `${s} Sek`;
 }
 
 /**
  * Transport + scrubber. The only subcomponent that subscribes to the clock at 60 fps,
  * so the filmstrip below stays untouched during playback.
  */
-function MobileTransportRow({ clock, totalDuration }: { clock: PlaybackClock; totalDuration: number }) {
+function MobileTransportRow({
+  clock,
+  totalDuration,
+  onUserScrub,
+}: {
+  clock: PlaybackClock;
+  totalDuration: number;
+  onUserScrub?: () => void;
+}) {
   const currentTime = useClockTime(clock);
   const playing = useClockPlaying(clock);
 
@@ -35,6 +48,8 @@ function MobileTransportRow({ clock, totalDuration }: { clock: PlaybackClock; to
   const [dragValue, setDragValue] = useState<number | null>(null);
   const pendingRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
+  const pointerScrubRef = useRef(false);
+  const wasPlayingRef = useRef(false);
 
   const flushSeek = useCallback(() => {
     rafRef.current = null;
@@ -56,6 +71,14 @@ function MobileTransportRow({ clock, totalDuration }: { clock: PlaybackClock; to
     [flushSeek],
   );
 
+  const beginPointerScrub = useCallback(() => {
+    if (pointerScrubRef.current) return;
+    pointerScrubRef.current = true;
+    wasPlayingRef.current = clock.getPlaying();
+    if (wasPlayingRef.current) clock.pause();
+    onUserScrub?.();
+  }, [clock, onUserScrub]);
+
   const endScrub = useCallback(() => {
     const pending = pendingRef.current ?? dragValue;
     if (rafRef.current !== null) {
@@ -65,6 +88,12 @@ function MobileTransportRow({ clock, totalDuration }: { clock: PlaybackClock; to
     pendingRef.current = null;
     if (pending !== null) clock.seek(pending);
     setDragValue(null);
+    if (pointerScrubRef.current) {
+      pointerScrubRef.current = false;
+      const resume = wasPlayingRef.current;
+      wasPlayingRef.current = false;
+      if (resume) clock.play();
+    }
   }, [clock, dragValue]);
 
   useEffect(
@@ -84,7 +113,7 @@ function MobileTransportRow({ clock, totalDuration }: { clock: PlaybackClock; to
         type="button"
         aria-label={playing ? 'Pause' : 'Abspielen'}
         onClick={() => clock.togglePlay()}
-        className="inline-flex h-9 w-11 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-[#111114] text-zinc-100 transition-colors active:bg-white/[0.12]"
+        className="inline-flex size-11 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-[#111114] text-zinc-100 transition-colors active:bg-white/[0.12]"
       >
         {playing ? (
           <Pause className="size-4" aria-hidden="true" />
@@ -100,18 +129,29 @@ function MobileTransportRow({ clock, totalDuration }: { clock: PlaybackClock; to
         step={0.05}
         value={value}
         aria-label="Abspielposition"
+        aria-valuetext={`${spokenTime(value)} von ${spokenTime(totalDuration)}`}
+        onPointerDown={beginPointerScrub}
         onChange={(e) => {
           const next = Number(e.target.value);
-          setDragValue(next);
-          scheduleSeek(next);
+          if (pointerScrubRef.current) {
+            setDragValue(next);
+            scheduleSeek(next);
+            return;
+          }
+          // Keyboard / assistive tech: seek immediately, no lingering drag value.
+          onUserScrub?.();
+          clock.pause();
+          pendingRef.current = null;
+          setDragValue(null);
+          clock.seek(next);
         }}
         onPointerUp={endScrub}
         onPointerCancel={endScrub}
         onBlur={endScrub}
-        className="h-9 min-w-0 flex-1 touch-none accent-white"
+        className="h-11 min-w-0 flex-1 touch-none accent-white"
       />
 
-      <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
+      <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-300">
         {formatTimecode(value)} / {formatTimecode(totalDuration)}
       </span>
     </div>
@@ -123,7 +163,7 @@ function SceneSchematic({ scene }: { scene: MobileScene }) {
     return (
       <span aria-hidden="true" className="flex items-center">
         <span
-          className={cn('h-4 w-2 rounded-[1px]', scene.clip ? 'bg-white/80' : 'bg-white/15')}
+          className={cn('h-4 w-[13px] rounded-[1px]', scene.clip ? 'bg-white/80' : 'bg-white/20')}
         />
       </span>
     );
@@ -133,7 +173,7 @@ function SceneSchematic({ scene }: { scene: MobileScene }) {
       {SLOTS.map((slot) => (
         <span
           key={slot}
-          className={cn('h-4 w-[3px] rounded-[1px]', scene.clips[slot] ? 'bg-white/80' : 'bg-white/15')}
+          className={cn('h-4 w-[3px] rounded-[1px]', scene.clips[slot] ? 'bg-white/80' : 'bg-white/20')}
         />
       ))}
     </span>
@@ -153,27 +193,40 @@ const SceneFilmstripRow = memo(function SceneFilmstripRow({
   onSelectScene,
   onAddScene,
 }: SceneFilmstripRowProps) {
+  const activeChipRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    activeChipRef.current?.scrollIntoView?.({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  }, [activeSceneId, scenes.length]);
+
   return (
-    <div className="flex h-10 items-center gap-1.5 overflow-x-auto px-0.5">
+    <div className="flex h-12 items-center gap-1.5 overflow-x-auto px-0.5">
       {scenes.map((scene, index) => {
         const active = scene.id === activeSceneId;
+        const empty = isSceneEmpty(scene);
         return (
           <button
             key={scene.id}
+            ref={active ? activeChipRef : undefined}
             type="button"
-            aria-pressed={active}
+            aria-current={active ? 'true' : undefined}
             onClick={() => onSelectScene(scene.id)}
             className={cn(
-              'flex h-9 shrink-0 touch-manipulation items-center gap-2 rounded-lg border px-2.5 transition-colors',
+              'flex h-11 shrink-0 touch-manipulation items-center gap-2 rounded-lg border px-2.5 transition-colors',
               active
                 ? 'border-white bg-white/[0.12] text-white'
-                : 'border-white/10 bg-[#111114] text-zinc-400 active:bg-white/[0.06]',
+                : 'border-white/10 bg-[#111114] text-zinc-300 active:bg-white/[0.06]',
             )}
           >
             <SceneSchematic scene={scene} />
             <span className="whitespace-nowrap text-[11px] font-medium">Szene {index + 1}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-60">
-              {Math.round(scene.dauer)}s
+            <span
+              className={cn(
+                'font-mono text-[10px] tabular-nums',
+                active ? 'text-zinc-200' : 'text-zinc-400',
+              )}
+            >
+              {empty ? 'Leer' : `${Math.round(scene.dauer)}s`}
             </span>
           </button>
         );
@@ -183,7 +236,7 @@ const SceneFilmstripRow = memo(function SceneFilmstripRow({
         type="button"
         aria-label="Szene hinzufügen"
         onClick={onAddScene}
-        className="flex h-9 min-w-[44px] shrink-0 touch-manipulation items-center justify-center gap-1 rounded-lg border border-dashed border-white/20 px-2.5 text-zinc-300 transition-colors active:bg-white/[0.06]"
+        className="flex h-11 min-w-[44px] shrink-0 touch-manipulation items-center justify-center gap-1 rounded-lg border border-dashed border-white/20 px-2.5 text-zinc-300 transition-colors active:bg-white/[0.06]"
       >
         <Plus className="size-3.5" aria-hidden="true" />
       </button>
@@ -201,10 +254,11 @@ export function MobileSceneStrip({
   clock,
   onSelectScene,
   onAddScene,
+  onUserScrub,
 }: MobileSceneStripProps) {
   return (
-    <div className="flex shrink-0 flex-col gap-1.5 border-t border-white/[0.08] bg-[#09090b] px-3 pb-1.5 pt-1.5">
-      <MobileTransportRow clock={clock} totalDuration={totalDuration} />
+    <div className="flex shrink-0 flex-col gap-1 border-t border-white/[0.08] bg-[#09090b] px-3 pb-1 pt-1">
+      <MobileTransportRow clock={clock} totalDuration={totalDuration} onUserScrub={onUserScrub} />
       <SceneFilmstripRow
         scenes={scenes}
         activeSceneId={activeSceneId}

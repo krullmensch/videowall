@@ -224,6 +224,7 @@ export function WallPreviewCanvas({
   const posterRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const pollTimersRef = useRef<Map<string, number>>(new Map());
   const pollingActiveRef = useRef<Set<string>>(new Set());
+  const pollVisibilityCleanupRef = useRef<Map<string, () => void>>(new Map());
   const reloadCountRef = useRef<Map<string, number>>(new Map());
   const unmountedRef = useRef(false);
   const [mediaTick, setMediaTick] = useState(0);
@@ -235,6 +236,11 @@ export function WallPreviewCanvas({
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const [snapAngleBadge, setSnapAngleBadge] = useState<{ x: number; y: number; label: string } | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
 
   const onPlaybackBlockedRef = useRef(onPlaybackBlocked);
   onPlaybackBlockedRef.current = onPlaybackBlocked;
@@ -281,6 +287,21 @@ export function WallPreviewCanvas({
       pollTimersRef.current.delete(assetId);
       if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
       if (pollingActiveRef.current.has(assetId)) return;
+      if (typeof document !== 'undefined' && document.hidden === true) {
+        // Backgrounded tab: don't burn attempts; re-check once the tab is visible again.
+        pollVisibilityCleanupRef.current.get(assetId)?.();
+        const onVisible = () => {
+          if (document.hidden) return;
+          pollVisibilityCleanupRef.current.get(assetId)?.();
+          void pollPreviewReady(assetId, video, attempt);
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        pollVisibilityCleanupRef.current.set(assetId, () => {
+          document.removeEventListener('visibilitychange', onVisible);
+          pollVisibilityCleanupRef.current.delete(assetId);
+        });
+        return;
+      }
       if (isTutorialDemoAsset(assetId)) {
         // Static bundled file: never "processing", so no HEAD polling.
         setVideoStatus(assetId, 'error');
@@ -396,10 +417,13 @@ export function WallPreviewCanvas({
     const posters = posterRef.current;
     const timers = pollTimersRef.current;
     const polling = pollingActiveRef.current;
+    const visibilityCleanups = pollVisibilityCleanupRef.current;
     return () => {
       unmountedRef.current = true;
       timers.forEach((id) => window.clearTimeout(id));
       timers.clear();
+      Array.from(visibilityCleanups.values()).forEach((fn) => fn());
+      visibilityCleanups.clear();
       polling.clear();
       cache.forEach((el) => {
         if (el instanceof HTMLVideoElement) {
@@ -587,10 +611,21 @@ export function WallPreviewCanvas({
     canvasHandleRef,
     () => ({
       unlockPlayback: async () => {
+        // Only prime videos that matter right now: active clips at the playhead (on the focused monitor).
+        const assetIds = new Set<string>();
+        for (const clip of timelineRef.current.clips) {
+          const t = currentTimeRef.current;
+          if (t < clip.start || t >= clip.start + clip.dauer) continue;
+          if (!clipVisibleInFocus(clip)) continue;
+          assetIds.add(clip.assetId);
+        }
         // Start every play() synchronously so all calls stay inside the user gesture.
         const attempts: Promise<void>[] = [];
-        mediaRef.current.forEach((el) => {
+        mediaRef.current.forEach((el, assetId) => {
           if (!(el instanceof HTMLVideoElement) || typeof el.play !== 'function') return;
+          if (!assetIds.has(assetId)) return;
+          el.muted = true;
+          el.playsInline = true;
           const wasPaused = el.paused;
           try {
             attempts.push(
@@ -611,7 +646,8 @@ export function WallPreviewCanvas({
         return true;
       },
     }),
-    [],
+    // clipVisibleInFocus derives from focusMonitor; timeline/currentTime are read through refs.
+    [focusMonitor],
   );
 
   // Mobile: Speicher sparen – gecachte Videos entfernen, die nicht (mehr) in der Timeline vorkommen
@@ -638,6 +674,7 @@ export function WallPreviewCanvas({
       video.remove();
       cache.delete(assetId);
       clearPollTimer(assetId);
+      pollVisibilityCleanupRef.current.get(assetId)?.();
       pollingActiveRef.current.delete(assetId);
       reloadCountRef.current.delete(assetId);
     }
@@ -654,8 +691,6 @@ export function WallPreviewCanvas({
   // --- Direktes Verschieben / Drehen von Clips auf der Leinwand ---
   const interactive = interactiveProp && !focused && !readOnly && Boolean(onUpdateClip);
   const dragDropEnabled = interactiveProp && !focused;
-  const timelineRef = useRef(timeline);
-  timelineRef.current = timeline;
   const onUpdateRef = useRef(onUpdateClip);
   onUpdateRef.current = onUpdateClip;
 
@@ -863,7 +898,12 @@ export function WallPreviewCanvas({
       <div className="flex min-h-0 flex-1 flex-col p-3 md:p-5">
         <div
           className="wall-stage flex min-h-0 w-full flex-1 items-center justify-center"
-          style={{ '--wall-aspect': String(wall.width / wall.height) } as CSSProperties}
+          style={
+            {
+              '--wall-aspect': String(wall.width / wall.height),
+              ...(fitHeight && focused ? { containerType: 'size' } : null),
+            } as CSSProperties
+          }
         >
           <div
             ref={frameRef}
@@ -873,6 +913,14 @@ export function WallPreviewCanvas({
               fitHeight && focused && 'aspect-[9/16] h-full w-auto max-w-full',
               fitHeight && !focused && 'aspect-[var(--wall-aspect)] max-h-full w-full',
             )}
+            style={
+              fitHeight && focused
+                ? {
+                    width: 'min(100cqw, calc(100cqh * 9 / 16))',
+                    height: 'min(100cqh, calc(100cqw * 16 / 9))',
+                  }
+                : undefined
+            }
             onDragOver={handleDragOver}
             onDragLeave={() => setDropZone(null)}
             onDrop={handleDrop}

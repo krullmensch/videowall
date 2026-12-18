@@ -18,13 +18,16 @@ export interface MobileTopBarProps {
   onCopyLink?: () => void;
   onNavigateAdmin: () => void;
   onNavigateDatenschutz: () => void;
+  /** Status-page draft: the destructive item withdraws the Beitrag instead of discarding a local draft. */
+  isStatusPageDraft?: boolean;
+  onOpenHelp?: () => void;
 }
 
 const OVER_LIMIT_SECONDS = 60;
 
-/** `0:15` — minutes without padding, seconds always two digits. */
-function formatBadgeDuration(seconds: number): string {
-  const safe = Math.max(0, Math.round(Number.isFinite(seconds) ? seconds : 0));
+/** `0:15` — minutes without padding, seconds always two digits (same format as the scene strip). */
+export function formatClockDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds + 1e-6 : 0));
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
@@ -32,7 +35,7 @@ function formatBadgeDuration(seconds: number): string {
 
 /**
  * Pinned studio bar: menu on the left, duration + autosave in the middle, the single
- * white "Weiter" CTA on the right. Sits inside the safe-area inset, 44 px tall.
+ * white "Weiter" CTA on the right. Sits inside the safe-area inset, 48 px tall.
  */
 export function MobileTopBar({
   totalDuration,
@@ -49,18 +52,22 @@ export function MobileTopBar({
   onCopyLink,
   onNavigateAdmin,
   onNavigateDatenschutz,
+  isStatusPageDraft = false,
+  onOpenHelp,
 }: MobileTopBarProps) {
-  const items: ActionMenuItem[] = [
+  const items: ActionMenuItem[] = [];
+  if (onOpenHelp) items.push({ id: 'help', label: 'Kurzhilfe', onSelect: onOpenHelp });
+  items.push(
     { id: 'admin', label: 'Admin-Bereich', onSelect: onNavigateAdmin },
     { id: 'datenschutz', label: 'Datenschutz', onSelect: onNavigateDatenschutz },
-  ];
+  );
   if (privateLink && onCopyLink) {
     items.push({ id: 'copy-link', label: 'Status-Link kopieren', hint: privateLink, onSelect: onCopyLink });
   }
   if (canReset) {
     items.push({
       id: 'reset',
-      label: 'Entwurf verwerfen',
+      label: isStatusPageDraft ? 'Beitrag zurückziehen' : 'Entwurf verwerfen',
       destructive: true,
       separatorBefore: true,
       onSelect: onRequestReset,
@@ -68,11 +75,12 @@ export function MobileTopBar({
   }
 
   const overLimit = totalDuration > OVER_LIMIT_SECONDS;
-  const submitDisabled = !hasClips || hasActiveUploads || saveStatus === 'saving';
+  // Background autosave never disables "Weiter": the submit sheet itself waits for the save.
+  const submitDisabled = !hasClips || hasActiveUploads;
 
   return (
     <div className="shrink-0 bg-black pt-safe">
-      <div className="box-content flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-black px-3">
+      <div className="box-content flex h-12 min-h-[48px] shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-black px-3">
         <ActionMenu
           triggerLabel="Menü"
           triggerContent={<MoreHoriz className="size-5" aria-hidden="true" />}
@@ -88,7 +96,7 @@ export function MobileTopBar({
                 overLimit ? 'text-amber-300' : 'text-zinc-200',
               )}
             >
-              {formatBadgeDuration(totalDuration)}
+              {formatClockDuration(totalDuration)}
             </span>
             {overLimit && (
               <span className="text-[9px] font-medium uppercase tracking-wide text-amber-400/80">
@@ -96,28 +104,29 @@ export function MobileTopBar({
               </span>
             )}
           </div>
-          {saveStatus === 'error' ? (
-            <button
-              type="button"
-              onClick={onRetrySave}
-              title={saveError ?? 'Entwurf konnte nicht gespeichert werden.'}
-              className="cursor-pointer text-[10px] font-medium leading-none text-amber-300 underline-offset-2 hover:text-amber-200 active:underline"
-            >
-              Fehler · Erneut
-            </button>
-          ) : saveStatus === 'saving' || saveStatus === 'dirty' ? (
-            <span className="text-[10px] leading-none text-zinc-500">Speichert…</span>
-          ) : saveStatus === 'saved' ? (
-            <span className="text-[10px] leading-none text-zinc-500">Gespeichert</span>
-          ) : null}
+          <div aria-live="polite" className="flex items-center justify-center">
+            {saveStatus === 'error' ? (
+              <button
+                type="button"
+                onClick={onRetrySave}
+                title={saveError ?? 'Entwurf konnte nicht gespeichert werden.'}
+                className="-my-3 min-h-[36px] cursor-pointer px-2 text-[11px] font-medium leading-none text-amber-300 underline-offset-2 hover:text-amber-200 active:underline"
+              >
+                Fehler · Erneut
+              </button>
+            ) : saveStatus === 'saving' || saveStatus === 'dirty' ? (
+              <span className="text-[11px] leading-none text-zinc-400">Speichert…</span>
+            ) : saveStatus === 'saved' ? (
+              <span className="text-[11px] leading-none text-zinc-400">Gespeichert</span>
+            ) : null}
+          </div>
         </div>
 
         <button
           type="button"
           onClick={onOpenSubmit}
           disabled={submitDisabled}
-          aria-label="Weiter"
-          className="inline-flex h-9 min-w-[76px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-white px-4 text-[13px] font-semibold text-black transition-colors active:bg-zinc-200 disabled:pointer-events-none disabled:opacity-40"
+          className="inline-flex h-10 min-h-[40px] min-w-[76px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-white px-4 text-[13px] font-semibold text-black transition-colors active:bg-zinc-200 disabled:pointer-events-none disabled:opacity-40"
         >
           {hasActiveUploads ? `Lädt (${activeUploadCount})…` : 'Weiter'}
         </button>

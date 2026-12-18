@@ -3,7 +3,9 @@ import type { Asset, Clip, Timeline } from '@videowand/shared';
 import {
   DEFAULT_MOBILE_IMAGE_DURATION,
   applyPanDelta,
+  assignAssetToFullWall,
   assignAssetToMonitor,
+  assignAssetsToMonitors,
   computeClipPanOverhang,
   createEmptyScene,
   isMobileSceneCompatible,
@@ -371,5 +373,80 @@ describe('mobileScenes: pruneDeletedAssetFromScenes', () => {
     expect(result.removedCount).toBe(0);
     expect(result.droppedSceneCount).toBe(0);
     expect(result.scenes).toBe(scenes);
+  });
+});
+
+describe('mobileScenes: assignAssetsToMonitors', () => {
+  const a = makeAsset({ id: 'a' });
+  const b = makeAsset({ id: 'b' });
+  const c = makeAsset({ id: 'c' });
+  const d = makeAsset({ id: 'd' });
+
+  function slotAssets(scene: ReturnType<typeof createEmptyScene>) {
+    if (scene.mode !== 'monitors') throw new Error('expected monitors scene');
+    return [1, 2, 3].map((slot) => scene.clips[slot as 1 | 2 | 3]?.assetId ?? null);
+  }
+
+  it('distributes three assets across free slots 1 → 2 → 3 of an empty scene', () => {
+    const scene = createEmptyScene('monitors');
+    const { scenes, placements } = assignAssetsToMonitors([scene], scene.id, 1, [a, b, c]);
+
+    expect(scenes).toHaveLength(1);
+    expect(slotAssets(scenes[0]!)).toEqual(['a', 'b', 'c']);
+    expect(placements).toEqual([
+      { assetId: 'a', sceneId: scene.id, slot: 1 },
+      { assetId: 'b', sceneId: scene.id, slot: 2 },
+      { assetId: 'c', sceneId: scene.id, slot: 3 },
+    ]);
+    const updated = scenes[0]!;
+    if (updated.mode !== 'monitors') throw new Error('expected monitors scene');
+    expect(updated.clips[1]).toMatchObject({ bereich: 1, projektion: 'monitor' });
+    expect(updated.clips[3]).toMatchObject({ bereich: 3, projektion: 'monitor' });
+  });
+
+  it('starts at the preferred slot and never overwrites occupied slots', () => {
+    const scene = createEmptyScene('monitors');
+    const seeded = assignAssetToMonitor([scene], scene.id, 1, d);
+    const { scenes, placements } = assignAssetsToMonitors(seeded, scene.id, 2, [a, b]);
+
+    expect(scenes).toHaveLength(1);
+    expect(slotAssets(scenes[0]!)).toEqual(['d', 'a', 'b']);
+    expect(placements.map((p) => p.slot)).toEqual([2, 3]);
+  });
+
+  it('spills into a new monitors scene right after the full one', () => {
+    const first = createEmptyScene('monitors');
+    const last = createEmptyScene('monitors');
+    let seeded = assignAssetToMonitor([first, last], first.id, 1, d);
+    seeded = assignAssetToMonitor(seeded, first.id, 2, d);
+
+    const { scenes, placements } = assignAssetsToMonitors(seeded, first.id, 1, [a, b, c]);
+
+    expect(scenes).toHaveLength(3);
+    expect(scenes[0]!.id).toBe(first.id);
+    expect(scenes[2]!.id).toBe(last.id);
+    expect(slotAssets(scenes[0]!)).toEqual(['d', 'd', 'a']);
+    expect(slotAssets(scenes[1]!)).toEqual(['b', 'c', null]);
+    expect(placements[0]).toEqual({ assetId: 'a', sceneId: first.id, slot: 3 });
+    expect(placements[1]).toEqual({ assetId: 'b', sceneId: scenes[1]!.id, slot: 1 });
+    expect(placements[2]).toEqual({ assetId: 'c', sceneId: scenes[1]!.id, slot: 2 });
+  });
+
+  it('leaves an occupied full-wall scene untouched and fills a new monitors scene after it', () => {
+    const wall = createEmptyScene('alle');
+    const seeded = assignAssetToFullWall([wall], wall.id, d);
+    const { scenes, placements } = assignAssetsToMonitors(seeded, wall.id, 1, [a]);
+
+    expect(scenes).toHaveLength(2);
+    expect(scenes[0]).toBe(seeded[0]);
+    expect(slotAssets(scenes[1]!)).toEqual(['a', null, null]);
+    expect(placements).toEqual([{ assetId: 'a', sceneId: scenes[1]!.id, slot: 1 }]);
+  });
+
+  it('returns the input unchanged for no assets or an unknown scene', () => {
+    const scene = createEmptyScene('monitors');
+    const list = [scene];
+    expect(assignAssetsToMonitors(list, scene.id, 1, []).scenes).toBe(list);
+    expect(assignAssetsToMonitors(list, 'missing', 1, [a]).scenes).toBe(list);
   });
 });

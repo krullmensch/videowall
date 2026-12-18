@@ -356,6 +356,60 @@ export function assignAssetToMonitor(
   });
 }
 
+export interface MultiMonitorPlacement {
+  assetId: string;
+  sceneId: string;
+  slot: MonitorSlot;
+}
+
+/**
+ * Auto-places several assets onto free monitor slots without overwriting existing clips.
+ * Starts at `preferredSlot` in the target scene (an empty `alle` scene becomes `monitors`; an occupied
+ * `alle` scene is left untouched and new `monitors` scenes follow it). When no free slot remains,
+ * a new empty `monitors` scene is appended after the current one and filled from slot 1.
+ */
+export function assignAssetsToMonitors(
+  scenes: MobileScene[],
+  sceneId: string,
+  preferredSlot: MonitorSlot,
+  assets: Asset[],
+): { scenes: MobileScene[]; placements: MultiMonitorPlacement[] } {
+  if (assets.length === 0) return { scenes, placements: [] };
+  let index = scenes.findIndex((s) => s.id === sceneId);
+  if (index < 0) return { scenes, placements: [] };
+
+  const next = [...scenes];
+  const placements: MultiMonitorPlacement[] = [];
+
+  const first = next[index]!;
+  if (first.mode === 'alle') {
+    if (isSceneEmpty(first)) {
+      next[index] = toMonitorsScene(first);
+    } else {
+      next.splice(index + 1, 0, createEmptyScene('monitors'));
+      index += 1;
+    }
+  }
+
+  let order: MonitorSlot[] = [preferredSlot, ...SLOTS.filter((s) => s !== preferredSlot)];
+  for (const asset of assets) {
+    let scene = next[index] as Extract<MobileScene, { mode: 'monitors' }>;
+    let slot = order.find((s) => !scene.clips[s]);
+    if (slot === undefined) {
+      next.splice(index + 1, 0, createEmptyScene('monitors'));
+      index += 1;
+      scene = next[index] as Extract<MobileScene, { mode: 'monitors' }>;
+      order = [...SLOTS];
+      slot = 1;
+    }
+    const wasEmpty = isSceneEmpty(scene);
+    const dauer = wasEmpty ? durationForAsset(asset) : scene.dauer;
+    next[index] = { ...scene, dauer, clips: { ...scene.clips, [slot]: makeClip(asset, slot, dauer) } };
+    placements.push({ assetId: asset.id, sceneId: scene.id, slot });
+  }
+  return { scenes: next, placements };
+}
+
 export function assignAssetToFullWall(scenes: MobileScene[], sceneId: string, asset: Asset): MobileScene[] {
   return mapScene(scenes, sceneId, (scene) => {
     const dauer = isSceneEmpty(scene) ? durationForAsset(asset) : scene.dauer;

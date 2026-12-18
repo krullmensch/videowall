@@ -147,6 +147,8 @@ export function MobileEditSheet({
       onOpenChange={onOpenChange}
       title="Szene & Clip bearbeiten"
       subtitle={activeScene ? `Szene ${activeSceneIndex + 1} · ${activeSlotLabel}` : undefined}
+      compactBackdrop
+      maxHeightVh={62}
     >
       <div className="flex flex-col gap-5">
         {activeScene && (
@@ -169,14 +171,15 @@ export function MobileEditSheet({
                 </span>
               </div>
             </div>
-            <RangeRow
-              label="Dauer"
-              value={Math.min(60, Math.max(1, activeScene.dauer))}
+            <input
+              type="range"
+              aria-label="Szenen-Dauer"
               min={1}
-              max={60}
+              max={Math.max(60, Math.ceil(activeScene.dauer))}
               step={0.5}
-              display={formatSeconds(activeScene.dauer)}
-              onChange={onChangeSceneDuration}
+              value={Math.min(Math.max(60, Math.ceil(activeScene.dauer)), Math.max(1, activeScene.dauer))}
+              onChange={(e) => onChangeSceneDuration(Number(e.target.value))}
+              className="h-11 w-full cursor-pointer accent-white"
             />
             <div className="flex flex-wrap gap-2">
               {PRESET_DURATIONS.map((preset) => (
@@ -274,7 +277,7 @@ export function MobileEditSheet({
                   Ausschnitt
                 </button>
                 {panDisabledReason && (
-                  <p className="text-[11px] leading-snug text-zinc-500">{panDisabledReason}</p>
+                  <p className="text-center text-[11px] leading-snug text-zinc-400">{panDisabledReason}</p>
                 )}
               </div>
               <div className="flex flex-col gap-1">
@@ -287,7 +290,7 @@ export function MobileEditSheet({
                 >
                   90° drehen
                 </button>
-                <p className="text-center font-mono text-[11px] text-zinc-500 tabular-nums">
+                <p className="text-center text-[11px] text-zinc-400 tabular-nums">
                   {angleLabel}
                 </p>
               </div>
@@ -326,17 +329,17 @@ export function MobileEditSheet({
                     close();
                   }}
                   className={cn(
-                    'min-h-[44px] cursor-pointer rounded-xl border border-red-500/25 bg-red-500/[0.08] text-[13px] font-medium text-red-300 hover:bg-red-500/[0.14] hover:text-red-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40',
+                    'min-h-[44px] cursor-pointer rounded-xl border border-red-500/35 bg-red-500/10 text-[13px] font-medium text-red-300 hover:bg-red-500/15 hover:text-red-200 active:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40',
                   )}
                 >
-                  Slot leeren
+                  {activeSlotLabel === 'Ganze Wand' ? 'Wand leeren' : 'Monitor leeren'}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setConfirmDeleteScene(true)}
                 className={cn(
-                  'min-h-[44px] cursor-pointer rounded-xl border border-red-500/40 bg-red-500 text-[13px] font-semibold text-white hover:bg-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50',
+                  'min-h-[44px] cursor-pointer rounded-xl border border-red-500/35 bg-red-500/10 text-[13px] font-medium text-red-300 hover:bg-red-500/15 active:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40',
                   !activeClip && 'col-span-2',
                 )}
               >

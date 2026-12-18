@@ -9,9 +9,18 @@ export interface MobileMiniWallStripProps {
   focus: 1 | 2 | 3 | 'all';
   onSelectFocus: (next: 1 | 2 | 3 | 'all') => void;
   bezelPx: number;
+  /** Called when a monitor is tapped while the active scene spans the whole wall (taps are locked). */
+  onSelectBlockedMonitor?: () => void;
 }
 
 const SLOTS = [1, 2, 3] as const;
+
+/** Crops the single full-wall thumbnail so the three frames read as one wide image. */
+const CONNECTED_CROP: Record<1 | 2 | 3, string> = {
+  1: 'object-left',
+  2: 'object-center',
+  3: 'object-right',
+};
 
 function clipForSlot(scene: MobileScene | null, slot: 1 | 2 | 3): Clip | null {
   if (!scene) return null;
@@ -24,7 +33,7 @@ function thumbUrl(asset: Asset): string {
 }
 
 /**
- * Compact schematic of the physical wall: three portrait frames plus a "Gesamt" toggle.
+ * Compact schematic of the physical wall: focus badge, three portrait frames and a "Gesamt" toggle.
  * Doubles as the direct monitor switcher above the stage.
  */
 export function MobileMiniWallStrip({
@@ -33,13 +42,23 @@ export function MobileMiniWallStrip({
   focus,
   onSelectFocus,
   bezelPx,
+  onSelectBlockedMonitor,
 }: MobileMiniWallStripProps) {
   const assetById = new Map(assets.map((a) => [a.id, a]));
   const connected = activeScene?.mode === 'alle';
   const gap = Math.max(4, Math.min(10, Math.round(bezelPx / 12)));
+  const focusBadge = focus === 'all' ? 'Wand' : `${focus}/3`;
 
   return (
-    <div className="flex h-11 shrink-0 items-center justify-center gap-3 border-b border-white/[0.08] bg-[#050507] px-3">
+    <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#050507] px-3">
+      <span
+        aria-live="polite"
+        className="inline-flex h-6 min-w-[44px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/60 px-2 font-mono text-[11px] tabular-nums text-zinc-200"
+      >
+        <span className="sr-only">Ansicht: </span>
+        {focusBadge}
+      </span>
+
       <div className="relative flex items-center" style={{ gap }}>
         {connected && (
           <span
@@ -59,10 +78,18 @@ export function MobileMiniWallStrip({
               type="button"
               aria-label={`Monitor ${slot}`}
               aria-pressed={isActive}
-              onClick={() => onSelectFocus(slot)}
+              aria-disabled={connected || undefined}
+              onClick={() => {
+                if (connected) {
+                  onSelectBlockedMonitor?.();
+                  return;
+                }
+                onSelectFocus(slot);
+              }}
               className={cn(
-                'flex h-10 min-w-[44px] touch-manipulation items-center justify-center rounded-md transition-colors',
-                isActive ? 'bg-white/[0.06]' : 'active:bg-white/[0.05]',
+                'flex h-11 min-w-[44px] touch-manipulation items-center justify-center rounded-md transition-colors',
+                isActive ? 'bg-white/[0.06]' : !connected && 'active:bg-white/[0.05]',
+                connected && 'cursor-default',
               )}
             >
               <span
@@ -72,7 +99,7 @@ export function MobileMiniWallStrip({
                     ? 'border-white ring-2 ring-white'
                     : wallWide
                       ? 'border-white/40 ring-1 ring-white/50'
-                      : 'border-white/20',
+                      : 'border-white/25',
                   !clip && 'border-dashed',
                 )}
               >
@@ -85,22 +112,25 @@ export function MobileMiniWallStrip({
                     alt=""
                     aria-hidden="true"
                     draggable={false}
-                    className="absolute inset-0 size-full object-cover"
+                    className={cn(
+                      'absolute inset-0 size-full object-cover',
+                      connected ? CONNECTED_CROP[slot] : 'object-center',
+                    )}
                     onError={(e) => {
                       e.currentTarget.style.visibility = 'hidden';
                     }}
                   />
                 )}
                 {!clip && !connected && (
-                  <span aria-hidden="true" className="text-[10px] leading-none text-white/25">
+                  <span aria-hidden="true" className="text-[10px] leading-none text-white/60">
                     +
                   </span>
                 )}
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'absolute inset-x-0 bottom-0 text-center font-mono text-[8px] leading-[9px]',
-                    clip ? 'bg-black/55 text-white/80' : 'text-white/30',
+                    'absolute inset-x-0 bottom-0 text-center font-mono text-[10px] leading-[11px]',
+                    clip ? 'bg-black/60 text-white/90' : 'text-white/60',
                   )}
                 >
                   {slot}
@@ -113,14 +143,14 @@ export function MobileMiniWallStrip({
 
       <button
         type="button"
-        aria-label="Ganze Wand"
+        aria-label="Gesamt (Ganze Wand)"
         aria-pressed={focus === 'all'}
         onClick={() => onSelectFocus('all')}
         className={cn(
-          'h-9 shrink-0 touch-manipulation rounded-full px-3 text-[12px] font-medium transition-colors',
+          'min-h-[44px] shrink-0 touch-manipulation rounded-full border px-3 text-[12px] font-medium transition-colors',
           focus === 'all'
-            ? 'bg-white text-black active:bg-zinc-200'
-            : 'border border-white/10 bg-[#111114] text-zinc-300 hover:bg-white/[0.06] active:bg-white/[0.10]',
+            ? 'border-white bg-white/15 text-white active:bg-white/20'
+            : 'border-white/10 bg-[#111114] text-zinc-300 hover:bg-white/[0.06] active:bg-white/[0.10]',
         )}
       >
         Gesamt

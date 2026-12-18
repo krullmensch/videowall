@@ -81,9 +81,11 @@ interface LayoutCardProps {
   active: boolean;
   disabled: boolean;
   onClick: () => void;
+  /** Subtle amber note about consequences of picking this layout (optional). */
+  note?: string;
 }
 
-function LayoutCard({ title, subtitle, icon, active, disabled, onClick }: LayoutCardProps) {
+function LayoutCard({ title, subtitle, icon, active, disabled, onClick, note }: LayoutCardProps) {
   return (
     <button
       type="button"
@@ -91,7 +93,7 @@ function LayoutCard({ title, subtitle, icon, active, disabled, onClick }: Layout
       disabled={disabled}
       aria-pressed={active}
       className={cn(
-        'min-h-[68px] w-full flex cursor-pointer items-center gap-3.5 rounded-xl border p-3.5 text-left touch-action-manipulation transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40',
+        'min-h-[68px] w-full flex cursor-pointer items-center gap-3.5 rounded-xl border p-3.5 text-left touch-manipulation transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:cursor-not-allowed disabled:opacity-40',
         active
           ? 'border-white/50 bg-white/[0.10]'
           : 'border-white/10 bg-[#111114] hover:border-white/25 hover:bg-white/[0.04]',
@@ -103,6 +105,9 @@ function LayoutCard({ title, subtitle, icon, active, disabled, onClick }: Layout
           {title}
         </span>
         <span className="text-[12px] leading-snug text-zinc-400">{subtitle}</span>
+        {note && (
+          <span className="mt-1 text-[12px] leading-snug text-amber-300">{note}</span>
+        )}
       </span>
     </button>
   );
@@ -119,6 +124,12 @@ export function MobileLayoutSheet({
   onApplySameToAllThree,
 }: MobileLayoutSheetProps) {
   const close = () => onOpenChange(false);
+
+  const isMonitorsMode = activeScene?.mode === 'monitors';
+  const monitorClipCount = isMonitorsMode ? Object.keys(activeScene.clips).length : 0;
+  const distinctMonitorAssetCount = isMonitorsMode
+    ? new Set(Object.values(activeScene.clips).map((c) => c?.assetId ?? null)).size
+    : 0;
 
   return (
     <MobileBottomSheet open={open} onOpenChange={onOpenChange} title="Wand-Layout für Szene">
@@ -140,6 +151,11 @@ export function MobileLayoutSheet({
           icon={<FullWallIcon />}
           active={activeScene?.mode === 'alle'}
           disabled={false}
+          note={
+            isMonitorsMode && monitorClipCount > 1
+              ? 'Übernimmt nur den ersten Clip (weitere Monitore werden entfernt)'
+              : undefined
+          }
           onClick={() => {
             onSelectFullWallMode();
             close();
@@ -155,6 +171,11 @@ export function MobileLayoutSheet({
           icon={<SyncIcon />}
           active={false}
           disabled={!hasActiveAsset}
+          note={
+            isMonitorsMode && monitorClipCount > 1 && distinctMonitorAssetCount > 1
+              ? 'Überschreibt alle 3 Monitore'
+              : undefined
+          }
           onClick={() => {
             onApplySameToAllThree();
             close();
