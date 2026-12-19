@@ -1066,7 +1066,10 @@ export function TimelineEditor({
         const typing = Boolean(
           active && (active.isContentEditable || active.matches('input, textarea, select')),
         );
-        if (!typing) {
+        const dialogOpen = Boolean(
+          document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu']"),
+        );
+        if (!typing && !dialogOpen) {
           e.preventDefault();
           if (e.shiftKey) onRedo();
           else onUndo();
