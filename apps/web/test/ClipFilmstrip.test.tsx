@@ -1,7 +1,13 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asset, Clip } from '@videowand/shared';
-import { ClipFilmstrip } from '../src/components/ClipFilmstrip';
+import * as shared from '@videowand/shared';
+import { ClipFilmstrip, __resetFilmstripCacheForTests } from '../src/components/ClipFilmstrip';
+
+vi.mock('@videowand/shared', async (orig) => {
+  const mod = await orig<typeof import('@videowand/shared')>();
+  return { ...mod, resolveVideoSourceTime: vi.fn(mod.resolveVideoSourceTime) };
+});
 
 const video: Asset = {
   id: 'v1',
@@ -20,6 +26,7 @@ const tiles = () => screen.getAllByTestId('filmstrip-tile');
 
 describe('ClipFilmstrip', () => {
   beforeEach(() => {
+    __resetFilmstripCacheForTests();
     vi.stubGlobal('fetch', vi.fn());
   });
   afterEach(() => {
@@ -78,5 +85,45 @@ describe('ClipFilmstrip', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('dedupes probes across clips of one asset and caches failure', async () => {
+    vi.mocked(fetch).mockResolvedValue({ status: 404 } as Response);
+    const a = { ...video, id: 'v5' } as Asset;
+    const { unmount } = render(
+      <>
+        <ClipFilmstrip asset={a} clip={clipOf(a, 10)} widthPx={480} heightPx={48} />
+        <ClipFilmstrip asset={a} clip={clipOf(a, 5)} widthPx={240} heightPx={48} />
+      </>,
+    );
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    unmount();
+    render(<ClipFilmstrip asset={a} clip={clipOf(a, 10)} widthPx={480} heightPx={48} />);
+    await act(async () => {});
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not recompute tiles when the parent re-renders with unchanged props', async () => {
+    vi.mocked(fetch).mockResolvedValue({ status: 200 } as Response);
+    const a = { ...video, id: 'v6' } as Asset;
+    const clip = clipOf(a, 10);
+    const { rerender } = render(<ClipFilmstrip asset={a} clip={clip} widthPx={480} heightPx={48} />);
+    await waitFor(() => expect(tiles()[0].style.backgroundImage).toContain('/filmstrip'));
+    const calls = vi.mocked(shared.resolveVideoSourceTime).mock.calls.length;
+    rerender(<ClipFilmstrip asset={a} clip={clip} widthPx={480} heightPx={48} />);
+    expect(vi.mocked(shared.resolveVideoSourceTime).mock.calls.length).toBe(calls);
+  });
+
+  it('shows neutral tile with icon when sprite and poster both fail', async () => {
+    vi.mocked(fetch).mockResolvedValue({ status: 404 } as Response);
+    const a = { ...video, id: 'v7' } as Asset;
+    render(<ClipFilmstrip asset={a} clip={clipOf(a, 10)} widthPx={480} heightPx={48} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    await act(async () => {});
+    fireEvent.error(screen.getByTestId('filmstrip-fallback-probe'));
+    await waitFor(() => expect(tiles()[0].style.backgroundImage).toBe(''));
+    expect(tiles()[0].className).toContain('bg-zinc-800');
+    expect(tiles()[0].querySelector('svg')).not.toBeNull();
   });
 });

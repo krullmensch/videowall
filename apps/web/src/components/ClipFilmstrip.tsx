@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { filmstripLayout, resolveVideoSourceTime, type Asset, type Clip } from '@videowand/shared';
 import { MediaImage, Movie } from 'iconoir-react';
 import { assetFilmstripUrl, assetFileUrl, assetVideoPosterUrl } from '../api/client';
@@ -9,47 +9,59 @@ const POLL_INTERVAL_MS = 3000;
 const MAX_POLLS = 20;
 const MAX_TILES = 200;
 
-const spriteStatus = new Map<string, SpriteState>();
+/** One in-flight/settled readiness probe per sprite URL, shared by every clip of the asset. */
+const probes = new Map<string, Promise<'ready' | 'failed'>>();
+const settled = new Map<string, 'ready' | 'failed'>();
 
-/** Tracks whether the server-side sprite is ready; polls while the server answers 202. */
+export function __resetFilmstripCacheForTests() {
+  probes.clear();
+  settled.clear();
+}
+
+function probeSprite(url: string): Promise<'ready' | 'failed'> {
+  const existing = probes.get(url);
+  if (existing) return existing;
+  const promise = (async () => {
+    for (let tries = 0; tries < MAX_POLLS; tries += 1) {
+      if (tries > 0) await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+      try {
+        const res = await fetch(url, { method: 'HEAD' });
+        if (res.status === 200) return 'ready' as const;
+        if (res.status !== 202) return 'failed' as const;
+      } catch {
+        return 'failed' as const;
+      }
+    }
+    return 'failed' as const;
+  })().then((result) => {
+    settled.set(url, result);
+    return result;
+  });
+  probes.set(url, promise);
+  return promise;
+}
+
+/** Tracks whether the server-side sprite is ready (shared, deduplicated across clips). */
 function useSpriteState(url: string | null): SpriteState {
-  const [state, setState] = useState<SpriteState>(() => (url ? (spriteStatus.get(url) ?? 'pending') : 'failed'));
+  const [state, setState] = useState<SpriteState>(() => (url ? (settled.get(url) ?? 'pending') : 'failed'));
 
   useEffect(() => {
     if (!url) {
       setState('failed');
       return;
     }
-    const cached = spriteStatus.get(url);
-    if (cached === 'ready') {
-      setState('ready');
+    const known = settled.get(url);
+    if (known) {
+      setState(known);
       return;
     }
     setState('pending');
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let tries = 0;
-
-    const check = async () => {
-      tries += 1;
-      let next: SpriteState;
-      try {
-        const res = await fetch(url, { method: 'HEAD' });
-        next = res.status === 200 ? 'ready' : res.status === 202 ? 'pending' : 'failed';
-      } catch {
-        next = 'failed';
-      }
-      if (cancelled) return;
-      if (next === 'pending' && tries >= MAX_POLLS) next = 'failed';
-      if (next === 'ready') spriteStatus.set(url, 'ready');
-      setState(next);
-      if (next === 'pending') timer = setTimeout(() => void check(), POLL_INTERVAL_MS);
-    };
-    void check();
-
+    void probeSprite(url).then((result) => {
+      if (!cancelled) setState(result);
+    });
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
     };
   }, [url]);
 
@@ -63,51 +75,66 @@ export interface ClipFilmstripProps {
   heightPx: number;
 }
 
-export function ClipFilmstrip({ asset, clip, widthPx, heightPx }: ClipFilmstripProps) {
-  const layout = asset ? filmstripLayout(asset) : null;
+export const ClipFilmstrip = memo(function ClipFilmstrip({ asset, clip, widthPx, heightPx }: ClipFilmstripProps) {
+  const layout = useMemo(() => (asset ? filmstripLayout(asset) : null), [asset]);
   const spriteUrl = asset && layout ? assetFilmstripUrl(asset.id) : null;
   const sprite = useSpriteState(spriteUrl);
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
 
-  const aspect = asset && asset.breite > 0 && asset.hoehe > 0 ? asset.breite / asset.hoehe : 16 / 9;
-  const tileWidth = Math.max(1, heightPx * aspect);
-  const tileCount =
-    widthPx > 0 && heightPx > 0 ? Math.min(MAX_TILES, Math.max(1, Math.ceil(widthPx / tileWidth))) : 0;
-  const tileSec = widthPx > 0 ? (tileWidth / widthPx) * clip.dauer : 0;
+  const rawFallback =
+    asset?.typ === 'bild' ? assetFileUrl(asset.id) : asset?.typ === 'video' ? assetVideoPosterUrl(asset.id) : null;
+  const fallbackImage = rawFallback && rawFallback !== brokenUrl ? rawFallback : null;
+  const spriteReady = sprite === 'ready';
+  // Only probe the fallback image when it is actually shown.
+  const probeUrl = !spriteReady && fallbackImage ? fallbackImage : asset?.typ === 'bild' ? fallbackImage : null;
 
-  const fallbackImage =
-    asset?.typ === 'bild'
-      ? assetFileUrl(asset.id)
-      : asset?.typ === 'video'
-        ? assetVideoPosterUrl(asset.id)
-        : null;
+  const tiles = useMemo(() => {
+    const aspect = asset && asset.breite > 0 && asset.hoehe > 0 ? asset.breite / asset.hoehe : 16 / 9;
+    const tileWidth = Math.max(1, heightPx * aspect);
+    const tileCount =
+      widthPx > 0 && heightPx > 0 ? Math.min(MAX_TILES, Math.max(1, Math.ceil(widthPx / tileWidth))) : 0;
+    const tileSec = widthPx > 0 ? (tileWidth / widthPx) * clip.dauer : 0;
+    const Icon = asset?.typ === 'video' ? Movie : MediaImage;
 
-  const tileStyle = (k: number): React.CSSProperties => {
-    const base: React.CSSProperties = { width: tileWidth, height: heightPx, flex: 'none' };
-    if (asset && layout && sprite === 'ready' && spriteUrl) {
-      const scale = heightPx / layout.frameHeight;
-      const t = resolveVideoSourceTime(clip, asset, k * tileSec);
-      const idx = Math.min(layout.frames - 1, Math.max(0, Math.floor(t / layout.interval)));
-      return {
-        ...base,
-        backgroundImage: `url("${spriteUrl}")`,
-        backgroundRepeat: 'no-repeat',
-        backgroundSize: `${layout.frames * layout.frameWidth * scale}px ${heightPx}px`,
-        backgroundPosition: `${-idx * layout.frameWidth * scale}px 0px`,
-      };
-    }
-    if (fallbackImage) {
-      return {
-        ...base,
-        backgroundImage: `url("${fallbackImage}")`,
-        backgroundRepeat: 'no-repeat',
-        backgroundSize: 'cover',
-        backgroundPosition: 'center',
-      };
-    }
-    return base;
-  };
+    const tileStyle = (k: number): CSSProperties => {
+      const base: CSSProperties = { width: tileWidth, height: heightPx, flex: 'none' };
+      if (asset && layout && spriteReady && spriteUrl) {
+        const scale = heightPx / layout.frameHeight;
+        const t = resolveVideoSourceTime(clip, asset, k * tileSec);
+        const idx = Math.min(layout.frames - 1, Math.max(0, Math.floor(t / layout.interval)));
+        return {
+          ...base,
+          backgroundImage: `url("${spriteUrl}")`,
+          backgroundRepeat: 'no-repeat',
+          backgroundSize: `${layout.frames * layout.frameWidth * scale}px ${heightPx}px`,
+          backgroundPosition: `${-idx * layout.frameWidth * scale}px 0px`,
+        };
+      }
+      if (fallbackImage) {
+        return {
+          ...base,
+          backgroundImage: `url("${fallbackImage}")`,
+          backgroundRepeat: 'no-repeat',
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+        };
+      }
+      return base;
+    };
 
-  const Icon = asset?.typ === 'video' ? Movie : MediaImage;
+    return Array.from({ length: tileCount }, (_, k) => (
+      <div
+        key={k}
+        data-testid="filmstrip-tile"
+        className={
+          spriteReady || fallbackImage ? undefined : 'flex items-center justify-center bg-zinc-800 text-zinc-500'
+        }
+        style={tileStyle(k)}
+      >
+        {!spriteReady && !fallbackImage && k === 0 && <Icon className="size-4" aria-hidden="true" />}
+      </div>
+    ));
+  }, [asset, clip, layout, widthPx, heightPx, spriteReady, spriteUrl, fallbackImage]);
 
   return (
     <div
@@ -116,16 +143,17 @@ export function ClipFilmstrip({ asset, clip, widthPx, heightPx }: ClipFilmstripP
       style={{ width: widthPx, height: heightPx }}
       aria-hidden="true"
     >
-      {Array.from({ length: tileCount }, (_, k) => (
-        <div
-          key={k}
-          data-testid="filmstrip-tile"
-          className={fallbackImage ? undefined : 'flex items-center justify-center bg-zinc-800 text-zinc-500'}
-          style={tileStyle(k)}
-        >
-          {!fallbackImage && k === 0 && <Icon className="size-4" aria-hidden="true" />}
-        </div>
-      ))}
+      {probeUrl && (
+        <img
+          key={probeUrl}
+          src={probeUrl}
+          alt=""
+          hidden
+          data-testid="filmstrip-fallback-probe"
+          onError={() => setBrokenUrl(probeUrl)}
+        />
+      )}
+      {tiles}
     </div>
   );
-}
+});

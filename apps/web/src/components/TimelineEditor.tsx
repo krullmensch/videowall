@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -641,7 +642,7 @@ export function ClipInspector({
 }
 
 /** Measures its box and renders the filmstrip as the clip block background. */
-function ClipFilmstripFill({ asset, clip }: { asset: Asset | undefined; clip: Clip }) {
+const ClipFilmstripFill = memo(function ClipFilmstripFill({ asset, clip }: { asset: Asset | undefined; clip: Clip }) {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   useEffect(() => {
@@ -659,7 +660,7 @@ function ClipFilmstripFill({ asset, clip }: { asset: Asset | undefined; clip: Cl
       {size.w > 0 && size.h > 0 && <ClipFilmstrip asset={asset} clip={clip} widthPx={size.w} heightPx={size.h} />}
     </div>
   );
-}
+});
 
 export function TimelineEditor({
   timeline,
@@ -1504,7 +1505,7 @@ export function TimelineEditor({
                               <Repeat className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
                             )}
 
-                            <span className="min-w-0 flex-1 truncate font-medium">
+                            <span className="min-w-0 flex-1 truncate font-medium [text-shadow:0_1px_3px_rgb(0_0_0/0.9)]">
                               {asset?.originalName ?? 'Unbekanntes Medium'}
                             </span>
 
@@ -1528,7 +1529,7 @@ export function TimelineEditor({
                             <Crop className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
                           ) : null}
 
-                          <span className="min-w-0 flex-1 truncate font-medium">
+                          <span className="min-w-0 flex-1 truncate font-medium [text-shadow:0_1px_3px_rgb(0_0_0/0.9)]">
                             {asset?.originalName ?? 'Unbekanntes Medium'}
                           </span>
 
