@@ -35,6 +35,7 @@ export function runCleanup(ctx: AppContext): AdminCleanupResult {
       removeTrackedFile(asset.pfad);
       removeTrackedFile(ctx.storage.videoPreviewPath(asset.id));
       removeTrackedFile(ctx.storage.videoPosterPath(asset.id));
+      removeTrackedFile(ctx.storage.videoFilmstripPath(asset.id));
       ctx.videoPreviews.cancelAndDelete(asset.id);
     }
     const preview = ctx.storage.findPreview(draft.id);
@@ -52,6 +53,7 @@ export function runCleanup(ctx: AppContext): AdminCleanupResult {
       removeTrackedFile(asset.pfad);
       removeTrackedFile(ctx.storage.videoPreviewPath(asset.id));
       removeTrackedFile(ctx.storage.videoPosterPath(asset.id));
+      removeTrackedFile(ctx.storage.videoFilmstripPath(asset.id));
       ctx.videoPreviews.cancelAndDelete(asset.id);
     }
     const preview = ctx.storage.findPreview(item.id);
@@ -117,6 +119,7 @@ export function purgeArchivedAndRejected(ctx: AppContext): AdminArchiveCleanupRe
       removeTrackedFile(asset.pfad);
       removeTrackedFile(ctx.storage.videoPreviewPath(asset.id));
       removeTrackedFile(ctx.storage.videoPosterPath(asset.id));
+      removeTrackedFile(ctx.storage.videoFilmstripPath(asset.id));
       ctx.videoPreviews.cancelAndDelete(asset.id);
     }
     const preview = ctx.storage.findPreview(item.id);

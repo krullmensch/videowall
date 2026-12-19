@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Asset } from '@videowand/shared';
@@ -200,5 +201,35 @@ describe('public beitraege routes', () => {
     expect(bad.statusCode).toBe(416);
     expect(bad.headers['content-range']).toBe('bytes */11');
     expect((await t.app.inject({ url: '/api/assets/nope/file' })).statusCode).toBe(404);
+  });
+
+  describe('filmstrip', () => {
+    it('serves a sprite for videos and 404s for images', async () => {
+      const id = await draft();
+      const pfad = t.app.ctx.storage.assetPath('clip.mp4');
+      execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=2.5:r=10',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', pfad]);
+      const video = t.app.ctx.beitraege.addAsset(id, {
+        originalName: 'clip.mp4', typ: 'video', mimeType: 'video/mp4',
+        breite: 320, hoehe: 180, dauer: 2.5, groesseBytes: 1, pfad,
+      });
+      let res = await t.app.inject({ url: `/api/assets/${video.id}/filmstrip` });
+      for (let i = 0; i < 40 && res.statusCode === 202; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        res = await t.app.inject({ url: `/api/assets/${video.id}/filmstrip` });
+      }
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toBe('image/jpeg');
+      expect(res.headers['cache-control']).toBe('private, max-age=86400');
+      // 3 frames of 171x96 -> 513x96 JPEG
+      const buf = res.rawPayload;
+      expect(buf[0]).toBe(0xff);
+      expect(buf[1]).toBe(0xd8);
+      expect(existsSync(t.app.ctx.storage.videoFilmstripPath(video.id))).toBe(true);
+
+      const image = addImage(id);
+      expect((await t.app.inject({ url: `/api/assets/${image.id}/filmstrip` })).statusCode).toBe(404);
+      expect((await t.app.inject({ url: '/api/assets/nope/filmstrip' })).statusCode).toBe(404);
+    });
   });
 });

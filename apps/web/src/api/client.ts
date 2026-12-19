@@ -121,6 +121,9 @@ export function assetVideoPosterUrl(assetId: string): string {
   if (isTutorialDemoAsset(assetId)) return TUTORIAL_DEMO_POSTER_URL;
   return `/api/assets/${enc(assetId)}/poster`;
 }
+export function assetFilmstripUrl(assetId: string): string {
+  return `/api/assets/${enc(assetId)}/filmstrip`;
+}
 export function beitragPreviewUrl(id: string): string {
   return `/api/beitraege/${enc(id)}/preview`;
 }

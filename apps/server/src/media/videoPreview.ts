@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
-import type { Asset } from '@videowand/shared';
+import { filmstripLayout, type Asset } from '@videowand/shared';
 import type { ProbeResult } from './probe.js';
 import type { MediaStorage } from './storage.js';
 
@@ -113,6 +113,7 @@ export class VideoPreviewService {
   private readonly activeChildren = new Set<ChildProcess>();
   private readonly assetChildren = new Map<string, Set<ChildProcess>>();
   private readonly posterInFlight = new Map<string, Promise<string | null>>();
+  private readonly filmstripInFlight = new Map<string, Promise<string | null>>();
   private readonly progress = new Map<string, number>();
 
   private queue: Array<{ asset: Asset; meta: VideoStreamMeta }> = [];
@@ -131,6 +132,7 @@ export class VideoPreviewService {
   registerProbed(asset: Asset, probed: ProbeResult): void {
     if (this.closed || asset.typ !== 'video') return;
     this.deleted.delete(asset.id);
+    void this.resolveFilmstrip(asset);
     const meta: VideoStreamMeta = {
       codecName: probed.codecName,
       pixFmt: probed.pixFmt,
@@ -265,6 +267,72 @@ export class VideoPreviewService {
     return promise;
   }
 
+  /** Return the path to a horizontal JPEG filmstrip sprite for a video asset, generating it on demand. */
+  async resolveFilmstrip(asset: Asset): Promise<string | null> {
+    if (asset.typ !== 'video' || this.closed || this.deleted.has(asset.id)) return null;
+    const layout = filmstripLayout(asset);
+    if (!layout) return null;
+    let sourcePath: string;
+    try {
+      sourcePath = this.storage.resolveAssetPath(asset.pfad);
+    } catch {
+      return null;
+    }
+    if (!existsSync(sourcePath)) return null;
+
+    const filmstripPath = this.storage.videoFilmstripPath(asset.id);
+    if (existsSync(filmstripPath)) return filmstripPath;
+
+    const existing = this.filmstripInFlight.get(asset.id);
+    if (existing) return existing;
+
+    const promise = (async (): Promise<string | null> => {
+      const tmpJpg = join(this.storage.videoPreviewsDir, `${asset.id}.tmp-${process.pid}-${++this.seq}.jpg`);
+      try {
+        await this.spawnFfmpeg(asset.id, [
+          '-y',
+          '-v',
+          'error',
+          '-i',
+          sourcePath,
+          '-vf',
+          `fps=${layout.frames / asset.dauer!},scale=${layout.frameWidth}:${layout.frameHeight},tile=${layout.frames}x1`,
+          '-frames:v',
+          '1',
+          '-q:v',
+          '5',
+          '-f',
+          'image2',
+          tmpJpg,
+        ]);
+        if (!this.closed && !this.deleted.has(asset.id) && existsSync(sourcePath) && existsSync(tmpJpg)) {
+          renameSync(tmpJpg, filmstripPath);
+          return filmstripPath;
+        }
+        return null;
+      } catch (err) {
+        if (!this.closed && !this.deleted.has(asset.id)) {
+          this.log?.(
+            `Filmstrip für Asset ${asset.id} fehlgeschlagen: ${err instanceof Error ? err.message : 'Unbekannter Fehler'}`,
+          );
+        }
+        return null;
+      } finally {
+        rmSync(tmpJpg, { force: true });
+      }
+    })().finally(() => {
+      this.filmstripInFlight.delete(asset.id);
+    });
+
+    this.filmstripInFlight.set(asset.id, promise);
+    return promise;
+  }
+
+  /** True while a filmstrip for this asset is being generated. */
+  isFilmstripPending(assetId: string): boolean {
+    return this.filmstripInFlight.has(assetId);
+  }
+
   /** Cancel active/queued work for an asset and remove generated preview and poster files. */
   cancelAndDelete(assetId: string): void {
     this.deleted.add(assetId);
@@ -284,6 +352,7 @@ export class VideoPreviewService {
     for (const pathFn of [
       () => this.storage.videoPreviewPath(assetId),
       () => this.storage.videoPosterPath(assetId),
+      () => this.storage.videoFilmstripPath(assetId),
     ]) {
       try {
         this.storage.deleteFile(pathFn());

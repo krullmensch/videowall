@@ -32,6 +32,7 @@ export class MediaStorage {
   assetPath(name: string): string { return join(this.assetsDir, this.safeName(name)); }
   videoPreviewPath(assetId: string): string { return join(this.videoPreviewsDir, `${this.safeName(assetId)}.mp4`); }
   videoPosterPath(assetId: string): string { return join(this.videoPreviewsDir, `${this.safeName(assetId)}.jpg`); }
+  videoFilmstripPath(assetId: string): string { return join(this.videoPreviewsDir, `${this.safeName(assetId)}.filmstrip.jpg`); }
   renderedPath(beitragId: string): string { return join(this.renderedDir, `${this.safeName(beitragId)}.mp4`); }
   previewPath(id: string, mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'): string {
     return join(this.previewsDir, `${this.safeName(id)}.${mimeType === 'image/png' ? 'png' : 'jpg'}`);

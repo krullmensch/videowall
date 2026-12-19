@@ -29,6 +29,8 @@ function removeFile(ctx: AppContext, pfad: string): void {
   try { ctx.storage.deleteFile(pfad); } catch { /* already missing */ }
 }
 
+const FILMSTRIP_WAIT_MS = 1500;
+
 export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): void {
   app.get('/api/einstellungen/public', async () => {
     const { bezelPx, fps } = ctx.einstellungen.get();
@@ -190,6 +192,28 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     if (!posterPath || !existsSync(posterPath)) return reply.code(404).send({ error: 'Vorschau nicht gefunden.' });
     return streamFileWithRange(posterPath, 'image/jpeg', request, reply, {
       cacheControl: 'private, max-age=3600',
+    });
+  });
+
+  app.get('/api/assets/:assetId/filmstrip', async (request, reply) => {
+    const { assetId } = request.params as { assetId: string };
+    const asset = ctx.beitraege.findAssetById(assetId);
+    if (!asset || asset.typ !== 'video') return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    // Generation can take a while for long videos: wait briefly, then let the client poll via 202.
+    const pending = Symbol('pending');
+    const result = await Promise.race([
+      ctx.videoPreviews.resolveFilmstrip(asset),
+      new Promise<typeof pending>((resolve) => setTimeout(() => resolve(pending), FILMSTRIP_WAIT_MS).unref()),
+    ]);
+    if (result === pending) {
+      return reply
+        .code(202)
+        .header('Cache-Control', 'no-store')
+        .send(request.method === 'HEAD' ? undefined : { status: 'processing' });
+    }
+    if (!result || !existsSync(result)) return reply.code(404).send({ error: 'Vorschau nicht gefunden.' });
+    return streamFileWithRange(result, 'image/jpeg', request, reply, {
+      cacheControl: 'private, max-age=86400',
     });
   });
 
