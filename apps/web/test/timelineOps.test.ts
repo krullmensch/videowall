@@ -252,15 +252,20 @@ describe('timelineOps: mobile clip edits', () => {
 
   it('switchClipBereich turns a monitor clip into a wall clip with wand projection', () => {
     const t = tl(clip('a', 2, 3, 5, { projektion: 'monitor', verschiebung: { x: 1, y: 0 } }));
-    const next = switchClipBereich(t, 'a', 'alle', asset('a', 'bild', undefined, 1080, 1920));
+    const next = switchClipBereich(t, 'a', 'alle');
     expect(next.clips[0]).toMatchObject({ id: 'a', bereich: 'alle', projektion: 'wand', start: 3, dauer: 5 });
     expect(next.clips[0]).not.toHaveProperty('verschiebung');
   });
 
   it('switchClipBereich moves to the next free gap when the target is occupied', () => {
     const t = tl(clip('a', 'alle', 0, 4), clip('b', 3, 2, 4));
-    const next = switchClipBereich(t, 'a', 3, asset('a', 'bild', undefined, 1080, 1920));
+    const next = switchClipBereich(t, 'a', 3);
     expect(next.clips.find((c) => c.id === 'a')).toMatchObject({ bereich: 3, start: 6, projektion: 'monitor' });
+  });
+
+  it('switchClipBereich fits a (landscape) wall clip into the monitor when moved onto a track', () => {
+    const t = tl(clip('a', 'alle', 0, 4, { projektion: 'wand' }));
+    expect(switchClipBereich(t, 'a', 2).clips[0]).toMatchObject({ bereich: 2, projektion: 'monitor', start: 0 });
   });
 
   it('replaceWithSync replaces a wall clip with three monitor clips at the same start and length', () => {

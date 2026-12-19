@@ -590,6 +590,14 @@ describe('MobileStudio', () => {
       await waitFor(() => expect(clipEl('clip-1')).toBeInTheDocument());
 
       const user = userEvent.setup();
+      // Re-tapping the active "Füllen" is not an edit: no undo step.
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
+      await user.click(within(dialog).getByRole('button', { name: 'Füllen' }));
+      expect(controllerRef.current!.canUndo).toBe(false);
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
       await user.click(clipEl('clip-1'));
       await user.click(screen.getByRole('button', { name: 'Clip löschen' }));
       expect(document.querySelector('[data-clip-id="clip-1"]')).toBeNull();
@@ -629,6 +637,25 @@ describe('MobileStudio', () => {
       expect(within(dialog).getByText('× 2')).toBeInTheDocument();
       await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
       expect(lastPatchedClips()[0]).toMatchObject({ id: 'v-1', dauer: 25 });
+    });
+
+    it('hides the loops stepper for a video whose length is still unknown', async () => {
+      const probing: Asset = { ...SAMPLE_ASSET, id: 'video-1', originalName: 'neu.mp4', typ: 'video', mimeType: 'video/mp4', dauer: undefined };
+      const videoClip: Clip = { ...SAMPLE_CLIP, id: 'v-1', assetId: probing.id, dauer: 10, inPunkt: 0 };
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: makeDraft({ timeline: { version: 1, clips: [videoClip] }, dauer: 10 }),
+        assets: [probing],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('v-1'));
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
+      expect(within(dialog).getByText('10,0 s')).toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Mehr Loops' })).not.toBeInTheDocument();
+      expect(within(dialog).queryByText(/×/)).not.toBeInTheDocument();
     });
 
     it('shows read-only duration with the trim hint for image clips and deletes from the sheet', async () => {
@@ -716,6 +743,9 @@ describe('MobileStudio', () => {
         [2, 0, SAMPLE_ASSET.id],
         [3, 0, SAMPLE_ASSET.id],
       ]);
+      // The placement target stays Synchron for the next medium.
+      await user.click(screen.getByRole('button', { name: 'Medien' }));
+      expect(await screen.findByRole('dialog', { name: /Medium für Monitor 1·2·3 \(synchron\)/ })).toBeInTheDocument();
     });
 
     it('switches the selected clip to the whole wall via Layout', async () => {

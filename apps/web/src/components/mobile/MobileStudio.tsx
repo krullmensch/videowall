@@ -144,12 +144,15 @@ export function MobileStudio({
   const assetByIdRef = useRef(assetById);
   assetByIdRef.current = assetById;
 
-  /** Applies a user edit; unchanged results (e.g. a rejected move) record no undo step and stay clean. */
+  /**
+   * Applies a user edit. Results without an actual change (a rejected move, re-tapping the active
+   * "Füllen", a trim drag that stays put) record no undo step and keep the draft clean.
+   */
   const commitTimeline = useCallback(
     (edit: (current: Timeline) => Timeline): Timeline => {
       const current = timelineRef.current;
       const next = edit(current);
-      if (next === current) return current;
+      if (next === current || JSON.stringify(next.clips) === JSON.stringify(current.clips)) return current;
       timelineRef.current = next;
       setTimeline(next);
       return next;
@@ -234,14 +237,17 @@ export function MobileStudio({
     if (next !== 'all') lastMonitorRef.current = next;
   }, []);
 
-  /** Selects a clip; the preview follows its track (wall clip → overview) and new media target it. */
+  /**
+   * Selects a clip; the preview follows its track (wall clip → overview). A user pick also makes its
+   * track the target for new media; freshly placed clips keep the chosen target (e.g. Synchron).
+   */
   const selectClip = useCallback(
-    (clip: Clip | null) => {
+    (clip: Clip | null, retarget = true) => {
       setSelectedClipId(clip?.id ?? null);
       setPanMode(false);
       if (!clip) return;
       applyFocus(focusForBereich(clip.bereich));
-      setTarget(clip.bereich);
+      if (retarget) setTarget(clip.bereich);
     },
     [applyFocus],
   );
@@ -289,7 +295,7 @@ export function MobileStudio({
       return result.timeline;
     });
     const first = next.clips.find((c) => c.id === placed[0]) ?? null;
-    selectClip(first);
+    selectClip(first, false);
     setTarget('sync');
     if (first) revealClip(clock, next, first);
   };
@@ -324,7 +330,7 @@ export function MobileStudio({
     });
     const first = next.clips.find((c) => c.id === placed[0]);
     if (!first) return;
-    selectClip(first);
+    selectClip(first, false);
     revealClip(clock, next, first);
     if (target === 'alle' && isPortraitImage(assetById.get(first.assetId))) showPortraitWallToast(first.id);
   };
@@ -343,7 +349,7 @@ export function MobileStudio({
     commitTimeline,
     onPlaced: (clip, timeline, isFirstOfBatch) => {
       if (!isFirstOfBatch) return;
-      selectClip(clip);
+      selectClip(clip, false);
       revealClip(clock, timeline, clip);
     },
     onPortraitWall: showPortraitWallToast,
@@ -417,12 +423,12 @@ export function MobileStudio({
         return result.timeline;
       });
       const first = next.clips.find((c) => c.id === placed[0]) ?? null;
-      selectClip(first);
+      selectClip(first, false);
       setTarget('sync');
       if (first) revealClip(clock, next, first);
       return;
     }
-    const next = commitTimeline((t) => switchClipBereich(t, selectedClip.id, choice, selectedAsset));
+    const next = commitTimeline((t) => switchClipBereich(t, selectedClip.id, choice));
     const switched = next.clips.find((c) => c.id === selectedClip.id);
     if (!switched) return;
     applyFocus(focusForBereich(switched.bereich));

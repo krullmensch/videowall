@@ -257,7 +257,7 @@ export function updateClip(timeline: Timeline, clipId: string, patch: Partial<Cl
  * Moves a clip between monitor tracks and the whole wall (layout switch). Keeps its start when free,
  * otherwise it lands in the next free gap behind it (same rule as placing media).
  */
-export function switchClipBereich(timeline: Timeline, clipId: string, bereich: ClipBereich, asset: Asset): Timeline {
+export function switchClipBereich(timeline: Timeline, clipId: string, bereich: ClipBereich): Timeline {
   const clip = timeline.clips.find((c) => c.id === clipId);
   if (!clip || clip.bereich === bereich) return timeline;
   const others = timeline.clips.filter((c) => c.id !== clipId);
@@ -266,7 +266,8 @@ export function switchClipBereich(timeline: Timeline, clipId: string, bereich: C
   const next: Clip = {
     ...rest,
     bereich,
-    projektion: defaultProjektionForAsset(asset, bereich),
+    // Layout switch = "fit into this monitor" vs. "span the wall" (as the mobile layout sheet says).
+    projektion: bereich === 'alle' ? 'wand' : 'monitor',
     start: findInsertStart(others, bereich, clip.dauer, clip.start),
   };
   return replaceClip(timeline, clipId, next);
