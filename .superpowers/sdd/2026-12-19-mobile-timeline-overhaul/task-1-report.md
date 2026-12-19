@@ -16,3 +16,8 @@
 
 ## Concerns
 - Backfill covers only `image/jpeg` assets (EXIF reader is JPEG-only). Existing already-rendered Beitraege are not re-rendered (per constraints).
+
+## Fix report (review round 1)
+- probe.ts: video rotation swap moved after the image branch; stills ignore ffprobe rotation and swap exactly once via the EXIF reader. Test with a fake ffprobe (side_data rotation -90 + EXIF-6 fixture) -> 30x40. Added orientation 8 (swap) and 3 (no swap) tests.
+- orientationBackfill.ts: counts failures, logs fixed/skipped via ctx.log, sets done-flag only when failures === 0. Test: throwing prober -> flag unset, next run fixes and sets flag.
+- Command: `PATH=/usr/local/bin:$PATH pnpm --filter @videowand/server exec vitest run --reporter=dot` -> 201/201 passed; `tsc --noEmit` clean.

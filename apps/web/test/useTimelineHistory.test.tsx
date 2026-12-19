@@ -252,6 +252,22 @@ describe('useStudioController', () => {
     expect(result.current.isDirty).toBe(false);
   });
 
+  it('deleteAssetWithPrune clears the history so undo cannot resurrect pruned clips', async () => {
+    const { result } = renderHook(() => useStudioController());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    act(() => result.current.setTimeline(withClip(1)));
+    expect(result.current.canUndo).toBe(true);
+
+    await act(async () => {
+      await result.current.deleteAssetWithPrune('asset-1');
+    });
+    expect(result.current.timeline.clips).toHaveLength(0);
+    expect(result.current.canUndo).toBe(false);
+  });
+
   it('resetLocalState (via startFreshDraft) clears the history', async () => {
     const { result } = renderHook(() => useStudioController());
     await act(async () => {

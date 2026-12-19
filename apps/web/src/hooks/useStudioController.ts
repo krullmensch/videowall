@@ -630,7 +630,6 @@ export function useStudioController({
         setLoadedBeitrag(updated.beitrag);
         if (payloadRef.current === sent) {
           setTimelineRaw(updated.beitrag.timeline);
-          clearTimelineHistory();
           isDirtyRef.current = false;
           setIsDirty(false);
           setSaveStatus('saved');
@@ -646,7 +645,7 @@ export function useStudioController({
         setBusy(false);
       }
     },
-    [cancelAutosaveTimer, checkAbspielzeitraum, clearTimelineHistory, ensureBeitrag, waitForInFlightSave],
+    [cancelAutosaveTimer, checkAbspielzeitraum, ensureBeitrag, waitForInFlightSave],
   );
 
   const validateSubmit = useCallback((): SubmitValidation => {
