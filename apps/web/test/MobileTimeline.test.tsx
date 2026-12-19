@@ -208,6 +208,41 @@ describe('MobileTimeline', () => {
     expect(props.onUserScrub).not.toHaveBeenCalled();
   });
 
+  it('a late echo of a playback scroll is not treated as a user scrub when a finger lands', () => {
+    const { scroller, props } = setup();
+    Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    const pause = vi.spyOn(clock, 'pause');
+    act(() => clock.seek(2));
+    fireEvent.touchStart(scroller);
+    fireEvent.scroll(scroller);
+    expect(props.onUserScrub).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it('stays paused after a user scrub settles (no resume outside a user gesture)', async () => {
+    const { scroller } = setup();
+    Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    vi.spyOn(clock, 'getPlaying').mockReturnValue(true);
+    const play = vi.spyOn(clock, 'play');
+    fireEvent.touchStart(scroller);
+    scroller.scrollLeft = 80;
+    fireEvent.scroll(scroller);
+    fireEvent.touchEnd(scroller, { touches: [] });
+    await new Promise((r) => setTimeout(r, 250));
+    expect(clock.getTime()).toBe(2);
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it('dropping a clip back where it was does not report a move', () => {
+    const { clipEl, props } = setup({ selectedClipId: 'a' });
+    const el = clipEl('a');
+    fire(el, 'pointerDown', { clientX: 100, clientY: 100 });
+    fire(window, 'pointerMove', { clientX: 140, clientY: 100 });
+    fire(window, 'pointerMove', { clientX: 100, clientY: 100 });
+    fire(window, 'pointerUp', { clientX: 100, clientY: 100 });
+    expect(props.onMoveClip).not.toHaveBeenCalled();
+  });
+
   it('readOnly blocks every callback and playback', () => {
     const { clipEl, scroller, props } = setup({ selectedClipId: 'a', readOnly: true });
     Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });

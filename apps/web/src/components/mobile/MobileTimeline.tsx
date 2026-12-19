@@ -237,7 +237,8 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
         setDrag(null);
         if (!moved || !last) return;
         suppressClickRef.current = true;
-        if (!cancelled) actions.move(clip.id, last.start, last.bereich);
+        if (cancelled || (last.start === clip.start && last.bereich === clip.bereich)) return;
+        actions.move(clip.id, last.start, last.bereich);
       },
     );
   };
@@ -389,10 +390,10 @@ function useScrollClockSync(
   const fingerDownRef = useRef(false);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrubbingRef = useRef(false);
-  const wasPlayingRef = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
-  const ignoreScrollRef = useRef(false);
+  /** scrollLeft read back after our last programmatic write; its (late) scroll event is an echo. */
+  const programmaticLeftRef = useRef<number | null>(null);
 
   const userActive = () => fingerDownRef.current || settleTimerRef.current !== null;
 
@@ -404,6 +405,7 @@ function useScrollClockSync(
       const x = t * pxRef.current;
       if (Math.abs(el.scrollLeft - x) <= 0.5) return;
       el.scrollLeft = x;
+      programmaticLeftRef.current = el.scrollLeft;
     },
     [scrollerRef],
   );
@@ -418,12 +420,9 @@ function useScrollClockSync(
   const endScrub = useCallback(() => {
     if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafRef.current);
     flushSeek();
-    if (!scrubbingRef.current) return;
+    // Stay paused: resuming here would run outside a user gesture (iOS media unlock in onBeforePlay).
     scrubbingRef.current = false;
-    const resume = wasPlayingRef.current;
-    wasPlayingRef.current = false;
-    if (resume) clock.play();
-  }, [clock, flushSeek]);
+  }, [flushSeek]);
 
   const restartSettle = useCallback(() => {
     if (settleTimerRef.current !== null) clearTimeout(settleTimerRef.current);
@@ -446,9 +445,8 @@ function useScrollClockSync(
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    const before = el.scrollLeft;
     el.scrollLeft = clock.getTime() * pxPerSec;
-    if (el.scrollLeft !== before) ignoreScrollRef.current = true;
+    programmaticLeftRef.current = el.scrollLeft;
   }, [clock, pxPerSec, scrollerRef]);
 
   useEffect(
@@ -460,16 +458,13 @@ function useScrollClockSync(
   );
 
   const onScroll = useCallback(() => {
-    if (ignoreScrollRef.current) {
-      ignoreScrollRef.current = false;
-      return;
-    }
     const el = scrollerRef.current;
     if (!el || latest.current.readOnly || !userActive()) return;
     if (!scrubbingRef.current) {
+      const echo = programmaticLeftRef.current;
+      if (echo !== null && Math.abs(el.scrollLeft - echo) <= 1) return;
       scrubbingRef.current = true;
-      wasPlayingRef.current = clock.getPlaying();
-      if (wasPlayingRef.current) clock.pause();
+      if (clock.getPlaying()) clock.pause();
       latest.current.onUserScrub?.();
     }
     pendingSeekRef.current = Math.max(0, el.scrollLeft / pxRef.current);
@@ -504,13 +499,16 @@ export function MobileTimeline(props: MobileTimelineProps) {
 
   const [pxPerSec, setPxPerSec] = useState(DEFAULT_PX_PER_SEC);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const pxRef = useRef(pxPerSec);
+  pxRef.current = pxPerSec;
   const duration = useMemo(() => computeTimelineDuration(timeline), [timeline]);
   const assetsById = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
 
   const actions = useMemo<TimelineActions>(
     () => ({
       getClips: () => latest.current.timeline.clips,
-      getPlayhead: () => latest.current.clock.getTime(),
+      // The time under the centre line (the clock keeps running while a drag freezes the scroll).
+      getPlayhead: () => (scrollerRef.current?.scrollLeft ?? 0) / pxRef.current,
       getScrollLeft: () => scrollerRef.current?.scrollLeft ?? 0,
       select: (id) => {
         if (!latest.current.readOnly) latest.current.onSelectClip(id);
@@ -533,8 +531,6 @@ export function MobileTimeline(props: MobileTimelineProps) {
   // Two-pointer pinch zoom. Pointer ups/moves are tracked on window so ends outside the scroller are seen.
   const pointersRef = useRef(new Map<number, number>());
   const pinchRef = useRef<{ dist: number; pps: number } | null>(null);
-  const pxRef = useRef(pxPerSec);
-  pxRef.current = pxPerSec;
 
   useEffect(() => {
     const pointers = pointersRef.current;
