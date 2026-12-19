@@ -46,6 +46,7 @@ import {
   ViewColumns3,
   WarningTriangle,
 } from 'iconoir-react';
+import { buildDefaultClip, hasClipConflict, MIN_DAUER } from '../lib/timelineOps';
 import { usePlayback } from '../hooks/usePlayback';
 import { cn, ui } from '../lib/ui';
 import { PopoverPanel } from './ui/PopoverPanel';
@@ -76,34 +77,11 @@ export const TIMELINE_BASE_DURATION = 60;
 export const MAX_RECOMMENDED_DURATION = 60;
 export const DURATION_WARNING_TEXT =
   'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Wir bevorzugen 30–45 Sekunden.';
-const MIN_DAUER = 0.1;
 const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
 
-export function hasClipConflict(candidate: Clip, clips: readonly Clip[]): boolean {
-  return clips.some((c) => c.id !== candidate.id && clipsOverlap(candidate, c));
-}
+export { buildDefaultClip, hasClipConflict };
 
 const round = (n: number) => Math.round(n * 100) / 100;
-
-let idCounter = 0;
-function newClipId(): string {
-  idCounter += 1;
-  return `clip-${Date.now().toString(36)}-${idCounter.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-}
-
-export function buildDefaultClip(asset: Asset, bereich: ClipBereich, start: number): Clip {
-  return {
-    id: newClipId(),
-    assetId: asset.id,
-    bereich,
-    projektion: defaultProjektionForAsset(asset, bereich),
-    start: round(Math.max(0, start)),
-    dauer: defaultAssetDuration(asset),
-    inPunkt: asset.typ === 'video' ? 0 : undefined,
-    einpassung: 'füllen',
-    versatz: { x: 0, y: 0 },
-  };
-}
 
 interface DragState {
   clipId: string;
