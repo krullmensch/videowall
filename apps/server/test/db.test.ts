@@ -123,7 +123,7 @@ describe('SQLite repositories', () => {
       expect(settings.getPasswordHash()).toBe(originalHash);
       expect(verifyPassword('original-secret', settings.getPasswordHash())).toBe(true);
       expect(verifyPassword('replacement-secret', settings.getPasswordHash())).toBe(false);
-      expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(10);
+      expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(11);
       reopened.close();
     } finally {
       rmSync(directory, { recursive: true, force: true });

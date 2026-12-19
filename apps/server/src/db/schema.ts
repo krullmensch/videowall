@@ -82,6 +82,11 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
       admin_passwort_hash TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS migrations (
+      key TEXT PRIMARY KEY,
+      done_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS playlist_meta (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       revision INTEGER NOT NULL DEFAULT 0,

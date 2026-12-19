@@ -241,6 +241,15 @@ export class BeitraegeRepo {
     return rows.map(mapAsset);
   }
 
+  listImageAssets(): Asset[] {
+    const rows = this.db.prepare("SELECT * FROM assets WHERE typ = 'bild'").all() as AssetRow[];
+    return rows.map(mapAsset);
+  }
+
+  updateAssetDimensions(id: string, breite: number, hoehe: number): void {
+    this.db.prepare('UPDATE assets SET breite = ?, hoehe = ? WHERE id = ?').run(breite, hoehe, id);
+  }
+
   findAssetById(id: string): Asset | null {
     const row = this.db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as AssetRow | undefined;
     return row ? mapAsset(row) : null;

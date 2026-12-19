@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.js';
 import { readConfig } from './config.js';
+import { runOrientationBackfill } from './media/orientationBackfill.js';
 
 /** STATIC_DIR, else the built web app next to the server (works in the repo and in the Docker image). */
 function resolveStaticDir(): string | undefined {
@@ -35,6 +36,9 @@ async function main(): Promise<void> {
   process.once('SIGTERM', shutdown);
   try {
     await app.listen({ host, port });
+    void runOrientationBackfill(app.ctx)
+      .then(({ fixed }) => { app.log.info(`EXIF-Orientierung: ${fixed} Bild-Assets korrigiert.`); })
+      .catch((error: unknown) => { app.log.warn(`EXIF-Backfill fehlgeschlagen (${error instanceof Error ? error.name : 'Fehler'}).`); });
   } catch (error) {
     app.log.error(error, 'Server konnte nicht gestartet werden');
     await shutdown();

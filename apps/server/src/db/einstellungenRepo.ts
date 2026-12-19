@@ -53,4 +53,12 @@ export class EinstellungenRepo {
   setPasswordHash(hash: string): void {
     this.db.prepare('UPDATE einstellungen SET admin_passwort_hash = ? WHERE singleton = 1').run(hash);
   }
+
+  isMigrationDone(key: string): boolean {
+    return this.db.prepare('SELECT 1 FROM migrations WHERE key = ?').get(key) !== undefined;
+  }
+
+  markMigrationDone(key: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO migrations (key, done_at) VALUES (?, ?)').run(key, new Date().toISOString());
+  }
 }
