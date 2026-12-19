@@ -219,6 +219,7 @@ export function StatusPage() {
   // Hook muss vor allen frühen Returns stehen; treibt die Vorschau nach dem Einreichen
   const submittedPlayback = usePlayback(
     isDraft ? 0 : computeTimelineDuration(beitrag?.timeline ?? EMPTY_TIMELINE),
+    { loop: true },
   );
 
   const handleSelectClip = (clipId: string | null) => {

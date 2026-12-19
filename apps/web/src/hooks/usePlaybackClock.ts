@@ -5,12 +5,15 @@ const MAX_TICK_DT = 0.25;
 export interface PlaybackClockOptions {
   /** Runs synchronously inside the user gesture, right before playback starts (iOS unlock). */
   onBeforePlay?: () => void;
+  /** Wrap back to 0 at the end instead of stopping. Default: true. */
+  loop?: boolean;
 }
 
 export interface PlaybackClock {
   getTime(): number;
   getPlaying(): boolean;
   getTotal(): number;
+  setLoop(loop: boolean): void;
   subscribeTime(fn: () => void): () => void;
   subscribePlaying(fn: () => void): () => void;
   seek(t: number): void;
@@ -33,6 +36,7 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
   let playing = false;
   let total = Math.max(0, initialTotal);
   let onBeforePlay = options.onBeforePlay;
+  let loop = options.loop ?? true;
   let raf: number | null = null;
   let last: number | null = null;
   const timeSubs = new Set<() => void>();
@@ -69,11 +73,17 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
     last = now;
     const next = time + dt;
     if (next >= total) {
-      setTime(total);
-      setPlaying(false);
-      return;
+      if (loop && total > 0) {
+        // dt kann total übertreffen → Modulo hält die Zeit in [0, total).
+        setTime((next - total) % total);
+      } else {
+        setTime(total);
+        setPlaying(false);
+        return;
+      }
+    } else {
+      setTime(next);
     }
-    setTime(next);
     raf = requestAnimationFrame(tick);
   };
 
@@ -134,6 +144,9 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
     setOnBeforePlay(fn) {
       onBeforePlay = fn;
     },
+    setLoop(next) {
+      loop = next;
+    },
     destroy() {
       if (hasDocument) document.removeEventListener('visibilitychange', onVisibilityChange);
       cancelRaf();
@@ -158,6 +171,11 @@ export function usePlaybackClock(totalDuration: number, options: PlaybackClockOp
   useEffect(() => {
     clock.setOnBeforePlay(options.onBeforePlay);
   }, [clock, options.onBeforePlay]);
+
+  const loop = options.loop;
+  useEffect(() => {
+    if (loop !== undefined) clock.setLoop(loop);
+  }, [clock, loop]);
 
   useEffect(() => () => clock.pause(), [clock]);
 
