@@ -268,6 +268,26 @@ describe('useStudioController', () => {
     expect(result.current.canUndo).toBe(false);
   });
 
+  it('deleteAssetWithPrune clears the history even when no clip references the asset anymore', async () => {
+    const { result } = renderHook(() => useStudioController());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // Place a clip, delete it (recorded in history), then delete the asset from the library.
+    act(() => result.current.setTimeline(withClip(1)));
+    act(() => vi.advanceTimersByTime(500));
+    act(() => result.current.setTimeline({ version: 1, clips: [] }));
+    expect(result.current.canUndo).toBe(true);
+
+    await act(async () => {
+      await result.current.deleteAssetWithPrune('asset-1');
+    });
+    expect(result.current.timeline.clips).toHaveLength(0);
+    expect(result.current.canUndo).toBe(false);
+    expect(result.current.canRedo).toBe(false);
+  });
+
   it('resetLocalState (via startFreshDraft) clears the history', async () => {
     const { result } = renderHook(() => useStudioController());
     await act(async () => {

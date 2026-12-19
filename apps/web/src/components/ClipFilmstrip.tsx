@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { filmstripLayout, resolveVideoSourceTime, type Asset, type Clip } from '@videowand/shared';
 import { MediaImage, Movie } from 'iconoir-react';
+import { isTutorialDemoAsset } from '../tutorial/demoIds';
 import { assetFilmstripUrl, assetFileUrl, assetVideoPosterUrl } from '../api/client';
 
 type SpriteState = 'pending' | 'ready' | 'failed';
@@ -32,8 +33,13 @@ function probeSprite(url: string): Promise<'ready' | 'failed'> {
         return 'failed' as const;
       }
     }
-    return 'failed' as const;
+    return 'gaveUp' as const;
   })().then((result) => {
+    if (result === 'gaveUp') {
+      // Still generating after the poll budget: do not cache, so the next mount probes again.
+      probes.delete(url);
+      return 'failed' as const;
+    }
     settled.set(url, result);
     return result;
   });
@@ -77,7 +83,8 @@ export interface ClipFilmstripProps {
 
 export const ClipFilmstrip = memo(function ClipFilmstrip({ asset, clip, widthPx, heightPx }: ClipFilmstripProps) {
   const layout = useMemo(() => (asset ? filmstripLayout(asset) : null), [asset]);
-  const spriteUrl = asset && layout ? assetFilmstripUrl(asset.id) : null;
+  // The tutorial demo has no server-side sprite (its URL would 404): use the poster fallback directly.
+  const spriteUrl = asset && layout && !isTutorialDemoAsset(asset.id) ? assetFilmstripUrl(asset.id) : null;
   const sprite = useSpriteState(spriteUrl);
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
 

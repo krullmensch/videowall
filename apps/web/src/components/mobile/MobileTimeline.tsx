@@ -62,12 +62,14 @@ interface TimelineActions {
 }
 
 /** Snaps the clip's start or end (whichever is closer) to the given points. */
-function snapClipStart(raw: number, dauer: number, points: readonly number[], tolerance: number): number {
+export function snapClipStart(raw: number, dauer: number, points: readonly number[], tolerance: number): number {
   const byStart = snapTime(raw, points, tolerance);
   const byEnd = snapTime(raw + dauer, points, tolerance) - dauer;
   // snapTime returns its input when nothing is in range, so a hit is a returned value that is a snap point.
-  const dStart = points.includes(byStart) ? Math.abs(byStart - raw) : Infinity;
-  const dEnd = points.includes(byEnd + dauer) ? Math.abs(byEnd - raw) : Infinity;
+  // Compare with an epsilon: (p - dauer) + dauer need not round-trip to p exactly.
+  const isPoint = (v: number) => points.some((p) => Math.abs(p - v) < 1e-6);
+  const dStart = isPoint(byStart) ? Math.abs(byStart - raw) : Infinity;
+  const dEnd = isPoint(byEnd + dauer) ? Math.abs(byEnd - raw) : Infinity;
   const snapped = dEnd < dStart ? byEnd : dStart < Infinity ? byStart : raw;
   return ms(Math.max(0, snapped));
 }

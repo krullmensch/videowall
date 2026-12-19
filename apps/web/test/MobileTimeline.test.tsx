@@ -1,7 +1,7 @@
 import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asset, Clip, Timeline } from '@videowand/shared';
-import { MobileTimeline, type MobileTimelineProps } from '../src/components/mobile/MobileTimeline';
+import { MobileTimeline, snapClipStart, type MobileTimelineProps } from '../src/components/mobile/MobileTimeline';
 import { __resetFilmstripCacheForTests } from '../src/components/ClipFilmstrip';
 import { createPlaybackClock, type PlaybackClock } from '../src/hooks/usePlaybackClock';
 
@@ -309,5 +309,14 @@ describe('MobileTimeline', () => {
     expect(props.onUserScrub).not.toHaveBeenCalled();
     expect(clock.getPlaying()).toBe(false);
     expect(clock.getTime()).toBe(0);
+  });
+});
+
+describe('snapClipStart float tolerance', () => {
+  it('snaps the clip end to a point even when (p - dauer) + dauer !== p in floating point', () => {
+    const point = 3.4;
+    const dauer = 0.7;
+    expect(point - dauer + dauer).not.toBe(point); // premise: exact round-trip fails
+    expect(snapClipStart(2.71, dauer, [point], 0.05)).toBeCloseTo(2.7, 6);
   });
 });

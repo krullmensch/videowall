@@ -562,10 +562,9 @@ export function useStudioController({
 
       setError(null);
       cancelAutosaveTimer();
-      if (changed) {
-        setTimelineRaw(pruned);
-        clearTimelineHistory(); // Undo darf keine Clips auf gelöschte Assets wiederbeleben
-      }
+      if (changed) setTimelineRaw(pruned);
+      // Auch ohne Prune: bereits gelöschte Clips stehen in der History, Undo würde sie auf das gelöschte Asset zurückholen.
+      clearTimelineHistory();
       if (prunedSelected) setSelectedClipId(null);
 
       const restore = (message: string) => {

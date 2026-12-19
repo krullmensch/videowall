@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asset, Clip } from '@videowand/shared';
 import * as shared from '@videowand/shared';
+import { TUTORIAL_DEMO_ASSET_ID } from '../src/tutorial/demoIds';
 import { ClipFilmstrip, __resetFilmstripCacheForTests } from '../src/components/ClipFilmstrip';
 
 vi.mock('@videowand/shared', async (orig) => {
@@ -125,5 +126,33 @@ describe('ClipFilmstrip', () => {
     await waitFor(() => expect(tiles()[0].style.backgroundImage).toBe(''));
     expect(tiles()[0].className).toContain('bg-zinc-800');
     expect(tiles()[0].querySelector('svg')).not.toBeNull();
+  });
+
+  it('giving up after the poll limit (still 202) is not cached: the next mount probes again', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetch).mockResolvedValue({ status: 202 } as Response);
+      const a = { ...video, id: 'v8' } as Asset;
+      const first = render(<ClipFilmstrip asset={a} clip={clipOf(a, 10)} widthPx={480} heightPx={48} />);
+      await act(() => vi.advanceTimersByTimeAsync(3000 * 25));
+      expect(fetch).toHaveBeenCalledTimes(20);
+      first.unmount();
+
+      vi.mocked(fetch).mockResolvedValue({ status: 200 } as Response);
+      render(<ClipFilmstrip asset={a} clip={clipOf(a, 10)} widthPx={480} heightPx={48} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(fetch).toHaveBeenCalledTimes(21);
+      expect(tiles()[0].style.backgroundImage).toContain('/api/assets/v8/filmstrip');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tutorial demo asset skips the sprite probe and uses the poster', async () => {
+    const demo = { ...video, id: TUTORIAL_DEMO_ASSET_ID } as Asset;
+    render(<ClipFilmstrip asset={demo} clip={clipOf(demo, 10)} widthPx={480} heightPx={48} />);
+    await act(async () => {});
+    expect(fetch).not.toHaveBeenCalled();
+    expect(tiles()[0].style.backgroundImage).toContain('werkschau-poster.jpg');
   });
 });
