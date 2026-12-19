@@ -48,6 +48,7 @@ import {
 } from 'iconoir-react';
 import { buildDefaultClip, hasClipConflict, MIN_DAUER } from '../lib/timelineOps';
 import { usePlayback } from '../hooks/usePlayback';
+import { ClipFilmstrip } from './ClipFilmstrip';
 import { cn, ui } from '../lib/ui';
 import { PopoverPanel } from './ui/PopoverPanel';
 import { WallPreviewCanvas, formatTime } from './WallPreviewCanvas';
@@ -635,6 +636,27 @@ export function ClipInspector({
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Measures its box and renders the filmstrip as the clip block background. */
+function ClipFilmstripFill({ asset, clip }: { asset: Asset | undefined; clip: Clip }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setSize({ w: Math.round(el.clientWidth), h: Math.round(el.clientHeight) });
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className="pointer-events-none absolute inset-0 opacity-70" aria-hidden="true">
+      {size.w > 0 && size.h > 0 && <ClipFilmstrip asset={asset} clip={clip} widthPx={size.w} heightPx={size.h} />}
     </div>
   );
 }
@@ -1314,7 +1336,7 @@ export function TimelineEditor({
                     )}
                     style={{ gridColumn: 1, gridRow: idx + 2 }}
                   >
-                    <span className="truncate font-mono text-[12px] text-zinc-300">Monitor {m}</span>
+                    <span className="truncate font-mono text-[12px] text-zinc-300">{m}</span>
                     {!readOnly && (
                       <button
                         type="button"
@@ -1413,11 +1435,13 @@ export function TimelineEditor({
                               isConflict
                                 ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
                                 : selected
-                                  ? 'border-white bg-white/[0.14] text-white ring-1 ring-white/40'
-                                  : 'border-white/15 bg-[#111114] text-zinc-200 hover:border-white/30 hover:bg-[#18181d]',
+                                  ? 'border-white bg-white/[0.08] text-white ring-1 ring-white/40'
+                                  : 'border-white/15 bg-[#111114]/45 text-zinc-100 hover:border-white/30',
                             ),
                       )}
                     >
+                      <ClipFilmstripFill asset={asset} clip={c} />
+
                       {!readOnly && (
                         <span
                           className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-ew-resize bg-transparent group-hover:bg-white/25"
@@ -1445,16 +1469,16 @@ export function TimelineEditor({
                                     isConflict
                                       ? 'border-red-400 bg-red-500/15 text-red-100'
                                       : selected
-                                        ? 'border-white/75 bg-white/[0.09] text-white/90'
-                                        : 'border-white/20 bg-[#111114]/70 text-zinc-300 group-hover:border-white/35 group-hover:bg-[#18181d]/85',
+                                        ? 'border-white/75 bg-white/[0.06] text-white/90'
+                                        : 'border-white/20 bg-[#111114]/60 text-zinc-300 group-hover:border-white/35',
                                   )
                                 : cn(
                                     'px-2.5 text-[13px]',
                                     isConflict
                                       ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
                                       : selected
-                                        ? 'border-white bg-white/[0.14] text-white ring-1 ring-white/40'
-                                        : 'border-white/15 bg-[#111114] text-zinc-200 group-hover:border-white/30 group-hover:bg-[#18181d]',
+                                        ? 'border-white bg-white/[0.08] text-white ring-1 ring-white/40'
+                                        : 'border-white/15 bg-[#111114]/45 text-zinc-200 group-hover:border-white/30',
                                   ),
                             )}
                           >

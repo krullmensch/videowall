@@ -38,8 +38,8 @@ describe('TimelineEditor', () => {
   it('zeigt genau drei Monitor-Spuren und keine separate Ganze-Wand-Spur', () => {
     render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
     expect(screen.queryByText('Ganze Wand')).toBeNull();
-    for (const label of ['Monitor 1', 'Monitor 2', 'Monitor 3']) {
-      expect(screen.getByText(label)).toBeInTheDocument();
+    for (const label of ['1', '2', '3']) {
+      expect(screen.getByText(label, { selector: 'span.font-mono' })).toBeInTheDocument();
     }
     expect(screen.getByTestId('track-1')).toBeInTheDocument();
     expect(screen.getByTestId('track-2')).toBeInTheDocument();
