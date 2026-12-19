@@ -53,6 +53,17 @@ describe('Toaster (mobile top anchor, countdown, pause/resume)', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('renders action buttons that run their handler and dismiss the toast', () => {
+    render(<Toaster />);
+    const onSync = vi.fn();
+    act(() => {
+      showToast({ title: 'Hinweis', actions: [{ label: 'Synchron auf 1·2·3', onClick: onSync }] });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Synchron auf 1·2·3' }));
+    expect(onSync).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('replaces a toast with the same id, resetting timer and progress bar', async () => {
     vi.useFakeTimers();
     render(<Toaster />);
@@ -271,7 +282,7 @@ function submitProps(overrides: Partial<ComponentProps<typeof MobileSubmitSheet>
   return {
     open: true,
     onOpenChange: vi.fn(),
-    sceneCount: 2,
+    clipCount: 2,
     totalDuration: 24.5,
     hasFullWallClips: false,
     titel: 'Aktion Sommer',

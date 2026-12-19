@@ -9,10 +9,18 @@ export interface ToastInput {
   title: string;
   body?: string;
   durationMs?: number;
+  /** Buttons under the text; clicking one runs it and closes the toast. */
+  actions?: ToastAction[];
+}
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
 }
 
 interface ToastItem extends Required<Pick<ToastInput, 'id' | 'title' | 'durationMs'>> {
   body?: string;
+  actions?: ToastAction[];
   /** Monotonic revision, bumped on every showToast so timers and countdown restart. */
   rev: number;
 }
@@ -31,6 +39,7 @@ export function showToast(input: ToastInput): string {
     id,
     title: input.title,
     body: input.body,
+    actions: input.actions,
     durationMs: input.durationMs ?? 9000,
     rev: ++seq,
   };
@@ -105,6 +114,23 @@ function ToastCard({ toast }: { toast: ToastItem }) {
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-medium text-zinc-100">{toast.title}</p>
         {toast.body && <p className="mt-0.5 text-[12px] leading-snug text-zinc-400">{toast.body}</p>}
+        {toast.actions && toast.actions.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {toast.actions.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                onClick={() => {
+                  dismissToast(toast.id);
+                  action.onClick();
+                }}
+                className="inline-flex min-h-[44px] cursor-pointer touch-manipulation items-center rounded-lg border border-white/15 bg-white/[0.06] px-3 text-[13px] font-semibold text-zinc-100 transition-colors hover:bg-white/[0.12] active:bg-white/[0.16] sm:min-h-[32px]"
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <button
         type="button"

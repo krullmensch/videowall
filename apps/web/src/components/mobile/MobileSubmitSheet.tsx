@@ -7,7 +7,7 @@ import { MobileBottomSheet } from './MobileBottomSheet';
 export interface MobileSubmitSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  sceneCount: number;
+  clipCount: number;
   totalDuration: number;
   hasFullWallClips: boolean;
   titel: string;
@@ -45,7 +45,7 @@ function FieldError({ id, message }: { id: string; message: string }) {
 export function MobileSubmitSheet({
   open,
   onOpenChange,
-  sceneCount,
+  clipCount,
   totalDuration,
   hasFullWallClips,
   titel,
@@ -125,7 +125,7 @@ export function MobileSubmitSheet({
         <div className="flex flex-col gap-3.5 pb-1">
           <div className="rounded-xl border border-white/10 bg-[#111114] px-3.5 py-3">
             <p className="text-[14px] font-semibold text-white tabular-nums">
-              {sceneCount} {sceneCount === 1 ? 'Szene' : 'Szenen'} · Gesamtdauer{' '}
+              {clipCount} {clipCount === 1 ? 'Clip' : 'Clips'} · Gesamtdauer{' '}
               {formatTotalDuration(totalDuration)}
             </p>
             {totalDuration > 60 && (

@@ -8,7 +8,7 @@ import { App } from '../src/App';
 import { MOBILE_DRAFT_STORAGE_KEY } from '../src/hooks/useStudioController';
 import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobile';
 import { TUTORIAL_STORAGE_KEY } from '../src/tutorial/storage';
-import { DEFAULT_MOBILE_IMAGE_DURATION } from '../src/lib/mobileScenes';
+import { MOBILE_IMAGE_DURATION } from '../src/lib/timelineOps';
 
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
@@ -46,7 +46,7 @@ const SAMPLE_CLIP: Clip = {
   bereich: 1,
   projektion: 'monitor',
   start: 0,
-  dauer: DEFAULT_MOBILE_IMAGE_DURATION,
+  dauer: MOBILE_IMAGE_DURATION,
   einpassung: 'füllen',
   versatz: { x: 0, y: 0 },
 };
@@ -69,7 +69,7 @@ function makeDraft(overrides: Partial<Beitrag> = {}): Beitrag {
 
 const DRAFT_WITH_CLIP = makeDraft({
   timeline: { version: 1, clips: [SAMPLE_CLIP] },
-  dauer: DEFAULT_MOBILE_IMAGE_DURATION,
+  dauer: MOBILE_IMAGE_DURATION,
 });
 
 /**
@@ -202,7 +202,7 @@ describe('MobileStudio tutorial', () => {
     // Step 1: empty studio, disabled submit CTA, monitor-1 focus badge.
     expect(dialog).toHaveAttribute('data-dock');
     expect(screen.getByText('Schritt 1 von 5')).toBeInTheDocument();
-    expect(screen.getByText('0:00')).toBeInTheDocument();
+    expect(screen.getByText('0:00 / 0:00')).toBeInTheDocument();
     expect((document.querySelector('[data-tour="mobile-weiter"]') as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -212,7 +212,7 @@ describe('MobileStudio tutorial', () => {
     await user.click(dialogButton('Weiter'));
     expect(await screen.findByText('Schritt 2 von 5')).toBeInTheDocument();
     expect(screen.getByText('Wand-Vorschau & Stege')).toBeInTheDocument();
-    expect(screen.getByText('0:30')).toBeInTheDocument();
+    expect(screen.getByText('0:00 / 0:30')).toBeInTheDocument();
     // "Wand" appears in the focus badge (and the layout hint); the badge is the first one.
     expect(screen.getAllByText('Wand').length).toBeGreaterThan(0);
     expect(screen.getByText('Steg-Abstand aktiv')).toBeInTheDocument();
@@ -257,7 +257,7 @@ describe('MobileStudio tutorial', () => {
     await user.click(dialogButton('Fertig'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(localStorage.getItem(TUTORIAL_STORAGE_KEY)).toBe('done');
-    expect(screen.getByText('0:00')).toBeInTheDocument();
+    expect(screen.getByText('0:00 / 0:00')).toBeInTheDocument();
     expect(screen.queryByText('Steg-Abstand aktiv')).not.toBeInTheDocument();
     expectNoWrites();
   });
@@ -288,13 +288,13 @@ describe('MobileStudio tutorial', () => {
     await screen.findByRole('dialog', { name: /Medien hochladen/ });
 
     // Step 1: the demo replaces the display (empty wall, no plakat thumbnail).
-    expect(screen.getByText('0:00')).toBeInTheDocument();
+    expect(screen.getByText('0:00 / 0:00')).toBeInTheDocument();
     expect(document.querySelector('button[aria-label="Monitor 1"] img')).toBeNull();
 
     // Step 2: the demo clip is visible.
     await user.click(dialogButton('Weiter'));
     expect(await screen.findByText('Schritt 2 von 5')).toBeInTheDocument();
-    expect(screen.getByText('0:30')).toBeInTheDocument();
+    expect(screen.getByText('0:00 / 0:30')).toBeInTheDocument();
 
     // Skip: the real draft and the monitor-2 focus come back.
     await user.click(dialogButton('Überspringen'));

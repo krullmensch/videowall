@@ -1,60 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { PauseSolid, PlaySolid } from 'iconoir-react';
-import {
-  computeTimelineDuration,
-  type Asset,
-  type Clip,
-  type Timeline,
-  type Versatz,
-} from '@videowand/shared';
+import { computeTimelineDuration, type Asset, type Clip, type ClipBereich, type Timeline, type Versatz } from '@videowand/shared';
 import type { StudioController } from '../../hooks/useStudioController';
 import type { UploadQueue } from '../../hooks/useUploadQueue';
+import { usePlaybackClock, type PlaybackClock } from '../../hooks/usePlaybackClock';
 import {
-  useClockPlaying,
-  useClockTime,
-  usePlaybackClock,
-  type PlaybackClock,
-} from '../../hooks/usePlaybackClock';
-import {
-  applySameAssetToAllThree,
-  assignAssetToFullWall,
-  assignAssetToMonitor,
-  assignAssetsToMonitors,
-  clearAllSceneClips,
-  clearSceneSlot,
-  createEmptyScene,
-  deleteScene,
-  findActiveSceneIndex,
-  getSceneBounds,
-  isMobileSceneCompatible,
-  isSceneEmpty,
-  pruneDeletedAssetFromScenes,
-  reorderScene,
-  sceneClips,
-  scenesToTimeline,
-  setSceneDuration,
-  switchSceneMode,
-  timelineToScenes,
-  updateAllSceneClips,
-  updateSceneClip,
-  type MobileScene,
-  type MonitorSlot,
-} from '../../lib/mobileScenes';
+  deleteClip,
+  isPortraitAsset,
+  moveClip,
+  placeAssets,
+  replaceWithSync,
+  setVideoLoops,
+  switchClipBereich,
+  trimImageClip,
+  updateClip,
+} from '../../lib/timelineOps';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { showToast } from '../ui/Toaster';
-import { WallPreviewCanvas, type WallPreviewCanvasHandle } from '../WallPreviewCanvas';
+import type { WallPreviewCanvasHandle } from '../WallPreviewCanvas';
 import { MobileBottomSheet } from './MobileBottomSheet';
 import { useMobileStudioChrome } from './MobileChromeContext';
 import { MobileEditSheet } from './MobileEditSheet';
-import { MobileLayoutSheet } from './MobileLayoutSheet';
+import { MobileLayoutSheet, type PlacementTarget } from './MobileLayoutSheet';
 import { MobileMediaSheet } from './MobileMediaSheet';
 import { MobileMiniWallStrip } from './MobileMiniWallStrip';
-import { MobileSceneStrip } from './MobileSceneStrip';
 import { MobileSubmitSheet, type MobileSubmitSheetProps } from './MobileSubmitSheet';
+import { MobileTimeline } from './MobileTimeline';
 import { MobileToolDock } from './MobileToolDock';
-import { MobileTopBar, formatClockDuration } from './MobileTopBar';
+import { MobileTopBar } from './MobileTopBar';
 import { MobileWallStage } from './MobileWallStage';
+import { useActiveClips, type ActiveClips } from './useActiveClips';
+import { useUploadPlacement } from './useUploadPlacement';
 import { createMobileTutorialDemo } from '../../tutorial/demo';
 import { MOBILE_TUTORIAL_STEPS } from '../../tutorial/steps';
 import { TutorialTour } from '../../tutorial/TutorialTour';
@@ -80,74 +56,51 @@ export interface MobileStudioProps {
   onSubmitted?: () => void | Promise<void>;
 }
 
-type Focus = MonitorSlot | 'all';
+type Focus = 1 | 2 | 3 | 'all';
 type SheetId = 'media' | 'layout' | 'edit' | 'submit' | 'help';
 type FieldErrors = MobileSubmitSheetProps['fieldErrors'];
 
-interface UploadBatch {
-  id: number;
-  /** Cursor: scene / slot of the most recent placement (moves forward when a scene spills over). */
-  sceneId: string;
-  slot: MonitorSlot | 'alle';
-  placed: Array<{ slot: MonitorSlot | 'alle'; typ: Asset['typ'] }>;
-  done: boolean;
-}
-
-interface PendingAssign {
-  assetId: string;
-  batch: UploadBatch;
-}
-
-interface UndoEntry {
-  scenes: MobileScene[];
-  activeSceneId: string;
-  focus: Focus;
-  label: string;
-}
-
-interface SceneState {
-  scenes: MobileScene[];
-  compatible: boolean;
-}
-
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
-const UNDO_TIMEOUT_MS = 6000;
-const ALLE_LOCK_MESSAGE = 'Aktive Szene nutzt Ganze Wand – Modus unter Layout wechseln';
-const INCOMPATIBLE_NOTICE =
-  'Dieser Entwurf nutzt komplexe Desktop-Spuren. Vorschau und Einreichen sind hier möglich — zum Bearbeiten der Timeline bitte am Desktop öffnen.';
+/** Same distance the timeline uses for its drop preview (s). */
+const MOVE_MAX_DISTANCE = 2;
+const PORTRAIT_WALL_TOAST = 'Hochformat passt genau auf einen Bildschirm';
 
-function deriveSceneState(timeline: Timeline): SceneState {
-  const compatible = isMobileSceneCompatible(timeline);
-  const derived = compatible ? timelineToScenes(timeline) : [];
-  return { scenes: derived.length > 0 ? derived : [createEmptyScene('monitors')], compatible };
+function targetLabel(target: PlacementTarget): string {
+  if (target === 'alle') return 'Ganze Wand';
+  if (target === 'sync') return 'Monitor 1·2·3 (synchron)';
+  return `Monitor ${target}`;
 }
 
-function defaultFocus(scene: MobileScene | undefined): Focus {
-  return scene?.mode === 'alle' ? 'all' : 1;
+function layoutHint(target: PlacementTarget): string {
+  if (target === 'alle') return 'Wand';
+  if (target === 'sync') return '1·2·3';
+  return String(target);
 }
 
-function sameClips(a: Clip[], b: Clip[]): boolean {
-  return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
+function focusForBereich(bereich: ClipBereich): Focus {
+  return bereich === 'alle' ? 'all' : bereich;
 }
 
-function placementToast(batch: UploadBatch): string {
-  const count = batch.placed.length;
-  if (count === 1) {
-    const first = batch.placed[0]!;
-    const noun = first.typ === 'video' ? 'Video' : 'Foto';
-    const where = first.slot === 'alle' ? 'Ganze Wand' : `Monitor ${first.slot}`;
-    return `${noun} auf ${where} platziert`;
-  }
-  return batch.placed.every((p) => p.slot === 'alle')
-    ? `${count} Medien auf der Wand platziert`
-    : `${count} Medien auf Monitoren platziert`;
+/** Clip shown on the focused monitor (or anywhere on the wall in the overview). */
+function clipOnFocus(active: ActiveClips, focus: Focus): Clip | null {
+  if (active.alle) return active.alle;
+  if (focus === 'all') return active[1] ?? active[2] ?? active[3];
+  return active[focus];
 }
 
-function showAlleLockToast() {
-  showToast({ id: 'mobile-alle-lock', title: ALLE_LOCK_MESSAGE, durationMs: 3500 });
+function isPortraitImage(asset: Asset | undefined): asset is Asset {
+  return Boolean(asset && asset.typ === 'bild' && isPortraitAsset(asset));
 }
 
-/** Phone studio: scene-based editor on top of the shared studio controller. */
+/** Seeks into `clip` unless the playhead already shows it. */
+function revealClip(clock: PlaybackClock, timeline: Timeline, clip: Clip) {
+  const t = clock.getTime();
+  if (t >= clip.start && t < clip.start + clip.dauer) return;
+  clock.setTotal(computeTimelineDuration(timeline));
+  clock.seek(clip.start);
+}
+
+/** Phone studio: edits the shared timeline directly (tracks 1·2·3 + wall) via the touch timeline. */
 export function MobileStudio({
   controller,
   uploadQueue,
@@ -160,119 +113,51 @@ export function MobileStudio({
 }: MobileStudioProps) {
   const navigate = useNavigate();
   const { setTimeline } = controller;
-  const [initial] = useState(() => deriveSceneState(controller.timeline));
-  const [scenes, setScenes] = useState<MobileScene[]>(initial.scenes);
-  const [isCompatible, setIsCompatible] = useState(initial.compatible);
-  const scenesRef = useRef(scenes);
-  const [activeSceneId, setActiveSceneId] = useState<string>(initial.scenes[0]!.id);
-  const activeSceneIdRef = useRef(activeSceneId);
-  activeSceneIdRef.current = activeSceneId;
 
-  const [focus, setFocus] = useState<Focus>(() => defaultFocus(initial.scenes[0]));
-  const focusRef = useRef<Focus>(focus);
-  focusRef.current = focus;
-  const [lastMonitorSlot, setLastMonitorSlot] = useState<MonitorSlot>(1);
-  const lastMonitorSlotRef = useRef<MonitorSlot>(1);
-  /** True while focus is `'all'` only because the active scene spans the whole wall. */
-  const autoAllRef = useRef(initial.scenes[0]?.mode === 'alle');
-  /** Empty scene the user explicitly selected; paused clock sync must not move away from it. */
-  const pinnedEmptySceneIdRef = useRef<string | null>(null);
-
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [target, setTarget] = useState<PlacementTarget>(1);
+  const [focus, setFocus] = useState<Focus>(1);
+  const lastMonitorRef = useRef<1 | 2 | 3>(1);
   const [panMode, setPanMode] = useState(false);
   const [activeSheet, setActiveSheet] = useState<SheetId | null>(null);
 
   const tourActive = Boolean(tutorial?.active);
   const tourStepIndex = tutorial?.stepIndex ?? 0;
-  const shownIsCompatible = tourActive ? true : isCompatible;
   const shownActiveSheet = tourActive ? null : activeSheet;
 
   // Place mobile toasts below TopBar + MiniWallStrip when closed, and at the top backdrop when a sheet is open.
   const toasterTop =
     shownActiveSheet !== null
       ? 'calc(env(safe-area-inset-top, 0px) + 0.5rem)'
-      : shownIsCompatible
-        ? 'calc(env(safe-area-inset-top, 0px) + 6.5rem)'
-        : 'calc(env(safe-area-inset-top, 0px) + 3.5rem)';
+      : 'calc(env(safe-area-inset-top, 0px) + 6.5rem)';
   useMobileStudioChrome(true, toasterTop);
   const [resetOpen, setResetOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const controllerTimelineRef = useRef(controller.timeline);
-  controllerTimelineRef.current = controller.timeline;
+  // The controller timeline is the single source. The ref lets several edits in one tick chain correctly.
+  const timelineRef = useRef(controller.timeline);
+  timelineRef.current = controller.timeline;
+  const assetById = useMemo(() => new Map(controller.assets.map((a) => [a.id, a])), [controller.assets]);
+  const assetByIdRef = useRef(assetById);
+  assetByIdRef.current = assetById;
 
-  const setFocusTracked = useCallback((next: Focus, auto = false) => {
-    focusRef.current = next;
-    setFocus(next);
-    autoAllRef.current = next === 'all' && auto;
-    if (next !== 'all') {
-      lastMonitorSlotRef.current = next;
-      setLastMonitorSlot(next);
-    }
-  }, []);
-
-  /** Focus that fits a newly active scene: `'alle'` scenes lock to the wall, otherwise restore the last monitor. */
-  const applyFocusForScene = useCallback(
-    (scene: MobileScene | undefined) => {
-      if (!scene) return;
-      if (scene.mode === 'alle') {
-        if (focusRef.current !== 'all' || !autoAllRef.current) setFocusTracked('all', true);
-        return;
-      }
-      if (focusRef.current === 'all' && autoAllRef.current) setFocusTracked(lastMonitorSlotRef.current);
+  /** Applies a user edit; unchanged results (e.g. a rejected move) record no undo step and stay clean. */
+  const commitTimeline = useCallback(
+    (edit: (current: Timeline) => Timeline): Timeline => {
+      const current = timelineRef.current;
+      const next = edit(current);
+      if (next === current) return current;
+      timelineRef.current = next;
+      setTimeline(next);
+      return next;
     },
-    [setFocusTracked],
+    [setTimeline],
   );
 
-  const clearUndo = useCallback(() => {
-    if (undoTimerRef.current !== null) {
-      clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
-    }
-    setUndoEntry(null);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
-    },
-    [],
-  );
-
-  const applySceneState = useCallback(
-    (state: SceneState) => {
-      scenesRef.current = state.scenes;
-      setScenes(state.scenes);
-      setIsCompatible(state.compatible);
-      const first = state.scenes[0]!;
-      activeSceneIdRef.current = first.id;
-      setActiveSceneId(first.id);
-      pinnedEmptySceneIdRef.current = null;
-      lastMonitorSlotRef.current = 1;
-      setLastMonitorSlot(1);
-      setFocusTracked(defaultFocus(first), first.mode === 'alle');
-      setPanMode(false);
-      clearUndo();
-    },
-    [clearUndo, setFocusTracked],
-  );
-
-  // Re-derive scenes once a draft finishes loading/recovering (never on ensureBeitrag/reloadBeitrag).
-  const prevLoadingRef = useRef(controller.loadingDraft);
-  useEffect(() => {
-    if (prevLoadingRef.current && !controller.loadingDraft) {
-      applySceneState(deriveSceneState(controllerTimelineRef.current));
-    }
-    prevLoadingRef.current = controller.loadingDraft;
-  }, [controller.loadingDraft, applySceneState]);
-
-  const sceneTimeline = useMemo(() => scenesToTimeline(scenes), [scenes]);
-  const { bounds, totalDuration: sceneTotal } = useMemo(() => getSceneBounds(scenes), [scenes]);
-  const totalDuration = isCompatible ? sceneTotal : computeTimelineDuration(controller.timeline);
+  const totalDuration = useMemo(() => computeTimelineDuration(controller.timeline), [controller.timeline]);
 
   // --- playback clock ----------------------------------------------------------------------------
   const canvasHandleRef = useRef<WallPreviewCanvasHandle | null>(null);
@@ -286,8 +171,9 @@ export function MobileStudio({
     () => (tourActive ? createMobileTutorialDemo(controller.bezelPx) : null),
     [tourActive, controller.bezelPx],
   );
+  const demoAssets = useMemo(() => (demo ? [demo.asset] : null), [demo]);
   const demoHasClip = Boolean(demo) && tourStepIndex >= 1;
-  // Isolated clock: the real clock (and its scene-following listener) stays untouched during the tour.
+  // Isolated clock: the real clock stays untouched during the tour.
   const demoClock = usePlaybackClock(demoHasClip ? demo!.fullWallTotalDuration : 0, { onBeforePlay });
 
   useEffect(() => {
@@ -323,400 +209,240 @@ export function MobileStudio({
     }
   }, [tourActive, demo, demoHasClip, tourStepIndex, demoClock]);
 
-  // Follow the clock through scenes (also while paused, e.g. scrubbing) without per-tick re-renders.
-  useEffect(
-    () =>
-      clock.subscribeTime(() => {
-        if (pinnedEmptySceneIdRef.current) return;
-        const list = scenesRef.current;
-        const idx = findActiveSceneIndex(list, clock.getTime());
-        const scene = list[idx];
-        if (!scene || scene.id === activeSceneIdRef.current) return;
-        activeSceneIdRef.current = scene.id;
-        setActiveSceneId(scene.id);
-        setPanMode(false);
-        applyFocusForScene(scene);
-      }),
-    [clock, applyFocusForScene],
-  );
+  const shownTimeline = demo ? (demoHasClip ? demo.fullWallTimeline : EMPTY_TIMELINE) : controller.timeline;
+  const shownAssets = demoAssets ?? controller.assets;
+  const shownClock = tourActive ? demoClock : clock;
+  const activeClips = useActiveClips(shownClock, shownTimeline);
 
-  // Starting playback releases a pinned empty scene.
-  useEffect(
-    () =>
-      clock.subscribePlaying(() => {
-        if (clock.getPlaying()) pinnedEmptySceneIdRef.current = null;
-      }),
-    [clock],
+  // --- selection / focus ---------------------------------------------------------------------------
+  const selectedClip = useMemo(
+    () => (selectedClipId ? (controller.timeline.clips.find((c) => c.id === selectedClipId) ?? null) : null),
+    [controller.timeline, selectedClipId],
   );
+  const selectedAsset = selectedClip ? (assetById.get(selectedClip.assetId) ?? null) : null;
 
-  const activeIndex = Math.max(
-    0,
-    scenes.findIndex((s) => s.id === activeSceneId),
-  );
-  const activeScene: MobileScene | null = scenes[activeIndex] ?? null;
-
+  // Undo, a deleted asset or a reset can remove the selected clip underneath us.
   useEffect(() => {
-    if (scenes.length > 0 && !scenes.some((s) => s.id === activeSceneId)) {
-      activeSceneIdRef.current = scenes[0]!.id;
-      setActiveSceneId(scenes[0]!.id);
+    if (selectedClipId && !selectedClip) {
+      setSelectedClipId(null);
+      setPanMode(false);
     }
-  }, [scenes, activeSceneId]);
+  }, [selectedClipId, selectedClip]);
 
-  // Full-wall scenes always show the whole wall, whatever path made them active.
-  useEffect(() => {
-    if (activeScene?.mode === 'alle' && focus !== 'all') setFocusTracked('all', true);
-  }, [activeScene?.mode, focus, setFocusTracked]);
+  const applyFocus = useCallback((next: Focus) => {
+    setFocus(next);
+    if (next !== 'all') lastMonitorRef.current = next;
+  }, []);
 
-  const assetById = useMemo(() => new Map(controller.assets.map((a) => [a.id, a])), [controller.assets]);
-
-  /** Slot targeted by Medien / Bearbeiten in a monitors scene (Gesamt view keeps the last monitor). */
-  const targetSlot: MonitorSlot = focus === 'all' ? lastMonitorSlot : focus;
-  const targetsFullWall = activeScene?.mode === 'alle';
-
-  const activeClip: Clip | null = !activeScene
-    ? null
-    : activeScene.mode === 'alle'
-      ? activeScene.clip
-      : (activeScene.clips[targetSlot] ?? null);
-  const activeAsset: Asset | null = activeClip ? (assetById.get(activeClip.assetId) ?? null) : null;
-  const sceneSourceAsset: Asset | null =
-    activeAsset ??
-    (activeScene ? (sceneClips(activeScene).map((c) => assetById.get(c.assetId)).find(Boolean) ?? null) : null);
-
-  const targetLabel = targetsFullWall ? 'Ganze Wand' : `Monitor ${targetSlot}`;
-  const activeSlotLabel = targetLabel;
-
-  // --- mutations --------------------------------------------------------------------------------------
-  const applySceneMutation = useCallback(
-    (fn: (prev: MobileScene[]) => MobileScene[]): MobileScene[] => {
-      const prev = scenesRef.current;
-      const next = fn(prev);
-      if (next === prev) return prev;
-      scenesRef.current = next;
-      setScenes(next);
-      // Keep an emptied active scene selected even if the clock total shrinks underneath it.
-      const activeId = activeSceneIdRef.current;
-      const active = next.find((s) => s.id === activeId);
-      if (active && isSceneEmpty(active)) pinnedEmptySceneIdRef.current = activeId;
-      else if (pinnedEmptySceneIdRef.current === activeId) pinnedEmptySceneIdRef.current = null;
-      const prevTimeline = scenesToTimeline(prev);
-      const nextTimeline = scenesToTimeline(next);
-      if (!sameClips(prevTimeline.clips, nextTimeline.clips)) setTimeline(nextTimeline);
-      return next;
+  /** Selects a clip; the preview follows its track (wall clip → overview) and new media target it. */
+  const selectClip = useCallback(
+    (clip: Clip | null) => {
+      setSelectedClipId(clip?.id ?? null);
+      setPanMode(false);
+      if (!clip) return;
+      applyFocus(focusForBereich(clip.bereich));
+      setTarget(clip.bereich);
     },
-    [setTimeline],
+    [applyFocus],
   );
 
-  const seekToScene = useCallback(
-    (sceneId: string, list: MobileScene[]) => {
-      const { bounds: b, totalDuration: total } = getSceneBounds(list);
-      const found = b.find((x) => x.id === sceneId);
-      if (!found) return;
-      clock.setTotal(total);
-      clock.seek(found.start);
-    },
-    [clock],
-  );
-
-  /** Activates a scene; empty scenes pause playback and stay pinned until play / scrub. */
-  const activateScene = (sceneId: string, list: MobileScene[]) => {
-    const scene = list.find((s) => s.id === sceneId);
-    if (!scene) return;
-    if (isSceneEmpty(scene)) {
-      clock.pause();
-      pinnedEmptySceneIdRef.current = sceneId;
-    } else {
-      pinnedEmptySceneIdRef.current = null;
-    }
-    activeSceneIdRef.current = sceneId;
-    setActiveSceneId(sceneId);
-    setPanMode(false);
-    applyFocusForScene(scene);
-    seekToScene(sceneId, list);
-  };
-
-  const captureUndo = (label: string) => {
-    const snapshot: UndoEntry = {
-      scenes: scenesRef.current,
-      activeSceneId: activeSceneIdRef.current,
-      focus: focusRef.current,
-      label,
-    };
-    if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
-    setUndoEntry(snapshot);
-    undoTimerRef.current = setTimeout(() => {
-      undoTimerRef.current = null;
-      setUndoEntry(null);
-    }, UNDO_TIMEOUT_MS);
-  };
-
-  const handleUndo = () => {
+  const handleSelectClip = (clipId: string | null) => {
     if (tourActive) return;
-    const entry = undoEntry;
-    clearUndo();
-    if (!entry) return;
-    const restored = applySceneMutation(() => entry.scenes);
-    const target = restored.find((s) => s.id === entry.activeSceneId) ?? restored[0];
-    if (!target) return;
-    activateScene(target.id, restored);
-    setFocusTracked(target.mode === 'alle' ? 'all' : entry.focus, target.mode === 'alle');
-  };
-
-  const handleSelectScene = (sceneId: string) => {
-    if (tourActive) return;
-    activateScene(sceneId, scenesRef.current);
-  };
-
-  const handleAddScene = () => {
-    if (tourActive) return;
-    const scene = createEmptyScene('monitors');
-    const next = applySceneMutation((prev) => [...prev, scene]);
-    activateScene(scene.id, next);
+    selectClip(clipId ? (timelineRef.current.clips.find((c) => c.id === clipId) ?? null) : null);
   };
 
   const handleRequestFocus = (next: Focus) => {
     if (tourActive) return;
-    if (activeScene?.mode === 'alle') {
-      if (next !== 'all') showAlleLockToast();
-      else if (focusRef.current !== 'all') setFocusTracked('all', true);
-      return;
-    }
-    setFocusTracked(next);
-  };
-
-  const handleUserScrub = useCallback(() => {
-    if (tourActive) return;
-    pinnedEmptySceneIdRef.current = null;
-  }, [tourActive]);
-
-  const handleSelectAsset = (asset: Asset) => {
-    if (tourActive) return;
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    let next: MobileScene[];
-    if (activeScene.mode === 'alle') {
-      if (activeScene.clip) captureUndo('Medium auf der Wand ersetzt');
-      next = applySceneMutation((prev) => assignAssetToFullWall(prev, sceneId, asset));
-      setFocusTracked('all', true);
-    } else {
-      const slot = targetSlot;
-      if (activeScene.clips[slot]) captureUndo(`Monitor ${slot} ersetzt`);
-      next = applySceneMutation((prev) => assignAssetToMonitor(prev, sceneId, slot, asset));
-      if (focusRef.current === 'all') setFocusTracked(slot);
-    }
-    pinnedEmptySceneIdRef.current = null;
-    seekToScene(sceneId, next);
-  };
-
-  // Auto-place freshly uploaded files, distributing a multi-file pick across free monitor slots.
-  const pendingAssignRef = useRef<PendingAssign[]>([]);
-  const batchSeqRef = useRef(0);
-  const [pendingTick, setPendingTick] = useState(0);
-
-  const placeUploadedAsset = useCallback(
-    (batch: UploadBatch, asset: Asset) => {
-      const scene = scenesRef.current.find((s) => s.id === batch.sceneId);
-      if (!scene) return;
-      // A snapshot taken before this placement would silently drop the new clip on undo.
-      clearUndo();
-      if (batch.slot === 'alle') {
-        if (isSceneEmpty(scene)) {
-          applySceneMutation((prev) => assignAssetToFullWall(prev, scene.id, asset));
-        } else {
-          const extra = createEmptyScene('alle');
-          applySceneMutation((prev) => {
-            const idx = prev.findIndex((s) => s.id === scene.id);
-            const withScene = [...prev];
-            withScene.splice(idx + 1, 0, extra);
-            return assignAssetToFullWall(withScene, extra.id, asset);
-          });
-          batch.sceneId = extra.id;
-        }
-        batch.placed.push({ slot: 'alle', typ: asset.typ });
-      } else {
-        const result = assignAssetsToMonitors(scenesRef.current, batch.sceneId, batch.slot, [asset]);
-        const placement = result.placements[0];
-        if (!placement) return;
-        applySceneMutation(() => result.scenes);
-        batch.sceneId = placement.sceneId;
-        batch.slot = placement.slot;
-        batch.placed.push({ slot: placement.slot, typ: asset.typ });
-      }
-      showToast({ id: `mobile-upload-place-${batch.id}`, title: placementToast(batch), durationMs: 3000 });
-    },
-    [applySceneMutation, clearUndo],
-  );
-
-  useEffect(() => {
-    if (tourActive || pendingAssignRef.current.length === 0) return;
-    const remaining: PendingAssign[] = [];
-    for (const job of pendingAssignRef.current) {
-      const asset = assetById.get(job.assetId);
-      if (!asset) {
-        // Drop jobs of finished batches whose asset never arrived (failed / aborted / deleted).
-        if (!job.batch.done) remaining.push(job);
-        continue;
-      }
-      placeUploadedAsset(job.batch, asset);
-    }
-    pendingAssignRef.current = remaining;
-  }, [assetById, pendingTick, placeUploadedAsset, tourActive]);
-
-  const handleUploadFiles = (files: FileList | File[]) => {
-    if (tourActive) return;
-    if (!activeScene) return;
-    batchSeqRef.current += 1;
-    const batch: UploadBatch = {
-      id: batchSeqRef.current,
-      sceneId: activeScene.id,
-      slot: targetsFullWall ? 'alle' : targetSlot,
-      placed: [],
-      done: false,
-    };
-    void uploadQueue
-      .enqueueFiles(files, {
-        onAssetUploaded: (assetId) => {
-          if (!assetId) return;
-          pendingAssignRef.current = [...pendingAssignRef.current, { assetId, batch }];
-          setPendingTick((t) => t + 1);
-        },
-      })
-      .finally(() => {
-        batch.done = true;
-        setPendingTick((t) => t + 1);
-      });
-  };
-
-  const handleDeleteAsset = async (assetId: string): Promise<boolean> => {
-    if (tourActive) return false;
-    clearUndo();
-    const snapshot = scenesRef.current;
-    const pruned = pruneDeletedAssetFromScenes(snapshot, assetId).scenes;
-    const nextScenes = pruned.length > 0 ? pruned : [createEmptyScene('monitors')];
-    scenesRef.current = nextScenes;
-    setScenes(nextScenes);
-    const ok = await controller.deleteAssetWithPrune(assetId);
-    if (!ok) {
-      scenesRef.current = snapshot;
-      setScenes(snapshot);
-      showToast({ title: 'Datei konnte nicht gelöscht werden.' });
-      return false;
-    }
-    // Re-read: an upload may have auto-assigned a clip while the delete was in flight.
-    setTimeline(scenesToTimeline(scenesRef.current));
-    return true;
-  };
-
-  const handleUpdateVersatz = (clipId: string, versatz: Versatz) => {
-    if (tourActive) return;
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    applySceneMutation((prev) => updateSceneClip(prev, sceneId, clipId, { versatz }));
-  };
-
-  // --- layout sheet ------------------------------------------------------------------------------------
-  const handleMonitorsMode = () => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    const wasAlle = activeScene.mode === 'alle';
-    applySceneMutation((prev) => switchSceneMode(prev, sceneId, 'monitors'));
-    // A former wall clip lands on Monitor 1: show it there instead of an empty monitor.
-    if (wasAlle) setFocusTracked(1);
-    else if (focusRef.current === 'all') setFocusTracked(lastMonitorSlotRef.current);
-  };
-
-  const handleFullWallMode = (preferredSlot?: MonitorSlot) => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    if (activeScene.mode === 'monitors' && sceneClips(activeScene).length > 1) {
-      captureUndo('Layout auf Ganze Wand geändert');
-    }
-    applySceneMutation((prev) => switchSceneMode(prev, sceneId, 'alle', preferredSlot));
-    setFocusTracked('all', true);
-  };
-
-  const handleSameToAllThree = (asset?: Asset) => {
-    if (!activeScene) return;
-    const targetAsset = asset ?? sceneSourceAsset;
-    if (!targetAsset) return;
-    const sceneId = activeScene.id;
-    if (sceneClips(activeScene).some((c) => c.assetId !== targetAsset.id)) {
-      captureUndo('Alle 3 Monitore überschrieben');
-    }
-    applySceneMutation((prev) => applySameAssetToAllThree(prev, sceneId, targetAsset));
-    if (focusRef.current === 'all' && autoAllRef.current) setFocusTracked(lastMonitorSlotRef.current);
+    applyFocus(next);
+    if (next !== 'all') setTarget(next);
   };
 
   const handleToggleGesamt = () => {
     if (tourActive) return;
-    if (activeScene?.mode === 'alle') return;
-    setFocusTracked(focusRef.current === 'all' ? lastMonitorSlotRef.current : 'all');
+    applyFocus(focus === 'all' ? lastMonitorRef.current : 'all');
   };
 
-  // --- edit sheet ----------------------------------------------------------------------------------------
-  const handleSceneDuration = (dauer: number) => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    applySceneMutation((prev) => setSceneDuration(prev, sceneId, dauer));
+  // --- sheets --------------------------------------------------------------------------------------
+  const openSheet = (sheet: SheetId) => {
+    if (tourActive) return;
+    clock.pause();
+    if (sheet === 'edit' && !selectedClip) {
+      // Nothing selected yet: edit what the focused monitor shows.
+      const shown = clipOnFocus(activeClips, focus);
+      if (shown) selectClip(shown);
+    }
+    setActiveSheet(sheet);
+  };
+  const sheetOpenChange = (sheet: SheetId) => (open: boolean) => {
+    setActiveSheet((cur) => (open ? sheet : cur === sheet ? null : cur));
   };
 
-  const handleUpdateClip = (clipId: string, patch: Partial<Clip>, asset?: Asset) => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    applySceneMutation((prev) => updateSceneClip(prev, sceneId, clipId, patch, asset));
-  };
-
-  const handleUpdateAllClips = (getPatch: (clip: Clip) => Partial<Clip>) => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    applySceneMutation((prev) => updateAllSceneClips(prev, sceneId, getPatch, assetById));
-  };
-
-  const handleMoveScene = (dir: -1 | 1) => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    const next = applySceneMutation((prev) => {
-      const from = prev.findIndex((s) => s.id === sceneId);
-      return reorderScene(prev, from, from + dir);
+  // --- placement -------------------------------------------------------------------------------------
+  const syncFromWallClip = (clipId: string) => {
+    const clip = timelineRef.current.clips.find((c) => c.id === clipId);
+    const asset = clip ? assetByIdRef.current.get(clip.assetId) : undefined;
+    if (!clip || clip.bereich !== 'alle' || !asset) return;
+    let placed: string[] = [];
+    const next = commitTimeline((t) => {
+      const result = replaceWithSync(t, clipId, asset);
+      placed = result.placedClipIds;
+      return result.timeline;
     });
-    seekToScene(sceneId, next);
+    const first = next.clips.find((c) => c.id === placed[0]) ?? null;
+    selectClip(first);
+    setTarget('sync');
+    if (first) revealClip(clock, next, first);
   };
 
-  const handleClearSlot = () => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    const slot: MonitorSlot | 'alle' = activeScene.mode === 'alle' ? 'alle' : targetSlot;
-    captureUndo(slot === 'alle' ? 'Wand geleert' : `Monitor ${slot} geleert`);
-    applySceneMutation((prev) => clearSceneSlot(prev, sceneId, slot));
-    setPanMode(false);
-  };
-
-  const handleClearAllSlots = () => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    captureUndo('Alle Monitore geleert');
-    applySceneMutation((prev) => clearAllSceneClips(prev, sceneId));
-    setPanMode(false);
-  };
-
-  const handleDeleteScene = () => {
-    if (!activeScene) return;
-    const sceneId = activeScene.id;
-    const idx = activeIndex;
-    captureUndo('Szene gelöscht');
-    const next = applySceneMutation((prev) => {
-      const rest = deleteScene(prev, sceneId);
-      return rest.length > 0 ? rest : [createEmptyScene('monitors')];
+  const showPortraitWallToast = (clipId: string) => {
+    showToast({
+      id: 'mobile-portrait-wall',
+      title: PORTRAIT_WALL_TOAST,
+      durationMs: 9000,
+      actions: [
+        { label: 'Synchron auf 1·2·3', onClick: () => syncFromWallClip(clipId) },
+        {
+          label: 'Weitere Medien wählen',
+          onClick: () => {
+            setTarget(1);
+            applyFocus(1);
+            clock.pause();
+            setActiveSheet('media');
+          },
+        },
+      ],
     });
-    const neighbor = next[Math.min(idx, next.length - 1)] ?? next[0];
-    if (neighbor) activateScene(neighbor.id, next);
-    setPanMode(false);
+  };
+
+  /** Places assets at the playhead on the current target and selects the first new clip. */
+  const placeAndSelect = (assets: Asset[], at: number) => {
+    let placed: string[] = [];
+    const next = commitTimeline((t) => {
+      const result = placeAssets(t, assets, target, at);
+      placed = result.placedClipIds;
+      return result.timeline;
+    });
+    const first = next.clips.find((c) => c.id === placed[0]);
+    if (!first) return;
+    selectClip(first);
+    revealClip(clock, next, first);
+    if (target === 'alle' && isPortraitImage(assetById.get(first.assetId))) showPortraitWallToast(first.id);
+  };
+
+  const handleSelectAsset = (asset: Asset) => {
+    if (tourActive) return;
+    placeAndSelect([asset], clock.getTime());
+  };
+
+  const { handleUploadFiles, clearPendingUploads } = useUploadPlacement({
+    uploadQueue,
+    assetById,
+    paused: tourActive,
+    target,
+    clock,
+    commitTimeline,
+    onPlaced: (clip, timeline, isFirstOfBatch) => {
+      if (!isFirstOfBatch) return;
+      selectClip(clip);
+      revealClip(clock, timeline, clip);
+    },
+    onPortraitWall: showPortraitWallToast,
+  });
+
+  const handleDeleteAsset = async (assetId: string): Promise<boolean> => {
+    if (tourActive) return false;
+    // The controller prunes the clips, saves first and clears undo (no resurrecting deleted media).
+    const ok = await controller.deleteAssetWithPrune(assetId);
+    if (!ok) showToast({ title: 'Datei konnte nicht gelöscht werden.' });
+    return ok;
+  };
+
+  // --- timeline edits ----------------------------------------------------------------------------------
+  const handleMoveClip = (clipId: string, desiredStart: number, bereich: ClipBereich) => {
+    if (tourActive) return;
+    const next = commitTimeline((t) => moveClip(t, clipId, desiredStart, bereich, MOVE_MAX_DISTANCE));
+    const moved = next.clips.find((c) => c.id === clipId);
+    if (moved && clipId === selectedClipId) {
+      applyFocus(focusForBereich(moved.bereich));
+      setTarget(moved.bereich);
+    }
+  };
+
+  const handleTrimImage = (clipId: string, edge: 'start' | 'end', t: number) => {
+    if (tourActive) return;
+    commitTimeline((tl) => trimImageClip(tl, clipId, edge, t));
+  };
+
+  const handleDeleteClip = (clipId: string) => {
+    if (tourActive) return;
+    commitTimeline((t) => deleteClip(t, clipId));
+    if (clipId === selectedClipId) {
+      setSelectedClipId(null);
+      setPanMode(false);
+    }
+  };
+
+  const handleUpdateClip = (clipId: string, patch: Partial<Clip>) => {
+    if (tourActive) return;
+    commitTimeline((t) => updateClip(t, clipId, patch));
+  };
+
+  const handleUpdateVersatz = (clipId: string, versatz: Versatz) => handleUpdateClip(clipId, { versatz });
+
+  const handleSetLoops = (clipId: string, loops: number) => {
+    if (tourActive) return;
+    const clip = timelineRef.current.clips.find((c) => c.id === clipId);
+    const asset = clip ? assetById.get(clip.assetId) : undefined;
+    if (!clip || !asset) return;
+    const before = timelineRef.current;
+    // setVideoLoops only refuses when the longer clip would run into its neighbour.
+    if (commitTimeline((t) => setVideoLoops(t, clipId, asset, loops)) === before) {
+      showToast({ id: 'mobile-loops-blocked', title: 'Kein Platz für einen weiteren Loop', durationMs: 3000 });
+    }
+  };
+
+  // --- layout sheet ------------------------------------------------------------------------------------
+  const handleLayoutChoice = (choice: PlacementTarget) => {
+    if (tourActive) return;
+    setTarget(choice);
+    if (!selectedClip || !selectedAsset) {
+      if (choice !== 'sync') applyFocus(focusForBereich(choice));
+      return;
+    }
+    if (choice === 'sync') {
+      let placed: string[] = [];
+      const next = commitTimeline((t) => {
+        const result = replaceWithSync(t, selectedClip.id, selectedAsset);
+        placed = result.placedClipIds;
+        return result.timeline;
+      });
+      const first = next.clips.find((c) => c.id === placed[0]) ?? null;
+      selectClip(first);
+      setTarget('sync');
+      if (first) revealClip(clock, next, first);
+      return;
+    }
+    const next = commitTimeline((t) => switchClipBereich(t, selectedClip.id, choice, selectedAsset));
+    const switched = next.clips.find((c) => c.id === selectedClip.id);
+    if (!switched) return;
+    applyFocus(focusForBereich(switched.bereich));
+    revealClip(clock, next, switched);
+    if (choice === 'alle' && isPortraitImage(selectedAsset)) showPortraitWallToast(switched.id);
   };
 
   const handleEnterPanMode = () => {
+    if (!selectedClip) return;
     clock.pause();
-    if (activeScene?.mode === 'monitors' && focusRef.current === 'all') setFocusTracked(targetSlot);
+    revealClip(clock, controller.timeline, selectedClip);
+    applyFocus(focusForBereich(selectedClip.bereich));
     setPanMode(true);
+  };
+
+  const resetEditorState = () => {
+    setSelectedClipId(null);
+    setTarget(1);
+    applyFocus(1);
+    setPanMode(false);
   };
 
   // --- reset / submit --------------------------------------------------------------------------------------
@@ -726,9 +452,9 @@ export function MobileStudio({
     try {
       clock.rewind();
       uploadQueue.clearAll();
-      pendingAssignRef.current = [];
+      clearPendingUploads();
       await controller.resetDraft();
-      applySceneState(deriveSceneState(EMPTY_TIMELINE));
+      resetEditorState();
       setFieldErrors({});
       setSubmitError(null);
       setActiveSheet(null);
@@ -758,19 +484,6 @@ export function MobileStudio({
     else navigate(`/beitrag/${res.id}`, { state: { justSubmitted: true } });
   };
 
-  const openSheet = (sheet: SheetId) => {
-    if (tourActive) return;
-    clock.pause();
-    // Gesamt view of a monitors scene: media goes to the last monitor, never the whole wall.
-    if (sheet === 'media' && activeScene?.mode === 'monitors' && focusRef.current === 'all') {
-      setFocusTracked(lastMonitorSlotRef.current);
-    }
-    setActiveSheet(sheet);
-  };
-  const sheetOpenChange = (sheet: SheetId) => (open: boolean) => {
-    setActiveSheet((cur) => (open ? sheet : cur === sheet ? null : cur));
-  };
-
   const clearFieldError = (key: keyof FieldErrors) => {
     setFieldErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
   };
@@ -794,7 +507,7 @@ export function MobileStudio({
   };
   const handleNavigateDatenschutz = () => {
     if (tourActive) return;
-    // New tab: running uploads and unsaved scene order stay untouched.
+    // New tab: running uploads and unsaved edits stay untouched.
     window.open('/datenschutz', '_blank', 'noopener,noreferrer');
   };
 
@@ -803,43 +516,24 @@ export function MobileStudio({
   };
   const handleStartFresh = () => {
     clock.rewind();
-    pendingAssignRef.current = [];
+    clearPendingUploads();
     controller.startFreshDraft();
-    applySceneState(deriveSceneState(EMPTY_TIMELINE));
+    resetEditorState();
   };
 
-  const hasAnyClips = isCompatible ? sceneTimeline.clips.length > 0 : controller.timeline.clips.length > 0;
+  const hasAnyClips = controller.timeline.clips.length > 0;
   const canReset = isStatusPageDraft
     ? Boolean(onWithdraw)
     : Boolean(controller.beitragId) || hasAnyClips || Boolean(controller.titel || controller.einreicherName);
-  const hasFullWallClips = isCompatible
-    ? scenes.some((s) => s.mode === 'alle' && s.clip !== null)
-    : controller.timeline.clips.some((c) => c.bereich === 'alle');
-  const sceneCount = isCompatible
-    ? bounds.filter((b) => !b.isEmpty).length
-    : controller.timeline.clips.length > 0
-      ? Math.max(1, timelineToScenes(controller.timeline).length || 1)
-      : 0;
+  const hasFullWallClips = controller.timeline.clips.some((c) => c.bereich === 'alle');
 
-  const shownAssets = demo ? [demo.asset] : controller.assets;
-  const shownScenes = demo ? (demoHasClip ? demo.fullWallScenes : demo.emptyScenes) : scenes;
-  const shownActiveScene: MobileScene | null = demo ? shownScenes[0]! : activeScene;
-  const shownTimeline = demo ? (demoHasClip ? demo.fullWallTimeline : EMPTY_TIMELINE) : sceneTimeline;
   const shownTotalDuration = demo ? (demoHasClip ? demo.fullWallTotalDuration : 0) : totalDuration;
   const shownFocus: Focus = demo ? (demoHasClip ? 'all' : 1) : focus;
-  const shownClock = tourActive ? demoClock : clock;
   const shownHasClips = demo ? demoHasClip : hasAnyClips;
-  const shownCanEditScene = demo
-    ? demoHasClip
-    : Boolean(activeScene) && (!isSceneEmpty(activeScene!) || scenes.length > 1);
-  const shownActiveClip: Clip | null = demo
-    ? demoHasClip && demo.fullWallScenes[0]!.mode === 'alle'
-      ? demo.fullWallScenes[0]!.clip
-      : null
-    : activeClip;
-  const shownActiveAsset: Asset | null = demo ? (demoHasClip ? demo.asset : null) : activeAsset;
+  const shownSelectedClip = tourActive ? null : selectedClip;
+  const shownSelectedAsset = tourActive ? null : selectedAsset;
+  const shownCanEdit = demo ? demoHasClip : Boolean(selectedClip ?? clipOnFocus(activeClips, focus));
   const shownPanMode = tourActive ? false : panMode;
-  const shownUndoEntry = tourActive ? null : undoEntry;
 
   const handleStartTutorial = tutorial
     ? () => {
@@ -939,7 +633,7 @@ export function MobileStudio({
     <MobileSubmitSheet
       open={!tourActive && activeSheet === 'submit'}
       onOpenChange={sheetOpenChange('submit')}
-      sceneCount={sceneCount}
+      clipCount={controller.timeline.clips.length}
       totalDuration={totalDuration}
       hasFullWallClips={hasFullWallClips}
       titel={controller.titel}
@@ -978,7 +672,7 @@ export function MobileStudio({
       open={!tourActive && resetOpen}
       onOpenChange={setResetOpen}
       title="Entwurf verwerfen?"
-      description="Alle Szenen, hochgeladenen Medien und Angaben dieses Entwurfs werden gelöscht."
+      description="Alle Clips, hochgeladenen Medien und Angaben dieses Entwurfs werden gelöscht."
       confirmLabel="Verwerfen"
       destructive
       busy={resetBusy}
@@ -1013,61 +707,31 @@ export function MobileStudio({
         <li className="flex gap-3">
           <span className="font-mono text-[12px] text-zinc-400">2</span>
           <span>
-            <strong className="font-semibold text-zinc-100">Layout:</strong> „Einzeln“ zeigt pro Monitor ein eigenes
-            Medium (Hochformat). „Ganze Wand“ spannt ein Medium über alle 3 Monitore – die Stege zwischen den
-            Bildschirmen werden dabei ausgespart.
+            <strong className="font-semibold text-zinc-100">Timeline:</strong> Spur 1, 2 und 3 gehören zu je einem
+            Monitor, Wand-Clips liegen über allen drei. Tippe einen Clip an, um ihn auszuwählen; am gelben Griff
+            verschiebst du ihn, mit ✕ löschst du ihn.
           </span>
         </li>
         <li className="flex gap-3">
           <span className="font-mono text-[12px] text-zinc-400">3</span>
           <span>
-            <strong className="font-semibold text-zinc-100">Szenen & Weiter:</strong> Szenen laufen nacheinander ab;
-            mit „+“ fügst du eine neue hinzu. Über „Weiter“ gibst du Titel und Namen an und reichst den Beitrag ein.
+            <strong className="font-semibold text-zinc-100">Layout & Weiter:</strong> Unter „Layout“ wählst du
+            Monitor, Ganze Wand oder Synchron. Über „Weiter“ gibst du Titel und Namen an und reichst den Beitrag ein.
           </span>
         </li>
       </ol>
     </MobileBottomSheet>
   );
 
-  if (!shownIsCompatible) {
-    return (
-      <main className="flex min-h-0 flex-1 flex-col bg-black">
-        {topBar}
-        <div className="shrink-0 border-b border-amber-500/25 bg-amber-500/[0.08] px-3 py-2 text-[12px] leading-snug text-amber-200">
-          {INCOMPATIBLE_NOTICE}
-        </div>
-        <div className="flex min-h-0 flex-1 items-center justify-center bg-[#050507] px-3 py-2">
-          <FallbackPreview
-            clock={clock}
-            bezelPx={controller.bezelPx}
-            timeline={controller.timeline}
-            assets={controller.assets}
-            canvasHandleRef={canvasHandleRef}
-          />
-        </div>
-        <FallbackTransport clock={clock} totalDuration={totalDuration} />
-        {submitSheet}
-        {helpSheet}
-        {resetDialog}
-        {leaveDialog}
-        {tour}
-      </main>
-    );
-  }
-
   return (
     <main className="flex min-h-0 flex-1 flex-col bg-black">
       {topBar}
       <div data-tour="mobile-wand" className="flex min-h-0 flex-1 flex-col">
         <MobileMiniWallStrip
-          activeScene={shownActiveScene}
+          activeClips={activeClips}
           assets={shownAssets}
           focus={shownFocus}
           onSelectFocus={handleRequestFocus}
-          onSelectBlockedMonitor={() => {
-            if (tourActive) return;
-            showAlleLockToast();
-          }}
           bezelPx={controller.bezelPx}
           onToggleGesamt={handleToggleGesamt}
         />
@@ -1078,9 +742,8 @@ export function MobileStudio({
           clock={shownClock}
           focus={shownFocus}
           onSelectFocus={handleRequestFocus}
-          activeScene={shownActiveScene}
-          activeClip={shownActiveClip}
-          activeAsset={shownActiveAsset}
+          activeClip={shownSelectedClip}
+          activeAsset={shownSelectedAsset}
           panMode={shownPanMode}
           onExitPanMode={() => {
             if (tourActive) return;
@@ -1089,42 +752,25 @@ export function MobileStudio({
           onUpdateVersatz={handleUpdateVersatz}
           onOpenMediaPicker={() => openSheet('media')}
           canvasHandleRef={canvasHandleRef}
-          totalClipsCount={shownTimeline.clips.length}
           readOnly={tourActive}
         />
       </div>
-      <div className="relative z-30 h-0 shrink-0">
-        {shownUndoEntry && (
-          <div
-            aria-live="polite"
-            className="absolute inset-x-3 bottom-2 flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-white/15 bg-[#18181b]/95 pl-3.5 pr-1 shadow-xl backdrop-blur"
-          >
-            <span className="min-w-0 truncate text-[13px] text-zinc-200">{shownUndoEntry.label}</span>
-            <button
-              type="button"
-              onClick={handleUndo}
-              className="inline-flex min-h-[44px] shrink-0 touch-manipulation items-center justify-center rounded-lg px-3 text-[13px] font-semibold text-white transition-colors active:bg-white/[0.10]"
-            >
-              Rückgängig
-            </button>
-          </div>
-        )}
-      </div>
-      <MobileSceneStrip
-        scenes={shownScenes}
-        activeSceneId={shownActiveScene?.id ?? ''}
-        totalDuration={shownTotalDuration}
+      <MobileTimeline
+        timeline={shownTimeline}
+        assets={shownAssets}
         clock={shownClock}
-        onSelectScene={handleSelectScene}
-        onAddScene={handleAddScene}
-        onUserScrub={handleUserScrub}
+        selectedClipId={shownSelectedClip?.id ?? null}
+        onSelectClip={handleSelectClip}
+        onMoveClip={handleMoveClip}
+        onTrimImage={handleTrimImage}
+        onDeleteClip={handleDeleteClip}
         readOnly={tourActive}
       />
       <MobileToolDock
         activeSheet={shownActiveSheet === 'help' ? null : shownActiveSheet}
         activeUploadCount={tourActive ? 0 : uploadQueue.activeCount}
-        activeSceneMode={shownActiveScene?.mode ?? 'monitors'}
-        canEditScene={shownCanEditScene}
+        layoutHint={demo ? (demoHasClip ? 'Wand' : '1') : layoutHint(target)}
+        canEdit={shownCanEdit}
         onOpenMedia={() => openSheet('media')}
         onOpenLayout={() => openSheet('layout')}
         onOpenEdit={() => openSheet('edit')}
@@ -1133,7 +779,7 @@ export function MobileStudio({
       <MobileMediaSheet
         open={!tourActive && activeSheet === 'media'}
         onOpenChange={sheetOpenChange('media')}
-        targetLabel={targetLabel}
+        targetLabel={targetLabel(target)}
         assets={controller.assets}
         uploadQueue={uploadQueue}
         onUploadFiles={handleUploadFiles}
@@ -1143,36 +789,22 @@ export function MobileStudio({
       <MobileLayoutSheet
         open={!tourActive && activeSheet === 'layout'}
         onOpenChange={sheetOpenChange('layout')}
-        activeScene={activeScene}
-        assets={controller.assets}
-        focus={focus}
-        lastMonitorSlot={lastMonitorSlot}
-        onSelectMonitorsMode={handleMonitorsMode}
-        onSelectFullWallMode={handleFullWallMode}
-        onApplySameToAllThree={handleSameToAllThree}
+        target={target}
+        clip={selectedClip}
+        asset={selectedAsset}
+        onChoose={handleLayoutChoice}
       />
       <MobileEditSheet
         open={!tourActive && activeSheet === 'edit'}
         onOpenChange={sheetOpenChange('edit')}
         bezelPx={controller.bezelPx}
-        activeScene={activeScene}
-        activeSceneIndex={activeIndex}
-        sceneCount={scenes.length}
-        totalDuration={totalDuration}
-        activeClip={activeClip}
-        activeAsset={activeAsset}
-        activeSlotLabel={activeSlotLabel}
-        focus={focus}
-        assets={controller.assets}
-        onChangeSceneDuration={handleSceneDuration}
+        clip={selectedClip}
+        asset={selectedAsset}
         onUpdateClip={handleUpdateClip}
-        onSelectFocus={handleRequestFocus}
-        onUpdateAllClips={handleUpdateAllClips}
-        onClearAllSlots={handleClearAllSlots}
+        onSetLoops={handleSetLoops}
         onEnterPanMode={handleEnterPanMode}
-        onMoveScene={handleMoveScene}
-        onClearSlot={handleClearSlot}
-        onDeleteScene={handleDeleteScene}
+        onOpenLayout={() => openSheet('layout')}
+        onDeleteClip={handleDeleteClip}
       />
       {helpSheet}
       {submitSheet}
@@ -1180,80 +812,5 @@ export function MobileStudio({
       {leaveDialog}
       {tour}
     </main>
-  );
-}
-
-interface FallbackPreviewProps {
-  clock: PlaybackClock;
-  bezelPx: number;
-  timeline: Timeline;
-  assets: Asset[];
-  canvasHandleRef: RefObject<WallPreviewCanvasHandle | null>;
-}
-
-/** Read-only full-wall preview for drafts the scene editor cannot represent. */
-function FallbackPreview({ clock, bezelPx, timeline, assets, canvasHandleRef }: FallbackPreviewProps) {
-  const currentTime = useClockTime(clock);
-  const playing = useClockPlaying(clock);
-  return (
-    <WallPreviewCanvas
-      bezelPx={bezelPx}
-      timeline={timeline}
-      assets={assets}
-      currentTime={currentTime}
-      playing={playing}
-      readOnly
-      focusMonitor="all"
-      interactive={false}
-      hideToolbar
-      fitHeight
-      evictUnusedVideos
-      onPlaybackBlocked={() => clock.pause()}
-      canvasHandleRef={canvasHandleRef}
-    />
-  );
-}
-
-function FallbackTransport({ clock, totalDuration }: { clock: PlaybackClock; totalDuration: number }) {
-  const currentTime = useClockTime(clock);
-  const playing = useClockPlaying(clock);
-  return (
-    <div
-      className="flex shrink-0 items-center gap-3 border-t border-white/[0.08] bg-[#09090b] px-3 pt-2 pb-safe"
-      aria-label="Wiedergabe"
-    >
-      <div className="flex w-full items-center gap-3 pb-2">
-        <button
-          type="button"
-          aria-label={playing ? 'Pause' : 'Abspielen'}
-          disabled={totalDuration <= 0}
-          onClick={() => clock.togglePlay()}
-          className="inline-flex h-9 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white text-black transition-colors active:bg-zinc-200 disabled:opacity-40"
-        >
-          {playing ? (
-            <PauseSolid className="size-4" aria-hidden="true" />
-          ) : (
-            <PlaySolid className="size-4" aria-hidden="true" />
-          )}
-        </button>
-        <input
-          type="range"
-          min={0}
-          max={Math.max(totalDuration, 0.1)}
-          step={0.1}
-          value={Math.min(currentTime, totalDuration)}
-          onChange={(e) => {
-            clock.pause();
-            clock.seek(Number(e.target.value));
-          }}
-          aria-label="Abspielposition"
-          className="min-w-0 flex-1 accent-white"
-        />
-        <span className="whitespace-nowrap font-mono text-[11px] tabular-nums text-zinc-300">
-          {formatClockDuration(currentTime)}
-          <span className="text-zinc-400"> / {formatClockDuration(totalDuration)}</span>
-        </span>
-      </div>
-    </div>
   );
 }

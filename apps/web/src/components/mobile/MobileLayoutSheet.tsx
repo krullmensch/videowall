@@ -1,27 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
 import type { Asset, Clip } from '@videowand/shared';
 import { assetFileUrl, assetVideoPosterUrl } from '../../api/client';
-import type { MobileScene, MonitorSlot } from '../../lib/mobileScenes';
+import type { TrackTarget } from '../../lib/timelineOps';
 import { cn } from '../../lib/ui';
 import { MobileBottomSheet } from './MobileBottomSheet';
+
+/** Where new media lands: one track, the whole wall, or the same medium on 1·2·3. */
+export type PlacementTarget = TrackTarget | 'sync';
 
 export interface MobileLayoutSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  activeScene: MobileScene | null;
-  assets: Asset[];
-  focus: 1 | 2 | 3 | 'all';
-  lastMonitorSlot: MonitorSlot;
-  onSelectMonitorsMode: () => void;
-  onSelectFullWallMode: (preferredSlot?: MonitorSlot) => void;
-  onApplySameToAllThree: (asset: Asset) => void;
+  /** Current placement target for new media. */
+  target: PlacementTarget;
+  /** Selected clip: a choice converts it. Without a selection the choice only sets the target. */
+  clip: Clip | null;
+  asset: Asset | null;
+  onChoose: (choice: PlacementTarget) => void;
 }
 
 const MONITOR_SLOTS = [1, 2, 3] as const;
-
-type OccupiedEntry =
-  | { slot: MonitorSlot; clip: Clip; asset: Asset }
-  | { slot: 'alle'; clip: Clip; asset: Asset };
 
 function thumbUrl(asset: Asset): string {
   return asset.typ === 'video' ? assetVideoPosterUrl(asset.id) : assetFileUrl(asset.id);
@@ -178,217 +175,102 @@ function LayoutCard({
   );
 }
 
-function entryLabel(entry: OccupiedEntry): string {
-  return entry.slot === 'alle' ? 'Ganze Wand' : `Monitor ${entry.slot}`;
+function placementLabel(choice: PlacementTarget): string {
+  if (choice === 'alle') return 'Ganze Wand';
+  if (choice === 'sync') return 'Monitor 1·2·3';
+  return `Monitor ${choice}`;
 }
 
-/** Bottom sheet to choose how the active scene maps onto the three monitors. */
-export function MobileLayoutSheet({
-  open,
-  onOpenChange,
-  activeScene,
-  assets,
-  focus,
-  lastMonitorSlot,
-  onSelectMonitorsMode,
-  onSelectFullWallMode,
-  onApplySameToAllThree,
-}: MobileLayoutSheetProps) {
-  const close = () => onOpenChange(false);
-  const assetById = new Map(assets.map((a) => [a.id, a]));
-  const [selectedSlot, setSelectedSlot] = useState<MonitorSlot>(1);
-  const prevOpenRef = useRef(false);
-  const prevSceneIdRef = useRef<string | null>(null);
-
-  const isMonitorsMode = activeScene?.mode === 'monitors';
-  const monitorClipCount = isMonitorsMode ? Object.keys(activeScene.clips).length : 0;
-  const distinctMonitorAssetCount = isMonitorsMode
-    ? new Set(Object.values(activeScene.clips).map((c) => c?.assetId ?? null)).size
-    : 0;
-
-  let alleEntry: OccupiedEntry | null = null;
-  if (activeScene?.mode === 'alle' && activeScene.clip) {
-    const asset = assetById.get(activeScene.clip.assetId);
-    if (asset) alleEntry = { slot: 'alle', clip: activeScene.clip, asset };
-  }
-
-  const occupiedMonitorEntries: OccupiedEntry[] = [];
-  if (activeScene?.mode === 'monitors') {
-    for (const slot of MONITOR_SLOTS) {
-      const clip = activeScene.clips[slot];
-      if (!clip) continue;
-      const asset = assetById.get(clip.assetId);
-      if (!asset) continue;
-      occupiedMonitorEntries.push({ slot, clip, asset });
-    }
-  }
-
-  // Preselect only when opening the sheet or switching scenes; never overwrite user picks on asset reloads.
-  useEffect(() => {
-    const sceneId = activeScene?.id ?? null;
-    const justOpened = open && !prevOpenRef.current;
-    const sceneChangedWhileOpen = open && sceneId !== prevSceneIdRef.current;
-    prevOpenRef.current = open;
-    prevSceneIdRef.current = sceneId;
-    if (!justOpened && !sceneChangedWhileOpen) return;
-    if (activeScene?.mode !== 'monitors') {
-      setSelectedSlot(1);
-      return;
-    }
-    const known = new Set(assets.map((a) => a.id));
-    const occupied: MonitorSlot[] = [];
-    for (const slot of MONITOR_SLOTS) {
-      const clip = activeScene.clips[slot];
-      if (clip && known.has(clip.assetId)) occupied.push(slot);
-    }
-    if (focus !== 'all' && occupied.includes(focus)) {
-      setSelectedSlot(focus);
-    } else if (occupied.includes(lastMonitorSlot)) {
-      setSelectedSlot(lastMonitorSlot);
-    } else {
-      setSelectedSlot(occupied[0] ?? 1);
-    }
-  }, [open, activeScene, focus, lastMonitorSlot, assets]);
-
-  const chosenEntry: OccupiedEntry | null =
-    activeScene?.mode === 'alle'
-      ? alleEntry
-      : (occupiedMonitorEntries.find((e) => e.slot === selectedSlot) ??
-        occupiedMonitorEntries[0] ??
-        null);
-
-  const showReferenceSelector =
-    isMonitorsMode && occupiedMonitorEntries.length > 1 && chosenEntry !== null;
+/** Bottom sheet: monitor / whole wall / synchronous layout for the selected clip or the next medium. */
+export function MobileLayoutSheet({ open, onOpenChange, target, clip, asset, onChoose }: MobileLayoutSheetProps) {
+  const subject = clip && asset ? { clip, asset } : null;
+  const current: PlacementTarget = subject ? subject.clip.bereich : target;
+  const choose = (choice: PlacementTarget) => {
+    onChoose(choice);
+    onOpenChange(false);
+  };
 
   return (
-    <MobileBottomSheet open={open} onOpenChange={onOpenChange} title="Wand-Layout für Szene">
+    <MobileBottomSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Wand-Layout"
+      subtitle={subject ? 'Gilt für den ausgewählten Clip' : 'Gilt für das nächste Medium'}
+    >
       <div className="flex flex-col gap-2.5">
-        {chosenEntry && (
-          showReferenceSelector ? (
-            <section className="flex flex-col gap-1.5" aria-label="Bezugsmedium">
-              <span className="text-[12px] font-medium text-zinc-400">Bezugsmedium</span>
-              <div className="flex flex-col gap-1.5">
-                {occupiedMonitorEntries.map((entry) => {
-                  const selected = entry.slot === chosenEntry.slot;
-                  return (
-                    <button
-                      key={entry.slot}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => {
-                        if (entry.slot !== 'alle') setSelectedSlot(entry.slot);
-                      }}
-                      className={cn(
-                        'flex min-h-[44px] w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40',
-                        selected
-                          ? 'border-white/45 bg-white/[0.10]'
-                          : 'border-white/10 bg-[#111114] hover:border-white/25 hover:bg-white/[0.04]',
-                      )}
-                    >
-                      <Thumbnail asset={entry.asset} />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span
-                          className={cn(
-                            'text-[12px] font-semibold',
-                            selected ? 'text-white' : 'text-zinc-200',
-                          )}
-                        >
-                          Monitor {entry.slot}
-                        </span>
-                        <span
-                          className="truncate text-[11px] leading-snug text-zinc-400"
-                          title={entry.asset.originalName}
-                        >
-                          {entry.asset.originalName}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ) : (
-            <div
-              aria-label="Bezugsmedium"
-              className="flex min-h-[44px] items-center gap-2.5 rounded-lg border border-white/10 bg-[#111114] px-2 py-1.5"
-            >
-              <Thumbnail asset={chosenEntry.asset} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span
-                  className="truncate text-[12px] font-medium text-zinc-200"
-                  title={chosenEntry.asset.originalName}
-                >
-                  {chosenEntry.asset.originalName}
-                </span>
-                <span className="text-[11px] text-zinc-400">{entryLabel(chosenEntry)}</span>
+        {subject && (
+          <div
+            aria-label="Ausgewählter Clip"
+            className="flex min-h-[44px] items-center gap-2.5 rounded-lg border border-white/10 bg-[#111114] px-2 py-1.5"
+          >
+            <Thumbnail asset={subject.asset} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-[12px] font-medium text-zinc-200" title={subject.asset.originalName}>
+                {subject.asset.originalName}
               </span>
-            </div>
-          )
+              <span className="text-[11px] text-zinc-400">{placementLabel(subject.clip.bereich)}</span>
+            </span>
+          </div>
         )}
 
-        <LayoutCard
-          title="3 Monitore einzeln"
-          subtitle="Ideal für Hochformat (9:16) pro Monitor"
-          icon={<ThreeColumnsIcon />}
-          active={activeScene?.mode === 'monitors'}
-          disabled={false}
-          onClick={() => {
-            onSelectMonitorsMode();
-            close();
-          }}
-        />
+        <div
+          className={cn(
+            'flex flex-col gap-2.5 rounded-xl border p-3.5',
+            typeof current === 'number' ? 'border-white/50 bg-white/[0.10]' : 'border-white/10 bg-[#111114]',
+          )}
+        >
+          <div className="flex items-center gap-3.5">
+            <span className={cn('shrink-0', typeof current === 'number' ? 'text-white' : 'text-zinc-400')}>
+              <ThreeColumnsIcon />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-[14px] font-semibold text-zinc-100">Einzelner Monitor</span>
+              <span className="text-[12px] leading-snug text-zinc-400">Ideal für Hochformat (9:16) pro Monitor</span>
+            </span>
+          </div>
+          <div role="group" aria-label="Monitor wählen" className="grid grid-cols-3 gap-2">
+            {MONITOR_SLOTS.map((slot) => (
+              <button
+                key={slot}
+                type="button"
+                aria-label={`Monitor ${slot}`}
+                aria-pressed={current === slot}
+                onClick={() => choose(slot)}
+                className={cn(
+                  'min-h-[44px] cursor-pointer touch-manipulation rounded-lg border font-mono text-[14px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40',
+                  current === slot
+                    ? 'border-white/50 bg-white text-black'
+                    : 'border-white/10 bg-black/40 text-zinc-200 hover:border-white/25',
+                )}
+              >
+                {slot}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <LayoutCard
           title="Ganze Wand (alle 3)"
           subtitle="Ideal für Querformat (16:9) über alle 3 Monitore"
           icon={<FullWallIcon />}
-          active={activeScene?.mode === 'alle'}
+          active={current === 'alle'}
           disabled={false}
-          mediaPreview={
-            chosenEntry
-              ? {
-                  thumbUrl: thumbUrl(chosenEntry.asset),
-                  name: chosenEntry.asset.originalName,
-                  label: entryLabel(chosenEntry),
-                }
-              : undefined
-          }
-          note={
-            isMonitorsMode && monitorClipCount > 1 && chosenEntry
-              ? `Übernimmt „${chosenEntry.asset.originalName}“ (${entryLabel(chosenEntry)}) – weitere Monitore werden entfernt`
-              : undefined
-          }
-          onClick={() => {
-            onSelectFullWallMode(
-              chosenEntry && chosenEntry.slot !== 'alle' ? chosenEntry.slot : undefined,
-            );
-            close();
-          }}
+          onClick={() => choose('alle')}
         />
         <LayoutCard
-          title="3× Gleich (Synchron)"
+          title="Synchron auf 1·2·3"
           subtitle={
-            chosenEntry
-              ? `„${chosenEntry.asset.originalName}“ gleichzeitig auf Monitor 1, 2 & 3`
-              : 'Zuerst ein Medium auswählen'
+            subject
+              ? `„${subject.asset.originalName}“ gleichzeitig auf Monitor 1, 2 & 3`
+              : 'Dasselbe Medium gleichzeitig auf Monitor 1, 2 & 3'
           }
           icon={<SyncIcon />}
-          active={false}
-          disabled={!chosenEntry}
+          active={current === 'sync'}
+          disabled={false}
           mediaPreview={
-            chosenEntry
-              ? { thumbUrl: thumbUrl(chosenEntry.asset), name: chosenEntry.asset.originalName }
-              : undefined
+            subject ? { thumbUrl: thumbUrl(subject.asset), name: subject.asset.originalName } : undefined
           }
-          note={
-            isMonitorsMode && monitorClipCount > 1 && distinctMonitorAssetCount > 1
-              ? 'Überschreibt die anderen Monitore'
-              : undefined
-          }
-          onClick={() => {
-            if (!chosenEntry) return;
-            onApplySameToAllThree(chosenEntry.asset);
-            close();
-          }}
+          onClick={() => choose('sync')}
         />
       </div>
     </MobileBottomSheet>

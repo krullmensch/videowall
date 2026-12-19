@@ -20,13 +20,9 @@ import { PauseSolid, PlaySolid, Plus } from 'iconoir-react';
 import { WallPreviewCanvas, type WallPreviewCanvasHandle } from '../WallPreviewCanvas';
 import { useVideoPreviewStatus } from '../../hooks/useVideoPreviewStatus';
 import { useClockPlaying, useClockTime, type PlaybackClock } from '../../hooks/usePlaybackClock';
-import {
-  applyPanDelta,
-  computeClipPanOverhang,
-  isSceneEmpty,
-  type MobileScene,
-} from '../../lib/mobileScenes';
+import { applyPanDelta, computeClipPanOverhang } from '../../lib/timelineOps';
 import { cn } from '../../lib/ui';
+import { activeClipsAt } from './useActiveClips';
 
 export interface MobileWallStageProps {
   bezelPx: number;
@@ -35,7 +31,7 @@ export interface MobileWallStageProps {
   clock: PlaybackClock;
   focus: 1 | 2 | 3 | 'all';
   onSelectFocus: (next: 1 | 2 | 3 | 'all') => void;
-  activeScene: MobileScene | null;
+  /** Selected clip: pan target and video-conversion hint. */
   activeClip: Clip | null;
   activeAsset: Asset | null;
   panMode: boolean;
@@ -43,13 +39,11 @@ export interface MobileWallStageProps {
   onUpdateVersatz: (clipId: string, next: Versatz) => void;
   onOpenMediaPicker: () => void;
   canvasHandleRef: RefObject<WallPreviewCanvasHandle | null>;
-  totalClipsCount: number;
   /** Tutorial mode: all interactions are no-ops. */
   readOnly?: boolean;
 }
 
 const FLASH_MS = 600;
-const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
 const MONITOR_SLOTS = [1, 2, 3] as const;
 const PROGRAMMATIC_IDLE_MS = 180;
 const PROGRAMMATIC_SAFETY_MS = 1000;
@@ -75,7 +69,6 @@ export function MobileWallStage({
   clock,
   focus,
   onSelectFocus,
-  activeScene,
   activeClip,
   activeAsset,
   panMode,
@@ -83,7 +76,6 @@ export function MobileWallStage({
   onUpdateVersatz,
   onOpenMediaPicker,
   canvasHandleRef,
-  totalClipsCount,
   readOnly = false,
 }: MobileWallStageProps) {
   const currentTime = useClockTime(clock);
@@ -160,7 +152,10 @@ export function MobileWallStage({
     if (readOnly) setPlaybackBlocked(false);
   }, [readOnly]);
 
-  const sceneEmpty = !activeScene || isSceneEmpty(activeScene);
+  const totalClipsCount = timeline.clips.length;
+  // Re-computed per tick anyway (this component follows the clock).
+  const playheadClips = activeClipsAt(timeline, currentTime);
+  const wallClipActive = playheadClips.alle !== null;
   const panActive = panMode && Boolean(activeClip && activeAsset);
   const panInfo =
     activeClip && activeAsset
@@ -347,12 +342,12 @@ export function MobileWallStage({
     clock.play();
   }, [canvasHandleRef, clock]);
 
-  const hasAnySceneClip = activeScene
-    ? activeScene.mode === 'alle'
-      ? Boolean(activeScene.clip)
-      : Object.keys(activeScene.clips).length > 0
-    : false;
-  const showEmptyCta = !panMode && (focus === 'all' ? !hasAnySceneClip : !activeClip);
+  // Paused on an empty spot of the focused monitor (or an empty timeline): offer to add media there.
+  const focusEmpty =
+    focus === 'all'
+      ? !wallClipActive && !playheadClips[1] && !playheadClips[2] && !playheadClips[3]
+      : !wallClipActive && !playheadClips[focus];
+  const showEmptyCta = !panMode && (totalClipsCount === 0 || (!playing && focusEmpty));
 
   // --- monitor snap frame interactions -----------------------------------------------------------
   const handleSnapClick = (slot: 1 | 2 | 3) => {
@@ -363,15 +358,15 @@ export function MobileWallStage({
       return;
     }
     // Tap on the focused monitor (or anywhere in the overview): play / pause.
-    if (sceneEmpty || showEmptyCta || playbackBlocked || clock.getTotal() <= 0) return;
+    if (totalClipsCount === 0 || playbackBlocked || clock.getTotal() <= 0) return;
     const willPlay = !clock.getPlaying();
     clock.togglePlay();
     showFlash(willPlay);
   };
 
   const carouselMode = focus !== 'all' && !panActive;
-  const panFrameW = activeScene?.mode === 'alle' ? overviewWallW : monitorW;
-  const panFrameH = activeScene?.mode === 'alle' ? overviewWallH : monitorH;
+  const panFrameW = activeClip?.bereich === 'alle' ? overviewWallW : monitorW;
+  const panFrameH = activeClip?.bereich === 'alle' ? overviewWallH : monitorH;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#050507]">
@@ -412,7 +407,7 @@ export function MobileWallStage({
             <div className="absolute inset-0 flex">
               <WallPreviewCanvas
                 bezelPx={bezelPx}
-                timeline={sceneEmpty ? EMPTY_TIMELINE : timeline}
+                timeline={timeline}
                 assets={assets}
                 currentTime={currentTime}
                 playing={playing}
@@ -559,7 +554,7 @@ export function MobileWallStage({
         )}
 
         {/* Full-wall bezel note */}
-        {!panActive && focus === 'all' && activeScene?.mode === 'alle' && (
+        {!panActive && focus === 'all' && wallClipActive && (
           <span className="pointer-events-none absolute bottom-3 right-3 z-20 inline-flex h-7 items-center rounded-full border border-white/10 bg-black/60 px-2.5 text-[11px] text-zinc-300 backdrop-blur">
             Steg-Abstand aktiv
           </span>

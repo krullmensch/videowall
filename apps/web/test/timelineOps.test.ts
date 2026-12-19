@@ -12,6 +12,12 @@ import {
   snapTime,
   trimImageClip,
   videoLoopCount,
+  applyPanDelta,
+  computeClipPanOverhang,
+  stepRotation90,
+  replaceWithSync,
+  switchClipBereich,
+  updateClip,
 } from '../src/lib/timelineOps';
 
 const clip = (id: string, bereich: Clip['bereich'], start: number, dauer: number, extra: Partial<Clip> = {}): Clip => ({
@@ -41,6 +47,9 @@ const tl = (...clips: Clip[]): Timeline => ({ version: 1, clips });
 describe('timelineOps', () => {
   it('findInsertStart skips consecutive clips on the track', () => {
     expect(findInsertStart([clip('1', 1, 0, 5), clip('2', 1, 5, 3)], 1, 2, 2)).toBe(8);
+  });
+  it('findInsertStart returns +0 (not -0) at the timeline start', () => {
+    expect(Object.is(findInsertStart([], 1, 2, 0), 0)).toBe(true);
   });
   it('findInsertStart is blocked by a wall clip', () => {
     expect(findInsertStart([clip('w', 'alle', 0, 4)], 2, 2, 1)).toBe(4);
@@ -117,5 +126,154 @@ describe('timelineOps', () => {
     const t = tl(clip('c', 1, 0, 12.5, { inPunkt: 0 }), clip('n', 1, 20, 2));
     expect(setVideoLoops(t, 'c', v, 2)).toBe(t);
     expect(setVideoLoops(t, 'c', v, NaN)).toBe(t);
+  });
+});
+
+function geomAsset(overrides: Partial<Asset> = {}): Asset {
+  return {
+    id: 'asset-1',
+    beitragId: 'b-1',
+    originalName: 'bild.jpg',
+    typ: 'bild',
+    mimeType: 'image/jpeg',
+    breite: 1080,
+    hoehe: 1920,
+    groesseBytes: 123456,
+    pfad: '/tmp/bild.jpg',
+    erstelltAm: '2026-12-09T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function geomClip(input: Partial<Clip> & Pick<Clip, 'id' | 'bereich' | 'start' | 'dauer'>): Clip {
+  return { assetId: 'asset-1', einpassung: 'füllen', projektion: input.bereich === 'alle' ? 'wand' : 'monitor', ...input };
+}
+
+describe('timelineOps: rotation helpers', () => {
+  it('stepRotation90 cycles normalized 0 -> 90 -> -180 -> -90 -> 0', () => {
+    expect(stepRotation90(0)).toBe(90);
+    expect(stepRotation90(90)).toBe(-180);
+    expect(stepRotation90(-180)).toBe(-90);
+    expect(stepRotation90(-90)).toBe(0);
+  });
+
+  it('stepRotation90 snaps arbitrary desktop angles to the next 90° step', () => {
+    expect(stepRotation90(37)).toBe(90);
+    expect(stepRotation90(undefined)).toBe(90);
+    expect(stepRotation90(270)).toBe(0);
+  });
+});
+
+describe('timelineOps: pan / overhang geometry', () => {
+  it('returns canPan false for an exact 9:16 photo on a 9:16 monitor', () => {
+    const asset = geomAsset({ breite: 1080, hoehe: 1920 });
+    const clip = geomClip({
+      id: 'c1',
+      bereich: 1,
+      start: 0,
+      dauer: 10,
+      einpassung: 'füllen',
+      versatz: { x: 0, y: 0 },
+    });
+
+    const overhang = computeClipPanOverhang(clip, asset, 99);
+    expect(overhang.overhangX).toBeCloseTo(0, 5);
+    expect(overhang.overhangY).toBeCloseTo(0, 5);
+    expect(overhang.canPan).toBe(false);
+  });
+
+  it('returns canPan false when the clip is rotated', () => {
+    const asset = geomAsset({ breite: 1920, hoehe: 1080 });
+    const clip = geomClip({
+      id: 'c1',
+      bereich: 1,
+      start: 0,
+      dauer: 10,
+      einpassung: 'füllen',
+      drehung: 90,
+    });
+
+    const overhang = computeClipPanOverhang(clip, asset, 99);
+    expect(overhang.overhangX).toBeGreaterThan(1);
+    expect(overhang.canPan).toBe(false);
+  });
+
+  it('returns canPan true for a 16:9 landscape photo on a 9:16 monitor with füllen', () => {
+    const asset = geomAsset({ breite: 1920, hoehe: 1080 });
+    const clip = geomClip({
+      id: 'c1',
+      bereich: 1,
+      start: 0,
+      dauer: 10,
+      einpassung: 'füllen',
+    });
+
+    const overhang = computeClipPanOverhang(clip, asset, 99);
+    expect(overhang.overhangX).toBeGreaterThan(1);
+    expect(overhang.overhangY).toBeCloseTo(0, 5);
+    expect(overhang.canPan).toBe(true);
+  });
+
+  it('applyPanDelta inverts the drag direction and clamps to [-1, 1]', () => {
+    const overhang = { overhangX: 200, overhangY: 100 };
+
+    expect(applyPanDelta({ x: 0, y: 0 }, { x: 50, y: 25 }, overhang)).toEqual({
+      x: -0.5,
+      y: -0.5,
+    });
+    expect(applyPanDelta({ x: 0, y: 0 }, { x: 999, y: 999 }, overhang)).toEqual({
+      x: -1,
+      y: -1,
+    });
+    expect(applyPanDelta({ x: 0, y: 0 }, { x: -999, y: -999 }, overhang)).toEqual({
+      x: 1,
+      y: 1,
+    });
+    expect(applyPanDelta({ x: 0.9, y: -0.9 }, { x: -50, y: 50 }, overhang)).toEqual({
+      x: 1,
+      y: -1,
+    });
+    expect(applyPanDelta(undefined, { x: 10, y: 0 }, { overhangX: 0, overhangY: 100 })).toEqual({
+      x: 0,
+      y: 0,
+    });
+  });
+});
+
+describe('timelineOps: mobile clip edits', () => {
+  it('updateClip patches one clip and drops a zero rotation', () => {
+    const t = tl(clip('a', 1, 0, 5, { drehung: 90 }), clip('b', 2, 0, 5));
+    const next = updateClip(t, 'a', { drehung: 0, einpassung: 'einpassen' });
+    expect(next.clips[0]).not.toHaveProperty('drehung');
+    expect(next.clips[0]!.einpassung).toBe('einpassen');
+    expect(next.clips[1]).toBe(t.clips[1]);
+    expect(updateClip(t, 'missing', { einpassung: 'einpassen' })).toBe(t);
+  });
+
+  it('switchClipBereich turns a monitor clip into a wall clip with wand projection', () => {
+    const t = tl(clip('a', 2, 3, 5, { projektion: 'monitor', verschiebung: { x: 1, y: 0 } }));
+    const next = switchClipBereich(t, 'a', 'alle', asset('a', 'bild', undefined, 1080, 1920));
+    expect(next.clips[0]).toMatchObject({ id: 'a', bereich: 'alle', projektion: 'wand', start: 3, dauer: 5 });
+    expect(next.clips[0]).not.toHaveProperty('verschiebung');
+  });
+
+  it('switchClipBereich moves to the next free gap when the target is occupied', () => {
+    const t = tl(clip('a', 'alle', 0, 4), clip('b', 3, 2, 4));
+    const next = switchClipBereich(t, 'a', 3, asset('a', 'bild', undefined, 1080, 1920));
+    expect(next.clips.find((c) => c.id === 'a')).toMatchObject({ bereich: 3, start: 6, projektion: 'monitor' });
+  });
+
+  it('replaceWithSync replaces a wall clip with three monitor clips at the same start and length', () => {
+    const a = asset('p', 'bild', undefined, 1080, 1920);
+    const t = tl(clip('w', 'alle', 2, 7, { assetId: 'p' }), clip('x', 1, 9, 3));
+    const { timeline, placedClipIds } = replaceWithSync(t, 'w', a);
+    expect(timeline.clips.find((c) => c.id === 'w')).toBeUndefined();
+    const placed = timeline.clips.filter((c) => placedClipIds.includes(c.id));
+    expect(placed.map((c) => [c.bereich, c.start, c.dauer, c.assetId])).toEqual([
+      [1, 2, 7, 'p'],
+      [2, 2, 7, 'p'],
+      [3, 2, 7, 'p'],
+    ]);
+    expect(timeline.clips.find((c) => c.id === 'x')).toBeDefined();
   });
 });

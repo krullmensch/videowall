@@ -3,11 +3,14 @@ import {
   defaultAssetDuration,
   defaultProjektionForAsset,
   domainsCollide,
+  normalizeDrehung,
+  resolveClipLayout,
   videoLoopCycleDuration,
   type Asset,
   type Clip,
   type ClipBereich,
   type Timeline,
+  type Versatz,
 } from '@videowand/shared';
 
 export type TrackTarget = 1 | 2 | 3 | 'alle';
@@ -20,7 +23,8 @@ const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
 
 const ms = (n: number) => Math.round(n * 1000) / 1000;
 const floorMs = (n: number) => Math.floor(n * 1000 + 1e-6) / 1000;
-const ceilMs = (n: number) => Math.ceil(n * 1000 - 1e-6) / 1000;
+// `+ 0` turns the -0 that Math.ceil(-1e-6) yields into 0.
+const ceilMs = (n: number) => Math.ceil(n * 1000 - 1e-6) / 1000 + 0;
 
 let idCounter = 0;
 function newClipId(): string {
@@ -234,4 +238,85 @@ export function deleteClip(timeline: Timeline, clipId: string): Timeline {
 
 export function isPortraitAsset(asset: Pick<Asset, 'breite' | 'hoehe'>): boolean {
   return asset.breite > 0 && asset.hoehe / asset.breite >= 1.2;
+}
+
+/** Patches one clip; a zero rotation is stored as "no rotation" (field removed). */
+export function updateClip(timeline: Timeline, clipId: string, patch: Partial<Clip>): Timeline {
+  const clip = timeline.clips.find((c) => c.id === clipId);
+  if (!clip) return timeline;
+  const next: Clip = { ...clip, ...patch, id: clip.id };
+  if ('drehung' in patch) {
+    const d = normalizeDrehung(patch.drehung);
+    if (d === 0) delete next.drehung;
+    else next.drehung = d;
+  }
+  return replaceClip(timeline, clipId, next);
+}
+
+/**
+ * Moves a clip between monitor tracks and the whole wall (layout switch). Keeps its start when free,
+ * otherwise it lands in the next free gap behind it (same rule as placing media).
+ */
+export function switchClipBereich(timeline: Timeline, clipId: string, bereich: ClipBereich, asset: Asset): Timeline {
+  const clip = timeline.clips.find((c) => c.id === clipId);
+  if (!clip || clip.bereich === bereich) return timeline;
+  const others = timeline.clips.filter((c) => c.id !== clipId);
+  const { verschiebung: _v, ...rest } = clip;
+  void _v;
+  const next: Clip = {
+    ...rest,
+    bereich,
+    projektion: defaultProjektionForAsset(asset, bereich),
+    start: findInsertStart(others, bereich, clip.dauer, clip.start),
+  };
+  return replaceClip(timeline, clipId, next);
+}
+
+/** Replaces a clip with the same asset on tracks 1, 2 and 3 at the clip's start and length. */
+export function replaceWithSync(
+  timeline: Timeline,
+  clipId: string,
+  asset: Asset,
+): { timeline: Timeline; placedClipIds: string[] } {
+  const clip = timeline.clips.find((c) => c.id === clipId);
+  if (!clip) return { timeline, placedClipIds: [] };
+  const others = timeline.clips.filter((c) => c.id !== clipId);
+  const start = findInsertStart(others, 'alle', clip.dauer, clip.start);
+  const placed = MONITORS.map((m) => buildDefaultClip(asset, m, start, clip.dauer));
+  return { timeline: { ...timeline, clips: [...others, ...placed] }, placedClipIds: placed.map((c) => c.id) };
+}
+
+/** Next clockwise 90° step using the normalized cycle 0 → 90 → -180 → -90 → 0. */
+export function stepRotation90(current?: number): number {
+  const n = normalizeDrehung(current);
+  return normalizeDrehung((Math.floor(n / 90 + 1e-9) + 1) * 90);
+}
+
+export function computeClipPanOverhang(
+  clip: Clip,
+  asset: Asset,
+  bezelPx: number,
+): { overhangX: number; overhangY: number; canPan: boolean } {
+  const layout = resolveClipLayout(clip, { width: asset.breite || 1, height: asset.hoehe || 1 }, bezelPx);
+  const overhangX = Math.max(0, layout.destRect.width - layout.clipRect.width);
+  const overhangY = Math.max(0, layout.destRect.height - layout.clipRect.height);
+  const canPan =
+    clip.einpassung === 'füllen' &&
+    normalizeDrehung(clip.drehung ?? 0) === 0 &&
+    (overhangX >= 1 || overhangY >= 1);
+  return { overhangX, overhangY, canPan };
+}
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+export function applyPanDelta(
+  currentVersatz: Versatz | undefined,
+  deltaWallPx: { x: number; y: number },
+  overhang: { overhangX: number; overhangY: number },
+): Versatz {
+  const vx = currentVersatz?.x ?? 0;
+  const vy = currentVersatz?.y ?? 0;
+  const x = overhang.overhangX >= 1 ? clamp(vx - (2 * deltaWallPx.x) / overhang.overhangX, -1, 1) : 0;
+  const y = overhang.overhangY >= 1 ? clamp(vy - (2 * deltaWallPx.y) / overhang.overhangY, -1, 1) : 0;
+  return { x, y };
 }

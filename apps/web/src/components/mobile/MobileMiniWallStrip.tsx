@@ -1,16 +1,15 @@
 import type { Asset, Clip } from '@videowand/shared';
 import { assetFileUrl, assetVideoPosterUrl } from '../../api/client';
-import type { MobileScene } from '../../lib/mobileScenes';
 import { cn } from '../../lib/ui';
+import type { ActiveClips } from './useActiveClips';
 
 export interface MobileMiniWallStripProps {
-  activeScene: MobileScene | null;
+  /** Clips under the playhead (a wall clip shows on all three frames). */
+  activeClips: ActiveClips;
   assets: Asset[];
   focus: 1 | 2 | 3 | 'all';
   onSelectFocus: (next: 1 | 2 | 3 | 'all') => void;
   bezelPx: number;
-  /** Called when a monitor is tapped while the active scene spans the whole wall (taps are locked). */
-  onSelectBlockedMonitor?: () => void;
   /** Gesamt toggle: enters the zoomed-out overview or zooms back into the last monitor. */
   onToggleGesamt?: () => void;
 }
@@ -24,10 +23,8 @@ const CONNECTED_CROP: Record<1 | 2 | 3, string> = {
   3: 'object-right',
 };
 
-function clipForSlot(scene: MobileScene | null, slot: 1 | 2 | 3): Clip | null {
-  if (!scene) return null;
-  if (scene.mode === 'alle') return scene.clip;
-  return scene.clips[slot] ?? null;
+function clipForSlot(active: ActiveClips, slot: 1 | 2 | 3): Clip | null {
+  return active.alle ?? active[slot];
 }
 
 function thumbUrl(asset: Asset): string {
@@ -39,16 +36,15 @@ function thumbUrl(asset: Asset): string {
  * Doubles as the direct monitor switcher above the stage.
  */
 export function MobileMiniWallStrip({
-  activeScene,
+  activeClips,
   assets,
   focus,
   onSelectFocus,
   bezelPx,
-  onSelectBlockedMonitor,
   onToggleGesamt,
 }: MobileMiniWallStripProps) {
   const assetById = new Map(assets.map((a) => [a.id, a]));
-  const connected = activeScene?.mode === 'alle';
+  const connected = activeClips.alle !== null;
   const gap = Math.max(4, Math.min(10, Math.round(bezelPx / 12)));
   const focusBadge = focus === 'all' ? 'Wand' : `${focus}/3`;
 
@@ -70,7 +66,7 @@ export function MobileMiniWallStrip({
           />
         )}
         {SLOTS.map((slot) => {
-          const clip = clipForSlot(activeScene, slot);
+          const clip = clipForSlot(activeClips, slot);
           const asset = clip ? (assetById.get(clip.assetId) ?? null) : null;
           const isActive = focus === slot;
           const wallWide = focus === 'all';
@@ -81,18 +77,10 @@ export function MobileMiniWallStrip({
               type="button"
               aria-label={`Monitor ${slot}`}
               aria-pressed={isActive}
-              aria-disabled={connected || undefined}
-              onClick={() => {
-                if (connected) {
-                  onSelectBlockedMonitor?.();
-                  return;
-                }
-                onSelectFocus(slot);
-              }}
+              onClick={() => onSelectFocus(slot)}
               className={cn(
                 'flex h-11 min-w-[44px] touch-manipulation items-center justify-center rounded-md transition-colors',
-                isActive ? 'bg-white/[0.06]' : !connected && 'active:bg-white/[0.05]',
-                connected && 'cursor-default',
+                isActive ? 'bg-white/[0.06]' : 'active:bg-white/[0.05]',
               )}
             >
               <span

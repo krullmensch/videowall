@@ -4,8 +4,10 @@ import { cn } from '../../lib/ui';
 export interface MobileToolDockProps {
   activeSheet: 'media' | 'layout' | 'edit' | 'submit' | null;
   activeUploadCount: number;
-  activeSceneMode: 'monitors' | 'alle';
-  canEditScene: boolean;
+  /** Short placement hint next to "Layout" (e.g. "Wand", "1·2·3", "2"). */
+  layoutHint: string;
+  /** A clip is selected or under the playhead on the focused monitor. */
+  canEdit: boolean;
   onOpenMedia: () => void;
   onOpenLayout: () => void;
   onOpenEdit: () => void;
@@ -21,14 +23,12 @@ const DOCK_BUTTON =
 export function MobileToolDock({
   activeSheet,
   activeUploadCount,
-  activeSceneMode,
-  canEditScene,
+  layoutHint,
+  canEdit,
   onOpenMedia,
   onOpenLayout,
   onOpenEdit,
 }: MobileToolDockProps) {
-  const layoutHint = activeSceneMode === 'alle' ? 'Wand' : '1·2·3';
-
   return (
     <div className="grid shrink-0 grid-cols-3 items-center gap-2 border-t border-white/10 bg-black px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5">
       <button
@@ -77,7 +77,7 @@ export function MobileToolDock({
         <button
           type="button"
           onClick={onOpenEdit}
-          disabled={!canEditScene}
+          disabled={!canEdit}
           className={cn(
             DOCK_BUTTON,
             activeSheet === 'edit'

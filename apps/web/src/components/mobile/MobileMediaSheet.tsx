@@ -176,7 +176,7 @@ function MobileAssetTile({
   );
 }
 
-/** Bottom sheet to pick or upload the medium for the active scene slot. */
+/** Bottom sheet to pick or upload media; picks land at the playhead on the chosen track. */
 export function MobileMediaSheet({
   open,
   onOpenChange,
@@ -294,7 +294,7 @@ export function MobileMediaSheet({
           if (!nextOpen && !deleteBusy) setDeleteTarget(null);
         }}
         title="Medium löschen?"
-        description="Clips mit diesem Medium werden aus den Szenen entfernt."
+        description="Clips mit diesem Medium werden aus der Timeline entfernt."
         confirmLabel="Löschen"
         destructive
         busy={deleteBusy}
