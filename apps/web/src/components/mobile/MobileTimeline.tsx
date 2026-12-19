@@ -9,13 +9,13 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
-import { Minus, Pause, Play, Plus, Xmark } from 'iconoir-react';
+import { Menu, Minus, Pause, Play, Plus, Xmark } from 'iconoir-react';
 import { computeTimelineDuration, type Asset, type Clip, type ClipBereich, type Timeline } from '@videowand/shared';
 import { ClipFilmstrip } from '../ClipFilmstrip';
 import { useClockPlaying, useClockTime, type PlaybackClock } from '../../hooks/usePlaybackClock';
 import { collectSnapPoints, resolveDrop, snapTime } from '../../lib/timelineOps';
 import { cn } from '../../lib/ui';
-import { formatClockDuration } from './MobileTopBar';
+import { formatClockDuration } from '../../lib/timecode';
 
 export interface MobileTimelineProps {
   timeline: Timeline;
@@ -43,6 +43,7 @@ const DRAG_THRESHOLD_PX = 4;
 /** Scroll events keep coming after touchend (iOS momentum); the scrub ends after this quiet time. */
 const SCROLL_SETTLE_MS = 150;
 const SELECTION_COLOR = '#facc15';
+const GRIP_WIDTH = 32;
 
 const ms = (n: number) => Math.round(n * 1000) / 1000;
 const clampZoom = (pps: number) => Math.min(MAX_PX_PER_SEC, Math.max(MIN_PX_PER_SEC, pps));
@@ -51,7 +52,9 @@ const clampZoom = (pps: number) => Math.min(MAX_PX_PER_SEC, Math.max(MIN_PX_PER_
 interface TimelineActions {
   getClips(): readonly Clip[];
   getPlayhead(): number;
-  getScrollLeft(): number;
+  getScroller(): HTMLDivElement | null;
+  /** A grip/trim drag is running: pinch zoom must not start meanwhile. */
+  setGestureActive(active: boolean): void;
   select(clipId: string | null): void;
   move(clipId: string, desiredStart: number, bereich: ClipBereich): void;
   trim(clipId: string, edge: 'start' | 'end', t: number): void;
@@ -62,8 +65,9 @@ interface TimelineActions {
 function snapClipStart(raw: number, dauer: number, points: readonly number[], tolerance: number): number {
   const byStart = snapTime(raw, points, tolerance);
   const byEnd = snapTime(raw + dauer, points, tolerance) - dauer;
-  const dStart = byStart !== raw ? Math.abs(byStart - raw) : Infinity;
-  const dEnd = byEnd !== raw ? Math.abs(byEnd - raw) : Infinity;
+  // snapTime returns its input when nothing is in range, so a hit is a returned value that is a snap point.
+  const dStart = points.includes(byStart) ? Math.abs(byStart - raw) : Infinity;
+  const dEnd = points.includes(byEnd + dauer) ? Math.abs(byEnd - raw) : Infinity;
   const snapped = dEnd < dStart ? byEnd : dStart < Infinity ? byStart : raw;
   return ms(Math.max(0, snapped));
 }
@@ -194,29 +198,68 @@ interface DragPreview {
 const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, readOnly, actions }: ClipBlockProps) {
   const [drag, setDrag] = useState<DragPreview | null>(null);
   const dragRef = useRef<DragPreview | null>(null);
-  const suppressClickRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const gripRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => () => cleanupRef.current?.(), []);
+  useEffect(
+    () => () => {
+      if (!cleanupRef.current) return;
+      cleanupRef.current();
+      actions.setGestureActive(false);
+    },
+    [actions],
+  );
 
   const isWall = clip.bereich === 'alle';
   const lane: 1 | 2 | 3 = clip.bereich === 'alle' ? 1 : clip.bereich;
   const height = isWall ? LANE_HEIGHT * LANES.length : LANE_HEIGHT;
+  const leftPx = clip.start * pxPerSec;
   const widthPx = clip.dauer * pxPerSec;
   const isImage = asset?.typ === 'bild' && clip.inPunkt === undefined;
+  const editable = selected && !readOnly;
 
-  const onBodyPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    suppressClickRef.current = false;
-    // Unselected clips never move: leave the gesture to native scrolling.
-    if (readOnly || !selected || cleanupRef.current) return;
+  // Keep the grip inside the visible part of the clip (imperatively on scroll, no re-render).
+  useLayoutEffect(() => {
+    if (!editable) return;
+    const scroller = actions.getScroller();
+    const update = () => {
+      const grip = gripRef.current;
+      if (!grip || !scroller) return;
+      const viewLeft = scroller.scrollLeft - scroller.clientWidth / 2;
+      const viewRight = viewLeft + scroller.clientWidth;
+      const a = Math.max(leftPx, viewLeft);
+      const b = Math.min(leftPx + widthPx, viewRight);
+      const centre = a <= b ? (a + b) / 2 : viewRight < leftPx ? leftPx : leftPx + widthPx;
+      const margin = GRIP_WIDTH / 2 + (isImage ? 8 : 0);
+      const x =
+        widthPx <= 2 * margin ? widthPx / 2 : Math.min(widthPx - margin, Math.max(margin, centre - leftPx));
+      grip.style.left = `${x}px`;
+    };
+    update();
+    scroller?.addEventListener('scroll', update, { passive: true });
+    return () => scroller?.removeEventListener('scroll', update);
+  }, [editable, actions, leftPx, widthPx, isImage]);
+
+  const startGesture = (pointerId: number, onMove: (e: PointerEvent) => void, onEnd: (cancelled: boolean) => void) => {
+    actions.setGestureActive(true);
+    cleanupRef.current = trackPointer(pointerId, onMove, (_e, cancelled) => {
+      cleanupRef.current = null;
+      actions.setGestureActive(false);
+      onEnd(cancelled);
+    });
+  };
+
+  const onGripPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (!editable || cleanupRef.current) return;
     const x0 = e.clientX;
     const y0 = e.clientY;
-    const scroll0 = actions.getScrollLeft();
+    const scroll0 = actions.getScroller()?.scrollLeft ?? 0;
     let moved = false;
-    cleanupRef.current = trackPointer(
+    startGesture(
       e.pointerId,
       (ev) => {
-        const dx = ev.clientX - x0 + (actions.getScrollLeft() - scroll0);
+        const dx = ev.clientX - x0 + ((actions.getScroller()?.scrollLeft ?? 0) - scroll0);
         const dy = ev.clientY - y0;
         if (!moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
         moved = true;
@@ -230,14 +273,12 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
         dragRef.current = next;
         setDrag(next);
       },
-      (_ev, cancelled) => {
-        cleanupRef.current = null;
+      (cancelled) => {
         const last = dragRef.current;
         dragRef.current = null;
         setDrag(null);
-        if (!moved || !last) return;
-        suppressClickRef.current = true;
-        if (cancelled || (last.start === clip.start && last.bereich === clip.bereich)) return;
+        if (cancelled || !moved || !last) return;
+        if (last.start === clip.start && last.bereich === clip.bereich) return;
         actions.move(clip.id, last.start, last.bereich);
       },
     );
@@ -245,49 +286,42 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
 
   const onHandlePointerDown = (edge: 'start' | 'end') => (e: ReactPointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    if (readOnly || cleanupRef.current) return;
+    if (!editable || cleanupRef.current) return;
     const x0 = e.clientX;
-    const scroll0 = actions.getScrollLeft();
+    const scroll0 = actions.getScroller()?.scrollLeft ?? 0;
     const origin = edge === 'start' ? clip.start : clip.start + clip.dauer;
-    cleanupRef.current = trackPointer(
+    startGesture(
       e.pointerId,
       (ev) => {
-        const dx = ev.clientX - x0 + (actions.getScrollLeft() - scroll0);
+        const dx = ev.clientX - x0 + ((actions.getScroller()?.scrollLeft ?? 0) - scroll0);
         const points = collectSnapPoints(actions.getClips(), clip.id, actions.getPlayhead());
         const t = snapTime(origin + dx / pxPerSec, points, SNAP_PX / pxPerSec);
         actions.trim(clip.id, edge, ms(Math.max(0, t)));
       },
-      () => {
-        cleanupRef.current = null;
-      },
+      () => {},
     );
   };
 
   const offsetX = drag ? (drag.start - clip.start) * pxPerSec : 0;
   const offsetY = drag && !isWall && drag.bereich !== 'alle' ? (drag.bereich - lane) * LANE_HEIGHT : 0;
+  const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
 
   return (
     <div
       data-clip-id={clip.id}
       data-span={isWall ? '3' : '1'}
       data-invalid={drag?.invalid ? 'true' : undefined}
-      onPointerDown={onBodyPointerDown}
       onClick={(e) => {
         e.stopPropagation();
-        if (suppressClickRef.current) {
-          suppressClickRef.current = false;
-          return;
-        }
         actions.select(clip.id);
       }}
       className={cn('absolute select-none [-webkit-touch-callout:none]', selected ? 'z-10' : 'z-0', drag && 'z-20')}
       style={{
-        left: clip.start * pxPerSec,
+        left: leftPx,
         top: (lane - 1) * LANE_HEIGHT,
         width: widthPx,
         height,
         transform: drag ? `translate(${offsetX}px, ${offsetY}px)` : undefined,
-        touchAction: selected ? 'none' : undefined,
       }}
     >
       <div className="h-full overflow-hidden rounded-lg border border-black/40">
@@ -300,13 +334,26 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
           style={{ borderColor: drag?.invalid ? '#ef4444' : SELECTION_COLOR }}
         />
       )}
-      {selected && isImage && (
+      {editable && (
+        <button
+          ref={gripRef}
+          type="button"
+          aria-label="Clip verschieben"
+          onPointerDown={onGripPointerDown}
+          onClick={stop}
+          className="absolute top-1/2 z-30 flex h-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-black/40 text-black shadow"
+          style={{ width: GRIP_WIDTH, backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
+        >
+          <Menu className="size-3.5" aria-hidden="true" />
+        </button>
+      )}
+      {editable && isImage && (
         <>
           <button
             type="button"
             aria-label="Anfang trimmen"
             onPointerDown={onHandlePointerDown('start')}
-            onClick={(e) => e.stopPropagation()}
+            onClick={stop}
             className="absolute -left-3.5 top-0 flex h-full w-5 items-center justify-center rounded-l-md text-sm font-bold text-black"
             style={{ backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
           >
@@ -316,7 +363,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
             type="button"
             aria-label="Ende trimmen"
             onPointerDown={onHandlePointerDown('end')}
-            onClick={(e) => e.stopPropagation()}
+            onClick={stop}
             className="absolute -right-3.5 top-0 flex h-full w-5 items-center justify-center rounded-r-md text-sm font-bold text-black"
             style={{ backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
           >
@@ -324,11 +371,11 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
           </button>
         </>
       )}
-      {selected && (
+      {editable && (
         <button
           type="button"
           aria-label="Clip löschen"
-          onPointerDown={(e) => e.stopPropagation()}
+          onPointerDown={stop}
           onClick={(e) => {
             e.stopPropagation();
             actions.remove(clip.id);
@@ -384,6 +431,7 @@ function useScrollClockSync(
   clock: PlaybackClock,
   pxPerSec: number,
   latest: RefObject<MobileTimelineProps>,
+  pinchAnchorRef: RefObject<{ time: number; offset: number } | null>,
 ) {
   const pxRef = useRef(pxPerSec);
   pxRef.current = pxPerSec;
@@ -441,13 +489,20 @@ function useScrollClockSync(
     [clock, scrollToTime],
   );
 
-  // Zoom change: keep the playhead time under the centre line.
+  // Zoom change: buttons keep the playhead time under the centre line; a pinch keeps the time under
+  // the fingers there instead, and that scroll is a user scrub (it moves the centre-line time).
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
+    const anchor = pinchAnchorRef.current;
+    pinchAnchorRef.current = null;
+    if (anchor) {
+      el.scrollLeft = Math.max(0, anchor.time * pxPerSec - anchor.offset);
+      return;
+    }
     el.scrollLeft = clock.getTime() * pxPerSec;
     programmaticLeftRef.current = el.scrollLeft;
-  }, [clock, pxPerSec, scrollerRef]);
+  }, [clock, pxPerSec, scrollerRef, pinchAnchorRef]);
 
   useEffect(
     () => () => {
@@ -501,6 +556,9 @@ export function MobileTimeline(props: MobileTimelineProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const pxRef = useRef(pxPerSec);
   pxRef.current = pxPerSec;
+  const gestureActiveRef = useRef(false);
+  /** Set by a pinch: the zoom re-anchors so this time stays under the pinch centre. */
+  const pinchAnchorRef = useRef<{ time: number; offset: number } | null>(null);
   const duration = useMemo(() => computeTimelineDuration(timeline), [timeline]);
   const assetsById = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
 
@@ -509,7 +567,10 @@ export function MobileTimeline(props: MobileTimelineProps) {
       getClips: () => latest.current.timeline.clips,
       // The time under the centre line (the clock keeps running while a drag freezes the scroll).
       getPlayhead: () => (scrollerRef.current?.scrollLeft ?? 0) / pxRef.current,
-      getScrollLeft: () => scrollerRef.current?.scrollLeft ?? 0,
+      getScroller: () => scrollerRef.current,
+      setGestureActive: (active) => {
+        gestureActiveRef.current = active;
+      },
       select: (id) => {
         if (!latest.current.readOnly) latest.current.onSelectClip(id);
       },
@@ -526,50 +587,70 @@ export function MobileTimeline(props: MobileTimelineProps) {
     [],
   );
 
-  const { onScroll, fingerDown, fingerUp, restartSettle } = useScrollClockSync(scrollerRef, clock, pxPerSec, latest);
+  const { onScroll, fingerDown, fingerUp, restartSettle } = useScrollClockSync(
+    scrollerRef,
+    clock,
+    pxPerSec,
+    latest,
+    pinchAnchorRef,
+  );
 
-  // Two-pointer pinch zoom. Pointer ups/moves are tracked on window so ends outside the scroller are seen.
-  const pointersRef = useRef(new Map<number, number>());
-  const pinchRef = useRef<{ dist: number; pps: number } | null>(null);
-
+  // Two-finger pinch from TouchEvents: pointer events get cancelled by the native pan-x on iOS.
   useEffect(() => {
-    const pointers = pointersRef.current;
-    const spread = () => {
-      const [a, b] = [...pointers.values()];
-      return Math.abs(a - b);
+    const el = scrollerRef.current;
+    if (!el) return;
+    let pinch: { spread: number; pps: number; time: number } | null = null;
+    const geometry = (touches: TouchList) => {
+      const a = touches[0];
+      const b = touches[1];
+      const rect = el.getBoundingClientRect();
+      // Offset of the pinch centre from the centre line (= where scrollLeft / pps lies).
+      const offset = (a.clientX + b.clientX) / 2 - rect.left - el.clientWidth / 2;
+      return { spread: Math.abs(a.clientX - b.clientX), offset };
     };
-    const onMove = (e: PointerEvent) => {
-      if (!pointers.has(e.pointerId)) return;
-      pointers.set(e.pointerId, e.clientX);
-      const pinch = pinchRef.current;
-      if (!pinch || pointers.size !== 2 || pinch.dist <= 0) return;
-      setPxPerSec(clampZoom((pinch.pps * spread()) / pinch.dist));
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || gestureActiveRef.current) {
+        pinch = null;
+        return;
+      }
+      const { spread, offset } = geometry(e.touches);
+      pinch = { spread, pps: pxRef.current, time: (el.scrollLeft + offset) / pxRef.current };
     };
-    const onEnd = (e: PointerEvent) => {
-      if (!pointers.delete(e.pointerId)) return;
-      pinchRef.current = null;
-      if (e.pointerType !== 'touch' && pointers.size === 0) fingerUp();
+    const onMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      e.preventDefault();
+      if (!pinch || pinch.spread <= 0 || gestureActiveRef.current) return;
+      const { spread, offset } = geometry(e.touches);
+      const next = clampZoom((pinch.pps * spread) / pinch.spread);
+      if (next === pxRef.current) return;
+      pinchAnchorRef.current = { time: pinch.time, offset };
+      setPxPerSec(next);
     };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
+    const onEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinch = null;
+    };
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchmove', onMove, { passive: false });
+    el.addEventListener('touchend', onEnd);
+    el.addEventListener('touchcancel', onEnd);
     return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
+      el.removeEventListener('touchstart', onStart);
+      el.removeEventListener('touchmove', onMove);
+      el.removeEventListener('touchend', onEnd);
+      el.removeEventListener('touchcancel', onEnd);
     };
-  }, [fingerUp]);
+  }, []);
 
   const onScrollerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const pointers = pointersRef.current;
-    pointers.set(e.pointerId, e.clientX);
-    if (e.pointerType !== 'touch') fingerDown();
-    if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      pinchRef.current = { dist: Math.abs(a - b), pps: pxRef.current };
-    } else {
-      pinchRef.current = null;
-    }
+    if (e.pointerType === 'touch') return;
+    fingerDown();
+    const up = () => {
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      fingerUp();
+    };
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   const zoomOut = useCallback(() => setPxPerSec((p) => clampZoom(p / 2)), []);

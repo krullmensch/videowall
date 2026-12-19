@@ -2,6 +2,7 @@ import { HelpCircle, MoreHoriz } from 'iconoir-react';
 import { ActionMenu, type ActionMenuItem } from '../ui/ActionMenu';
 import type { SaveStatus } from '../../hooks/useStudioController';
 import { cn } from '../../lib/ui';
+import { formatClockDuration } from '../../lib/timecode';
 
 export interface MobileTopBarProps {
   totalDuration: number;
@@ -26,13 +27,8 @@ export interface MobileTopBarProps {
 
 const OVER_LIMIT_SECONDS = 60;
 
-/** `0:15` — minutes without padding, seconds always two digits (same format as the scene strip). */
-export function formatClockDuration(seconds: number): string {
-  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds + 1e-6 : 0));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
+/** Re-exported for existing importers; the implementation lives in `lib/timecode`. */
+export { formatClockDuration };
 
 /**
  * Pinned studio bar: menu on the left, duration + autosave in the middle, the single

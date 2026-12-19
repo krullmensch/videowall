@@ -31,6 +31,8 @@ function drag(target: Element, dx: number, dy = 0) {
   fire(window, 'pointerUp', { clientX: 100 + dx, clientY: 100 + dy });
 }
 
+const grip = () => screen.getByRole('button', { name: 'Clip verschieben' });
+
 let clock: PlaybackClock;
 
 function setup(overrides: Partial<MobileTimelineProps> = {}) {
@@ -90,50 +92,75 @@ describe('MobileTimeline', () => {
     expect(props.onSelectClip).toHaveBeenLastCalledWith(null);
   });
 
-  it('selected clip shows a yellow frame and a delete button', () => {
+  it('selected clip shows a yellow frame, a grip and a delete button', () => {
     const { props } = setup({ selectedClipId: 'a' });
     expect(screen.getByTestId('clip-selection-frame')).toBeInTheDocument();
+    expect(grip()).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clip löschen' }));
     expect(props.onDeleteClip).toHaveBeenCalledWith('a');
     expect(props.onSelectClip).not.toHaveBeenCalled();
   });
 
-  it('dragging an unselected clip never moves it', () => {
+  it('dragging an unselected clip never moves it (and it has no grip)', () => {
     const { clipEl, props } = setup({ selectedClipId: 'b' });
+    expect(clipEl('a').querySelector('[aria-label="Clip verschieben"]')).toBeNull();
     drag(clipEl('a'), 100);
     expect(props.onMoveClip).not.toHaveBeenCalled();
     expect(clipEl('a').style.transform).toBe('');
   });
 
-  it('dragging the selected image clip +100 px at 40 px/s moves it by 2.5 s', () => {
+  it('dragging the selected clip body scrolls natively and never moves it', () => {
     const { clipEl, props } = setup({ selectedClipId: 'a' });
     drag(clipEl('a'), 100);
+    expect(props.onMoveClip).not.toHaveBeenCalled();
+    expect(clipEl('a').style.transform).toBe('');
+  });
+
+  it('touch-action none only on the grip and the trim handles', () => {
+    const { clipEl } = setup({ selectedClipId: 'a' });
+    expect(clipEl('a').style.touchAction).not.toBe('none');
+    expect(grip().style.touchAction).toBe('none');
+    expect(screen.getByRole('button', { name: 'Anfang trimmen' }).style.touchAction).toBe('none');
+    expect(screen.getByRole('button', { name: 'Ende trimmen' }).style.touchAction).toBe('none');
+    expect(screen.getByTestId('timeline-scroller').style.touchAction).toBe('pan-x');
+  });
+
+  it('dragging the grip +100 px at 40 px/s moves the clip by 2.5 s', () => {
+    const { props } = setup({ selectedClipId: 'a' });
+    drag(grip(), 100);
     expect(props.onMoveClip).toHaveBeenCalledTimes(1);
     expect(props.onMoveClip).toHaveBeenCalledWith('a', 6.5, 1);
   });
 
   it('a drop 3 px from another clip edge snaps to it', () => {
-    const { clipEl, props } = setup({ selectedClipId: 'a' });
+    const { props } = setup({ selectedClipId: 'a' });
     // start 4 + 43 px / 40 = 5.075 -> 3 px from clip b's end (5)
-    drag(clipEl('a'), 43);
+    drag(grip(), 43);
     expect(props.onMoveClip).toHaveBeenCalledWith('a', 5, 1);
+  });
+
+  it('the dragged clip end also snaps (3 px before the wall clip start)', () => {
+    const { props } = setup({ selectedClipId: 'a' });
+    // end 6 + 157 px / 40 = 9.925 -> 3 px before clip c's start (10); start 7.925 is far from any point
+    drag(grip(), 157);
+    expect(props.onMoveClip).toHaveBeenCalledWith('a', 8, 1);
   });
 
   it('vertical drag changes the lane of monitor clips; wall clips stay on the wall', () => {
     const first = setup({ selectedClipId: 'a' });
-    drag(first.clipEl('a'), 100, 88);
+    drag(grip(), 100, 88);
     expect(first.props.onMoveClip).toHaveBeenCalledWith('a', 6.5, 3);
     first.unmount();
 
     const second = setup({ selectedClipId: 'c' });
-    drag(second.clipEl('c'), 100, 88);
+    drag(grip(), 100, 88);
     expect(second.props.onMoveClip).toHaveBeenCalledWith('c', 12.5, 'alle');
   });
 
   it('live drag preview turns red when the drop cannot be resolved', () => {
     const { clipEl } = setup({ selectedClipId: 'a' });
     const el = clipEl('a');
-    fire(el, 'pointerDown', { clientX: 100, clientY: 100 });
+    fire(grip(), 'pointerDown', { clientX: 100, clientY: 100 });
     // lane 2 at start 1 overlaps clip b; nothing free within 2 s
     fire(window, 'pointerMove', { clientX: -20, clientY: 144 });
     expect(el.dataset.invalid).toBe('true');
@@ -172,14 +199,32 @@ describe('MobileTimeline', () => {
     expect(clipEl('a').style.width).toBe('40px');
   });
 
-  it('two-pointer pinch zooms', () => {
+  it('two-finger touch pinch zooms, anchored at the pinch centre', () => {
     const { clipEl, scroller } = setup();
-    fire(scroller, 'pointerDown', { pointerId: 1, clientX: 100, clientY: 50 });
-    fire(scroller, 'pointerDown', { pointerId: 2, clientX: 200, clientY: 50 });
-    fire(scroller, 'pointerMove', { pointerId: 2, clientX: 300, clientY: 50 });
-    fire(scroller, 'pointerUp', { pointerId: 2, clientX: 300, clientY: 50 });
-    fire(scroller, 'pointerUp', { pointerId: 1, clientX: 100, clientY: 50 });
-    expect(clipEl('a').style.width).toBe('160px');
+    Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    // jsdom: rect.left 0, clientWidth 0 -> time under the centre (150 px) = 150 / 40 = 3.75 s
+    fireEvent.touchStart(scroller, { touches: [{ clientX: 100 }, { clientX: 200 }] });
+    const notPrevented = fireEvent.touchMove(scroller, { touches: [{ clientX: 0 }, { clientX: 300 }] });
+    expect(notPrevented).toBe(false);
+    fireEvent.touchEnd(scroller, { touches: [] });
+    expect(clipEl('a').style.width).toBe('240px');
+    // 3.75 s × 120 px/s - 150 px: the same time stays under the fingers
+    expect(scroller.scrollLeft).toBe(300);
+  });
+
+  it('single-finger touchmove is left to native scrolling', () => {
+    const { scroller } = setup();
+    fireEvent.touchStart(scroller, { touches: [{ clientX: 100 }] });
+    expect(fireEvent.touchMove(scroller, { touches: [{ clientX: 50 }] })).toBe(true);
+  });
+
+  it('pinch is ignored while a grip drag is running', () => {
+    const { clipEl, scroller } = setup({ selectedClipId: 'a' });
+    fire(grip(), 'pointerDown', { clientX: 100, clientY: 100 });
+    fireEvent.touchStart(scroller, { touches: [{ clientX: 100 }, { clientX: 200 }] });
+    fireEvent.touchMove(scroller, { touches: [{ clientX: 0 }, { clientX: 300 }] });
+    fire(window, 'pointerUp', { clientX: 100, clientY: 100 });
+    expect(clipEl('a').style.width).toBe('80px');
   });
 
   it('user scroll seeks the clock, pauses playback and reports the scrub once', async () => {
@@ -219,7 +264,8 @@ describe('MobileTimeline', () => {
     expect(pause).not.toHaveBeenCalled();
   });
 
-  it('stays paused after a user scrub settles (no resume outside a user gesture)', async () => {
+  it('stays paused after a user scrub settles (no resume outside a user gesture)', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { scroller } = setup();
     Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });
     vi.spyOn(clock, 'getPlaying').mockReturnValue(true);
@@ -228,32 +274,30 @@ describe('MobileTimeline', () => {
     scroller.scrollLeft = 80;
     fireEvent.scroll(scroller);
     fireEvent.touchEnd(scroller, { touches: [] });
-    await new Promise((r) => setTimeout(r, 250));
+    act(() => vi.advanceTimersByTime(200));
     expect(clock.getTime()).toBe(2);
     expect(play).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   it('dropping a clip back where it was does not report a move', () => {
-    const { clipEl, props } = setup({ selectedClipId: 'a' });
-    const el = clipEl('a');
-    fire(el, 'pointerDown', { clientX: 100, clientY: 100 });
+    const { props } = setup({ selectedClipId: 'a' });
+    fire(grip(), 'pointerDown', { clientX: 100, clientY: 100 });
     fire(window, 'pointerMove', { clientX: 140, clientY: 100 });
     fire(window, 'pointerMove', { clientX: 100, clientY: 100 });
     fire(window, 'pointerUp', { clientX: 100, clientY: 100 });
     expect(props.onMoveClip).not.toHaveBeenCalled();
   });
 
-  it('readOnly blocks every callback and playback', () => {
+  it('readOnly hides the edit controls and blocks every callback and playback', () => {
     const { clipEl, scroller, props } = setup({ selectedClipId: 'a', readOnly: true });
     Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    for (const name of ['Clip löschen', 'Clip verschieben', 'Anfang trimmen', 'Ende trimmen']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
     fireEvent.click(clipEl('b'));
     fireEvent.click(screen.getByTestId('timeline-lanes'));
-    fireEvent.click(screen.getByRole('button', { name: 'Clip löschen' }));
     drag(clipEl('a'), 100);
-    const end = screen.getByRole('button', { name: 'Ende trimmen' });
-    fire(end, 'pointerDown', { clientX: 100, clientY: 100 });
-    fire(window, 'pointerMove', { clientX: 140, clientY: 100 });
-    fire(window, 'pointerUp', { clientX: 140, clientY: 100 });
     fireEvent.click(screen.getByRole('button', { name: 'Abspielen' }));
     fireEvent.touchStart(scroller);
     scroller.scrollLeft = 80;
