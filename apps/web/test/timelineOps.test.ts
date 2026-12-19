@@ -282,3 +282,37 @@ describe('timelineOps: mobile clip edits', () => {
     expect(timeline.clips.find((c) => c.id === 'x')).toBeDefined();
   });
 });
+
+describe('timelineOps: mobile placement projection', () => {
+  const landscape = asset('l', 'bild', undefined, 1920, 1080);
+
+  it('placeAssets gives monitor-track clips projektion monitor, wall clips wand', () => {
+    expect(placeAssets(tl(), [landscape], 1, 0).timeline.clips[0]).toMatchObject({ bereich: 1, projektion: 'monitor' });
+    const sync = placeAssets(tl(), [landscape], 'sync', 0).timeline.clips;
+    expect(sync.map((c) => c.projektion)).toEqual(['monitor', 'monitor', 'monitor']);
+    expect(placeAssets(tl(), [landscape], 'alle', 0).timeline.clips[0]).toMatchObject({ projektion: 'wand' });
+  });
+
+  it('replaceWithSync uses projektion monitor and keeps the source framing', () => {
+    const t = tl(
+      clip('w', 'alle', 0, 5, {
+        assetId: 'l',
+        projektion: 'wand',
+        einpassung: 'einpassen',
+        drehung: 90,
+        versatz: { x: 0.3, y: -0.2 },
+      }),
+    );
+    const clips = replaceWithSync(t, 'w', landscape).timeline.clips;
+    expect(clips).toHaveLength(3);
+    for (const c of clips) {
+      expect(c).toMatchObject({ projektion: 'monitor', einpassung: 'einpassen', drehung: 90, versatz: { x: 0.3, y: -0.2 } });
+    }
+  });
+
+  it('replaceWithSync keeps the inPunkt of a video clip', () => {
+    const video = asset('v', 'video', 12.5);
+    const t = tl(clip('w', 'alle', 0, 10.5, { assetId: 'v', inPunkt: 2 }));
+    expect(replaceWithSync(t, 'w', video).timeline.clips.every((c) => c.inPunkt === 2)).toBe(true);
+  });
+});

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { computeTimelineDuration, type Asset, type Clip, type ClipBereich, type Timeline, type Versatz } from '@videowand/shared';
+import { computeTimelineDuration, videoLoopCycleDuration, type Asset, type Clip, type ClipBereich, type Timeline, type Versatz } from '@videowand/shared';
 import type { StudioController } from '../../hooks/useStudioController';
 import type { UploadQueue } from '../../hooks/useUploadQueue';
 import { usePlaybackClock, type PlaybackClock } from '../../hooks/usePlaybackClock';
 import {
   deleteClip,
   isPortraitAsset,
+  isSyncGroup,
   moveClip,
   placeAssets,
   replaceWithSync,
@@ -400,9 +401,12 @@ export function MobileStudio({
     const clip = timelineRef.current.clips.find((c) => c.id === clipId);
     const asset = clip ? assetById.get(clip.assetId) : undefined;
     if (!clip || !asset) return;
+    const cycle = videoLoopCycleDuration(clip, asset);
     const before = timelineRef.current;
-    // setVideoLoops only refuses when the longer clip would run into its neighbour.
-    if (commitTimeline((t) => setVideoLoops(t, clipId, asset, loops)) === before) {
+    const next = commitTimeline((t) => setVideoLoops(t, clipId, asset, loops));
+    // setVideoLoops only refuses a longer clip that would run into its neighbour.
+    const wantedLonger = cycle !== null && loops * cycle > clip.dauer + 0.001;
+    if (next === before && wantedLonger) {
       showToast({ id: 'mobile-loops-blocked', title: 'Kein Platz für einen weiteren Loop', durationMs: 3000 });
     }
   };
@@ -797,6 +801,7 @@ export function MobileStudio({
         onOpenChange={sheetOpenChange('layout')}
         target={target}
         clip={selectedClip}
+        clipIsSync={selectedClip ? isSyncGroup(controller.timeline.clips, selectedClip) : false}
         asset={selectedAsset}
         onChoose={handleLayoutChoice}
       />

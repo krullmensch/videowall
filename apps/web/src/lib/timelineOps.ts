@@ -141,6 +141,11 @@ function assetDauer(asset: Asset): number {
   return defaultAssetDuration(asset);
 }
 
+/** Mobile clips: a monitor track fits into its monitor, only wall clips span the wall. */
+function buildMobileClip(asset: Asset, bereich: ClipBereich, start: number, dauer: number): Clip {
+  return { ...buildDefaultClip(asset, bereich, start, dauer), projektion: bereich === 'alle' ? 'wand' : 'monitor' };
+}
+
 export function placeAssets(
   timeline: Timeline,
   assets: Asset[],
@@ -159,15 +164,15 @@ export function placeAssets(
     const dauer = assetDauer(asset);
     if (target === 'sync') {
       const start = findInsertStart(clips, 'alle', dauer, cursor);
-      for (const m of MONITORS) push(buildDefaultClip(asset, m, start, dauer));
+      for (const m of MONITORS) push(buildMobileClip(asset, m, start, dauer));
       cursor = start + dauer;
     } else if (target === 'alle') {
       const start = findInsertStart(clips, 'alle', dauer, cursor);
-      push(buildDefaultClip(asset, 'alle', start, dauer));
+      push(buildMobileClip(asset, 'alle', start, dauer));
       cursor = start + dauer;
     } else {
       const bereich = MONITORS[(target - 1 + i) % 3];
-      push(buildDefaultClip(asset, bereich, findInsertStart(clips, bereich, dauer, at), dauer));
+      push(buildMobileClip(asset, bereich, findInsertStart(clips, bereich, dauer, at), dauer));
     }
   });
   return { timeline: { ...timeline, clips }, placedClipIds };
@@ -273,7 +278,10 @@ export function switchClipBereich(timeline: Timeline, clipId: string, bereich: C
   return replaceClip(timeline, clipId, next);
 }
 
-/** Replaces a clip with the same asset on tracks 1, 2 and 3 at the clip's start and length. */
+/**
+ * Replaces a clip with the same asset on tracks 1, 2 and 3 at the clip's start and length,
+ * keeping its framing (Einpassung, Drehung, Versatz) and video in-point.
+ */
 export function replaceWithSync(
   timeline: Timeline,
   clipId: string,
@@ -283,7 +291,13 @@ export function replaceWithSync(
   if (!clip) return { timeline, placedClipIds: [] };
   const others = timeline.clips.filter((c) => c.id !== clipId);
   const start = findInsertStart(others, 'alle', clip.dauer, clip.start);
-  const placed = MONITORS.map((m) => buildDefaultClip(asset, m, start, clip.dauer));
+  const placed = MONITORS.map((m): Clip => {
+    const next: Clip = { ...buildMobileClip(asset, m, start, clip.dauer), einpassung: clip.einpassung };
+    if (clip.versatz) next.versatz = { ...clip.versatz };
+    if (clip.drehung !== undefined) next.drehung = clip.drehung;
+    if (clip.inPunkt !== undefined) next.inPunkt = clip.inPunkt;
+    return next;
+  });
   return { timeline: { ...timeline, clips: [...others, ...placed] }, placedClipIds: placed.map((c) => c.id) };
 }
 
@@ -320,4 +334,21 @@ export function applyPanDelta(
   const x = overhang.overhangX >= 1 ? clamp(vx - (2 * deltaWallPx.x) / overhang.overhangX, -1, 1) : 0;
   const y = overhang.overhangY >= 1 ? clamp(vy - (2 * deltaWallPx.y) / overhang.overhangY, -1, 1) : 0;
   return { x, y };
+}
+
+/** True when `clip` is part of a Synchron group: the same asset on tracks 1, 2 and 3 at the same start. */
+export function isSyncGroup(clips: readonly Clip[], clip: Clip): boolean {
+  if (clip.bereich === 'alle') return false;
+  return MONITORS.every((m) =>
+    clips.some((c) => c.bereich === m && c.assetId === clip.assetId && Math.abs(c.start - clip.start) < 1e-3),
+  );
+}
+
+/**
+ * Loop count the −/+ steps start from: a count within 0.01 of a whole number snaps to it
+ * (stored durations are ms-rounded, so `dauer / cycle` drifts slightly), otherwise null.
+ */
+export function wholeLoopCount(rawLoops: number): number | null {
+  const nearest = Math.round(rawLoops);
+  return nearest >= 1 && Math.abs(rawLoops - nearest) < 0.01 ? nearest : null;
 }

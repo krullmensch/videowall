@@ -5,7 +5,7 @@ import {
   type Clip,
 } from '@videowand/shared';
 import { cn, ui } from '../../lib/ui';
-import { computeClipPanOverhang, stepRotation90, videoLoopCount } from '../../lib/timelineOps';
+import { computeClipPanOverhang, stepRotation90, videoLoopCount, wholeLoopCount } from '../../lib/timelineOps';
 import { MobileBottomSheet } from './MobileBottomSheet';
 
 export interface MobileEditSheetProps {
@@ -21,8 +21,6 @@ export interface MobileEditSheetProps {
   onOpenLayout: () => void;
   onDeleteClip: (clipId: string) => void;
 }
-
-const LOOP_EPS = 1e-6;
 
 function formatSeconds(value: number): string {
   return `${value.toFixed(1).replace('.', ',')} s`;
@@ -60,6 +58,11 @@ export function MobileEditSheet({
   const cycle = clip && asset ? videoLoopCycleDuration(clip, asset) : null;
   const loops = clip && asset && cycle !== null ? videoLoopCount(clip, asset) : null;
   const rawLoops = clip && cycle !== null ? clip.dauer / cycle : null;
+  // Whole counts step by one; a desktop length in between (× 1,4) first snaps to 1 / 2.
+  const whole = rawLoops !== null ? wholeLoopCount(rawLoops) : null;
+  const moreLoops = rawLoops === null ? 1 : whole !== null ? whole + 1 : Math.floor(rawLoops) + 1;
+  const fewerLoops = rawLoops === null ? 1 : Math.max(1, whole !== null ? whole - 1 : Math.ceil(rawLoops) - 1);
+  const canFewer = rawLoops !== null && (whole ?? rawLoops) > 1;
   const isImage = asset?.typ === 'bild';
 
   const panInfo = clip && asset ? computeClipPanOverhang(clip, asset, bezelPx) : null;
@@ -102,8 +105,8 @@ export function MobileEditSheet({
                 <button
                   type="button"
                   aria-label="Weniger Loops"
-                  disabled={rawLoops <= 1 + LOOP_EPS}
-                  onClick={() => onSetLoops(clip.id, Math.max(1, Math.ceil(rawLoops - LOOP_EPS) - 1))}
+                  disabled={!canFewer}
+                  onClick={() => onSetLoops(clip.id, fewerLoops)}
                   className={STEP_BUTTON}
                 >
                   −
@@ -114,7 +117,7 @@ export function MobileEditSheet({
                 <button
                   type="button"
                   aria-label="Mehr Loops"
-                  onClick={() => onSetLoops(clip.id, Math.floor(rawLoops + LOOP_EPS) + 1)}
+                  onClick={() => onSetLoops(clip.id, moreLoops)}
                   className={STEP_BUTTON}
                 >
                   +

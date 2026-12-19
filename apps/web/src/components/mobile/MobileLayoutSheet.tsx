@@ -15,6 +15,8 @@ export interface MobileLayoutSheetProps {
   /** Selected clip: a choice converts it. Without a selection the choice only sets the target. */
   clip: Clip | null;
   asset: Asset | null;
+  /** The selected clip belongs to a Synchron group (same asset on 1·2·3 at the same start). */
+  clipIsSync?: boolean;
   onChoose: (choice: PlacementTarget) => void;
 }
 
@@ -182,9 +184,17 @@ function placementLabel(choice: PlacementTarget): string {
 }
 
 /** Bottom sheet: monitor / whole wall / synchronous layout for the selected clip or the next medium. */
-export function MobileLayoutSheet({ open, onOpenChange, target, clip, asset, onChoose }: MobileLayoutSheetProps) {
+export function MobileLayoutSheet({
+  open,
+  onOpenChange,
+  target,
+  clip,
+  asset,
+  clipIsSync = false,
+  onChoose,
+}: MobileLayoutSheetProps) {
   const subject = clip && asset ? { clip, asset } : null;
-  const current: PlacementTarget = subject ? subject.clip.bereich : target;
+  const current: PlacementTarget = subject ? (clipIsSync ? 'sync' : subject.clip.bereich) : target;
   const choose = (choice: PlacementTarget) => {
     onChoose(choice);
     onOpenChange(false);

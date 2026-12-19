@@ -639,6 +639,30 @@ describe('MobileStudio', () => {
       expect(lastPatchedClips()[0]).toMatchObject({ id: 'v-1', dauer: 25 });
     });
 
+    it('steps loops reliably for a cycle that does not round to whole milliseconds (1 → 3 → 2)', async () => {
+      const video: Asset = { ...SAMPLE_ASSET, id: 'video-1', originalName: 'clip.mp4', typ: 'video', mimeType: 'video/mp4', dauer: 12.345678 };
+      const videoClip: Clip = { ...SAMPLE_CLIP, id: 'v-1', assetId: video.id, dauer: 12.345678, inPunkt: 0 };
+      const draft = makeDraft({ timeline: { version: 1, clips: [videoClip] }, dauer: 12.345678 });
+      vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: draft, assets: [video] } as BeitragDetailResponse);
+      vi.mocked(api.updateBeitrag).mockResolvedValue({ beitrag: draft, assets: [video] } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
+
+      await user.click(within(dialog).getByRole('button', { name: 'Mehr Loops' }));
+      expect(within(dialog).getByText('× 2')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Mehr Loops' }));
+      expect(within(dialog).getByText('× 3')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Weniger Loops' }));
+      expect(within(dialog).getByText('× 2')).toBeInTheDocument();
+      expect(screen.queryByText('Kein Platz für einen weiteren Loop')).not.toBeInTheDocument();
+
+      await waitFor(() => expect(lastPatchedClips()[0]?.dauer).toBe(24.691), { timeout: 3000 });
+    });
+
     it('hides the loops stepper for a video whose length is still unknown', async () => {
       const probing: Asset = { ...SAMPLE_ASSET, id: 'video-1', originalName: 'neu.mp4', typ: 'video', mimeType: 'video/mp4', dauer: undefined };
       const videoClip: Clip = { ...SAMPLE_CLIP, id: 'v-1', assetId: probing.id, dauer: 10, inPunkt: 0 };
@@ -746,6 +770,26 @@ describe('MobileStudio', () => {
       // The placement target stays Synchron for the next medium.
       await user.click(screen.getByRole('button', { name: 'Medien' }));
       expect(await screen.findByRole('dialog', { name: /Medium für Monitor 1·2·3 \(synchron\)/ })).toBeInTheDocument();
+    });
+
+    it('highlights Synchron in Layout for a clip of a 1·2·3 group', async () => {
+      const draft = makeDraft({
+        timeline: {
+          version: 1,
+          clips: ([1, 2, 3] as const).map((slot) => ({ ...SAMPLE_CLIP, id: `s-${slot}`, bereich: slot })),
+        },
+        dauer: 10,
+      });
+      vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: draft, assets: [SAMPLE_ASSET] } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('s-2'));
+      await user.click(screen.getByRole('button', { name: /Layout/ }));
+      const layout = await screen.findByRole('dialog', { name: /Layout/ });
+      expect(within(layout).getByRole('button', { name: /Synchron auf 1·2·3/ })).toHaveAttribute('aria-pressed', 'true');
+      expect(within(layout).getByRole('button', { name: 'Monitor 2' })).toHaveAttribute('aria-pressed', 'false');
     });
 
     it('switches the selected clip to the whole wall via Layout', async () => {
