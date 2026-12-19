@@ -573,4 +573,131 @@ describe('TimelineEditor', () => {
       expect(container.querySelector('[data-tour="timeline"]')).not.toBeNull();
     });
   });
+
+  describe('Undo/Redo-Buttons und Tastenkürzel', () => {
+    function UndoHarness({
+      initial = empty,
+      assets = [],
+      selectedClipId,
+      onUndo,
+      onRedo,
+      canUndo = false,
+      canRedo = false,
+    }: {
+      initial?: Timeline;
+      assets?: Asset[];
+      selectedClipId?: string | null;
+      onUndo: () => void;
+      onRedo: () => void;
+      canUndo?: boolean;
+      canRedo?: boolean;
+    }) {
+      const [timeline, setTimeline] = useState<Timeline>(initial);
+      return (
+        <TimelineEditor
+          timeline={timeline}
+          assets={assets}
+          bezelPx={99}
+          selectedClipId={selectedClipId}
+          onChange={setTimeline}
+          onUndo={onUndo}
+          onRedo={onRedo}
+          canUndo={canUndo}
+          canRedo={canRedo}
+        />
+      );
+    }
+
+    it('zeigt keine Undo/Redo-Buttons ohne onUndo/onRedo', () => {
+      render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+      expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Wiederholen' })).toBeNull();
+    });
+
+    it('aktiviert Undo/Redo je nach Verlauf und ruft die Handler auf', async () => {
+      const onUndo = vi.fn();
+      const onRedo = vi.fn();
+      const user = userEvent.setup();
+      const { rerender } = render(<UndoHarness onUndo={onUndo} onRedo={onRedo} />);
+
+      expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Wiederholen' })).toBeDisabled();
+
+      rerender(<UndoHarness onUndo={onUndo} onRedo={onRedo} canUndo canRedo />);
+      await user.click(screen.getByRole('button', { name: 'Rückgängig' }));
+      expect(onUndo).toHaveBeenCalledTimes(1);
+      expect(onRedo).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Wiederholen' }));
+      expect(onRedo).toHaveBeenCalledTimes(1);
+    });
+
+    it('führt Cmd/Ctrl+Z als Undo und mit Shift als Redo aus (mit preventDefault)', () => {
+      const onUndo = vi.fn();
+      const onRedo = vi.fn();
+      render(<UndoHarness onUndo={onUndo} onRedo={onRedo} canUndo canRedo />);
+
+      // preventDefault wird aufgerufen -> dispatchEvent gibt false zurück
+      expect(fireEvent.keyDown(window, { key: 'z', metaKey: true })).toBe(false);
+      expect(onUndo).toHaveBeenCalledTimes(1);
+      expect(fireEvent.keyDown(window, { key: 'Z', metaKey: true, shiftKey: true })).toBe(false);
+      expect(onRedo).toHaveBeenCalledTimes(1);
+      expect(fireEvent.keyDown(window, { key: 'z', ctrlKey: true })).toBe(false);
+      expect(onUndo).toHaveBeenCalledTimes(2);
+      expect(fireEvent.keyDown(window, { key: 'Z', ctrlKey: true, shiftKey: true })).toBe(false);
+      expect(onRedo).toHaveBeenCalledTimes(2);
+
+      // Ohne Meta-/Strg-Strang greift das Kürzel nicht.
+      fireEvent.keyDown(window, { key: 'z' });
+      fireEvent.keyDown(window, { key: 'z', shiftKey: true });
+      expect(onUndo).toHaveBeenCalledTimes(2);
+      expect(onRedo).toHaveBeenCalledTimes(2);
+
+      // Ein anderes Zeichen mit Strg bleibt unberührt.
+      expect(fireEvent.keyDown(window, { key: 's', metaKey: true })).toBe(true);
+      expect(onUndo).toHaveBeenCalledTimes(2);
+      expect(onRedo).toHaveBeenCalledTimes(2);
+    });
+
+    it('ignoriert Cmd+Z, wenn der Fokus in einem Eingabefeld liegt', () => {
+      const onUndo = vi.fn();
+      const onRedo = vi.fn();
+      const oneClip: Timeline = {
+        version: 1,
+        clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen' }],
+      };
+      render(
+        <UndoHarness
+          initial={oneClip}
+          assets={[asset('a1')]}
+          selectedClipId="c1"
+          onUndo={onUndo}
+          onRedo={onRedo}
+          canUndo
+        />,
+      );
+
+      const input = screen.getByLabelText('Startzeit (Sekunden)') as HTMLInputElement;
+      input.focus();
+      // Eingabefeld hat Fokus: das Kürzel wird ignoriert, kein preventDefault (-> true)
+      expect(fireEvent.keyDown(input, { key: 'z', metaKey: true })).toBe(true);
+      expect(onUndo).not.toHaveBeenCalled();
+      expect(onRedo).not.toHaveBeenCalled();
+    });
+
+    it('blendet die Buttons im Lesemodus aus', () => {
+      render(
+        <TimelineEditor
+          timeline={empty}
+          assets={[]}
+          bezelPx={99}
+          readOnly
+          onUndo={vi.fn()}
+          onRedo={vi.fn()}
+          canUndo
+        />,
+      );
+      expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Wiederholen' })).toBeNull();
+    });
+  });
 });

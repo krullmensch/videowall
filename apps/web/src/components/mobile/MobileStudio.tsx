@@ -624,6 +624,10 @@ export function MobileStudio({
       isStatusPageDraft={isStatusPageDraft}
       onOpenHelp={() => openSheet('help')}
       onStartTutorial={handleStartTutorial}
+      onUndo={tourActive ? undefined : controller.undo}
+      onRedo={tourActive ? undefined : controller.redo}
+      canUndo={tourActive ? false : controller.canUndo}
+      canRedo={tourActive ? false : controller.canRedo}
     />
   );
 

@@ -323,6 +323,10 @@ export function UploadPage() {
             onClearExternalConflict={() => setInspectorConflict(null)}
             compactMobile
             onChange={tourActive ? undefined : setTimeline}
+            onUndo={tourActive ? undefined : controller.undo}
+            onRedo={tourActive ? undefined : controller.redo}
+            canUndo={tourActive ? false : controller.canUndo}
+            canRedo={tourActive ? false : controller.canRedo}
           />
         </section>
 

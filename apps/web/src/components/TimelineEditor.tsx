@@ -40,6 +40,7 @@ import {
   PauseSolid,
   PlaySolid,
   Plus,
+  Redo,
   Repeat,
   SkipPrev,
   Trash,
@@ -67,6 +68,11 @@ export interface TimelineEditorProps {
   onClearExternalConflict?: () => void;
   compactMobile?: boolean;
   onChange?: (next: Timeline) => void;
+  /** Undo/Redo des Studio-Controllers; ohne beide Handler keine Buttons und kein Tastenkürzel. */
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
   /** Steuert die Wiedergabe von außen (z. B. Tutorial); reagiert nur auf Wertwechsel. */
   playbackCommand?: 'play-from-start' | 'stop' | null;
 }
@@ -675,6 +681,10 @@ export function TimelineEditor({
   onClearExternalConflict,
   compactMobile = false,
   onChange,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
   playbackCommand,
 }: TimelineEditorProps) {
   const [uncontrolledSelectedId, setUncontrolledSelectedId] = useState<string | null>(null);
@@ -1050,6 +1060,19 @@ export function TimelineEditor({
   // --- Global Keyboard Shortcuts ---
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Cmd/Ctrl+Z (mit Shift: Redo) greift überall, außer beim Tippen in Eingabefeldern.
+      if (onUndo && onRedo && !readOnly && (e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) {
+        const active = document.activeElement as HTMLElement | null;
+        const typing = Boolean(
+          active && (active.isContentEditable || active.matches('input, textarea, select')),
+        );
+        if (!typing) {
+          e.preventDefault();
+          if (e.shiftKey) onRedo();
+          else onUndo();
+        }
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const active = document.activeElement as HTMLElement | null;
       if (
@@ -1117,7 +1140,7 @@ export function TimelineEditor({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [assetMap, playback, readOnly, removeSelected, selectedClip, setSelectedClipId, total, updateClip]);
+  }, [assetMap, onRedo, onUndo, playback, readOnly, removeSelected, selectedClip, setSelectedClipId, total, updateClip]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1238,6 +1261,32 @@ export function TimelineEditor({
           </span>
 
           <div className="flex-1" />
+
+          {onUndo && onRedo && !readOnly && (
+            <>
+              <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
+              <button
+                type="button"
+                className={ui.icon}
+                aria-label="Rückgängig"
+                title="Rückgängig (Cmd/Ctrl+Z)"
+                disabled={!canUndo}
+                onClick={onUndo}
+              >
+                <Undo className="size-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={ui.icon}
+                aria-label="Wiederholen"
+                title="Wiederholen (Cmd/Ctrl+Shift+Z)"
+                disabled={!canRedo}
+                onClick={onRedo}
+              >
+                <Redo className="size-4" aria-hidden="true" />
+              </button>
+            </>
+          )}
 
           <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
           <button

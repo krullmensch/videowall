@@ -598,15 +598,30 @@ describe('MobileStudio', () => {
       await user.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
+      // Vor jeder Bearbeitung: Rückgängig in der Top-Bar ist deaktiviert.
+      expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Wiederholen' })).toBeDisabled();
+
       await user.click(clipEl('clip-1'));
       await user.click(screen.getByRole('button', { name: 'Clip löschen' }));
       expect(document.querySelector('[data-clip-id="clip-1"]')).toBeNull();
       expect(controllerRef.current!.timeline.clips).toEqual([]);
-      expect(screen.queryByRole('button', { name: 'Rückgängig' })).not.toBeInTheDocument();
 
-      act(() => controllerRef.current!.undo());
+      // Nach dem Löschen: Rückgängig ist aktiv und stellt den Clip über die Top-Bar wieder her.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeEnabled());
+      await user.click(screen.getByRole('button', { name: 'Rückgängig' }));
       expect(clipEl('clip-1')).toBeInTheDocument();
       expect(controllerRef.current!.timeline.clips).toEqual([SAMPLE_CLIP]);
+
+      // Der Undo-Button macht den gelöschten Clip wieder rückgängig (Redo danach).
+      await user.click(clipEl('clip-1'));
+      await user.click(screen.getByRole('button', { name: 'Clip löschen' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeEnabled());
+      await user.click(screen.getByRole('button', { name: 'Rückgängig' }));
+      expect(clipEl('clip-1')).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Wiederholen' })).toBeEnabled());
+      await user.click(screen.getByRole('button', { name: 'Wiederholen' }));
+      expect(document.querySelector('[data-clip-id="clip-1"]')).toBeNull();
     });
 
     it('steps a 12.5 s video clip to 2 loops (dauer 25) via the edit sheet', async () => {

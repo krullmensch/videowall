@@ -544,6 +544,10 @@ export function StatusPage() {
               externalConflict={inspectorConflict}
               onClearExternalConflict={() => setInspectorConflict(null)}
               onChange={setTimeline}
+              onUndo={controller.undo}
+              onRedo={controller.redo}
+              canUndo={controller.canUndo}
+              canRedo={controller.canRedo}
             />
           </section>
 

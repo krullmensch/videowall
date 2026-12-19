@@ -1,4 +1,4 @@
-import { HelpCircle, MoreHoriz } from 'iconoir-react';
+import { HelpCircle, MoreHoriz, Redo, Undo } from 'iconoir-react';
 import { ActionMenu, type ActionMenuItem } from '../ui/ActionMenu';
 import type { SaveStatus } from '../../hooks/useStudioController';
 import { cn } from '../../lib/ui';
@@ -23,6 +23,11 @@ export interface MobileTopBarProps {
   isStatusPageDraft?: boolean;
   onOpenHelp?: () => void;
   onStartTutorial?: () => void;
+  /** Undo/Redo des Studio-Controllers; weggelassen (z. B. Tutorial), wenn nicht nutzbar. */
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
 const OVER_LIMIT_SECONDS = 60;
@@ -52,6 +57,10 @@ export function MobileTopBar({
   isStatusPageDraft = false,
   onOpenHelp,
   onStartTutorial,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
 }: MobileTopBarProps) {
   const items: ActionMenuItem[] = [];
   if (onOpenHelp) items.push({ id: 'help', label: 'Kurzhilfe', onSelect: onOpenHelp });
@@ -96,6 +105,30 @@ export function MobileTopBar({
             >
               <HelpCircle className="size-5" aria-hidden="true" />
             </button>
+          )}
+          {onUndo && onRedo && (
+            <>
+              <button
+                type="button"
+                onClick={onUndo}
+                disabled={!canUndo}
+                aria-label="Rückgängig"
+                title="Rückgängig"
+                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 disabled:pointer-events-none disabled:opacity-40"
+              >
+                <Undo className="size-5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={onRedo}
+                disabled={!canRedo}
+                aria-label="Wiederholen"
+                title="Wiederholen"
+                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 disabled:pointer-events-none disabled:opacity-40"
+              >
+                <Redo className="size-5" aria-hidden="true" />
+              </button>
+            </>
           )}
         </div>
 
