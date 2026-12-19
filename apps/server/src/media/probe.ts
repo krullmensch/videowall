@@ -139,7 +139,6 @@ export function createFfprobeProber(ffprobeBin = 'ffprobe'): MediaProber {
       let breite = v.width!;
       let hoehe = v.height!;
       const rot = rotationOf(v);
-      if (rot === 90 || rot === 270) [breite, hoehe] = [hoehe, breite];
 
       const formatName = out.format?.format_name ?? '';
       const ext = extname(originalName ?? filePath).toLowerCase();
@@ -149,10 +148,12 @@ export function createFfprobeProber(ffprobeBin = 'ffprobe'): MediaProber {
         (IMAGE_CODECS.includes(v.codec_name ?? '') && (v.nb_frames === '1' || duration === undefined));
       if (isImage) {
         // Browsers and ffmpeg auto-rotate stills; report display dimensions (EXIF 5-8 = 90/270 deg).
+        // Stills ignore ffprobe rotation data entirely so the swap happens exactly once.
         if (v.codec_name === 'mjpeg' && readJpegExifOrientation(filePath) >= 5) [breite, hoehe] = [hoehe, breite];
         return { typ: 'bild', breite, hoehe, dauer: undefined, mimeType: imageMime(v.codec_name, ext) };
       }
       if (duration === undefined) throw new UnsupportedMediaError(MSG);
+      if (rot === 90 || rot === 270) [breite, hoehe] = [hoehe, breite];
       return {
         typ: 'video',
         breite,

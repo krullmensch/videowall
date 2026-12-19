@@ -9,6 +9,7 @@ const MIGRATION_KEY = 'migration.exifOrientation.v1';
 export async function runOrientationBackfill(ctx: AppContext): Promise<{ fixed: number }> {
   if (ctx.einstellungen.isMigrationDone(MIGRATION_KEY)) return { fixed: 0 };
   let fixed = 0;
+  let failed = 0;
   for (const asset of ctx.beitraege.listImageAssets()) {
     if (asset.mimeType !== 'image/jpeg') continue;
     try {
@@ -18,9 +19,10 @@ export async function runOrientationBackfill(ctx: AppContext): Promise<{ fixed: 
         fixed++;
       }
     } catch {
-      // Missing or unreadable file: leave the stored dimensions untouched.
+      failed++; // dimensions stay untouched; the next start retries
     }
   }
-  ctx.einstellungen.markMigrationDone(MIGRATION_KEY);
+  ctx.log?.(`EXIF-Backfill: ${fixed} korrigiert, ${failed} übersprungen.`);
+  if (failed === 0) ctx.einstellungen.markMigrationDone(MIGRATION_KEY);
   return { fixed };
 }
