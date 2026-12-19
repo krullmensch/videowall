@@ -1,9 +1,11 @@
+import { closeSync, openSync, readSync } from 'node:fs';
 import {
   canvasSize,
   computeTimelineDuration,
   computeVideoLoopSegments,
   isVideoClipLooped,
   monitorRects,
+  readJpegExifOrientation,
   resolveClipLayout,
   type Asset,
   type Clip,
@@ -16,9 +18,38 @@ export interface BeitragFilterPlanResult {
   durationSec: number;
 }
 
-function buildClipInput(clip: Clip, asset: Asset, path: string, fps: number): string[] {
+const ORIENTATION_FILTERS: Record<number, string> = {
+  2: 'hflip',
+  3: 'hflip,vflip',
+  4: 'vflip',
+  5: 'transpose=0',
+  6: 'transpose=1',
+  7: 'transpose=3',
+  8: 'transpose=2',
+};
+
+/** EXIF orientation of a JPEG still (1 for everything else / unreadable); reads only the file header. */
+function stillOrientation(asset: Asset, path: string): number {
+  if (asset.typ !== 'bild') return 1;
+  if (asset.mimeType !== 'image/jpeg' && !/\.jpe?g$/i.test(path)) return 1;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const buf = Buffer.alloc(128 * 1024);
+    const len = readSync(fd, buf, 0, buf.length, 0);
+    return readJpegExifOrientation(buf.subarray(0, len));
+  } catch {
+    return 1;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function buildClipInput(clip: Clip, asset: Asset, path: string, fps: number, orientation: number): string[] {
   if (asset.typ === 'bild') {
-    return ['-loop', '1', '-framerate', String(fps), '-t', clip.dauer.toFixed(3), '-i', path];
+    // Autorotate is pinned off (`-noautorotate`: `-autorotate 0` would swallow "0" as an output file); the orientation is applied explicitly in the filter chain instead.
+    const rotate = orientation > 1 ? ['-noautorotate'] : [];
+    return [...rotate, '-loop', '1', '-framerate', String(fps), '-t', clip.dauer.toFixed(3), '-i', path];
   }
   const inPunkt = Math.max(0, clip.inPunkt ?? 0);
   return ['-ss', inPunkt.toFixed(3), '-t', clip.dauer.toFixed(3), '-i', path];
@@ -94,6 +125,7 @@ export function buildBeitragFilterPlan(
     const inPunkt = Math.max(0, clip.inPunkt ?? 0);
     let sourceLabel: string;
     let clipPrefixFilters: string[] = [];
+    const orientation = stillOrientation(asset, path);
 
     if (asset.typ === 'video' && isVideoClipLooped(clip, asset)) {
       if (inPunkt <= 0.001) {
@@ -114,7 +146,7 @@ export function buildBeitragFilterPlan(
         clipPrefixFilters.push(`${segLabels.join('')}concat=n=${segments.length}:v=1:a=0${sourceLabel}`);
       }
     } else {
-      inputs.push(buildClipInput(clip, asset, path, job.fps));
+      inputs.push(buildClipInput(clip, asset, path, job.fps, orientation));
       sourceLabel = `[${inputIdx}:v]`;
       inputIdx += 1;
     }
@@ -122,7 +154,11 @@ export function buildBeitragFilterPlan(
     const cropX = ox - destLeft;
     const cropY = oy - destTop;
     // Convert clip to rgba right after scale so odd dimensions / crop offsets never trigger yuv420p alignment errors.
-    const filters = [`${sourceLabel}scale=${scaledW}:${scaledH}`, 'format=rgba'];
+    const orientFilter = ORIENTATION_FILTERS[orientation];
+    const filters = [
+      `${sourceLabel}${orientFilter ? `${orientFilter},` : ''}scale=${scaledW}:${scaledH}`,
+      'format=rgba',
+    ];
     if (rotated) {
       // Transparent fill so the uncovered corners show the layers below (black wall background by default).
       filters.push(`rotate=a=${rad.toFixed(6)}:ow=${boxW}:oh=${boxH}:c=black@0`);

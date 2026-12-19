@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { extname } from 'node:path';
 import { promisify } from 'node:util';
-import type { AssetTyp } from '@videowand/shared';
+import { readJpegExifOrientation, type AssetTyp } from '@videowand/shared';
 
 const execFileAsync = promisify(execFile);
 
@@ -55,42 +55,14 @@ function rotationOf(s: FfStream): number {
   return Number.isFinite(n) ? ((Math.round(n) % 360) + 360) % 360 : 0;
 }
 
-/**
- * EXIF Orientation (1-8) of a JPEG, or 1 when absent/unreadable. ffprobe exposes no
- * orientation for stills, so the APP1 segment is parsed directly.
- */
-export function readJpegExifOrientation(filePath: string): number {
+/** EXIF Orientation (1-8) of a JPEG file, or 1 when absent/unreadable. */
+export function readJpegExifOrientationFromFile(filePath: string): number {
   let fd: number | undefined;
   try {
     fd = openSync(filePath, 'r');
     const buf = Buffer.alloc(128 * 1024);
     const len = readSync(fd, buf, 0, buf.length, 0);
-    if (len < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return 1;
-    let pos = 2;
-    while (pos + 4 <= len && buf[pos] === 0xff) {
-      const marker = buf[pos + 1];
-      if (marker === 0xda || marker === 0xd9) break;
-      const size = buf.readUInt16BE(pos + 2);
-      if (marker === 0xe1 && buf.toString('latin1', pos + 4, pos + 10) === 'Exif\0\0') {
-        const tiff = pos + 10;
-        const le = buf.toString('latin1', tiff, tiff + 2) === 'II';
-        const u16 = (o: number): number => (le ? buf.readUInt16LE(o) : buf.readUInt16BE(o));
-        const u32 = (o: number): number => (le ? buf.readUInt32LE(o) : buf.readUInt32BE(o));
-        const ifd = tiff + u32(tiff + 4);
-        const count = u16(ifd);
-        for (let i = 0; i < count; i++) {
-          const entry = ifd + 2 + i * 12;
-          if (entry + 12 > len) break;
-          if (u16(entry) === 0x0112) {
-            const value = u16(entry + 8);
-            return value >= 1 && value <= 8 ? value : 1;
-          }
-        }
-        return 1;
-      }
-      pos += 2 + size;
-    }
-    return 1;
+    return readJpegExifOrientation(buf.subarray(0, len));
   } catch {
     return 1;
   } finally {
@@ -149,7 +121,7 @@ export function createFfprobeProber(ffprobeBin = 'ffprobe'): MediaProber {
       if (isImage) {
         // Browsers and ffmpeg auto-rotate stills; report display dimensions (EXIF 5-8 = 90/270 deg).
         // Stills ignore ffprobe rotation data entirely so the swap happens exactly once.
-        if (v.codec_name === 'mjpeg' && readJpegExifOrientation(filePath) >= 5) [breite, hoehe] = [hoehe, breite];
+        if (v.codec_name === 'mjpeg' && readJpegExifOrientationFromFile(filePath) >= 5) [breite, hoehe] = [hoehe, breite];
         return { typ: 'bild', breite, hoehe, dauer: undefined, mimeType: imageMime(v.codec_name, ext) };
       }
       if (duration === undefined) throw new UnsupportedMediaError(MSG);

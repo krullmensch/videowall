@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Asset, DeviceBeitragRenderJob } from '@videowand/shared';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -166,6 +167,26 @@ describe('buildBeitragFilterPlan', () => {
     expect(plan.filterComplex).toContain("overlay=x=1179:y=0:eof_action=pass:enable='gte(t,2.000)*lte(t,5.000)'[base3]");
   });
 
+  it('pins JPEG EXIF orientation: -noautorotate before -i and the matching transpose filter', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const exif6 = resolve(here, '../../server/test/fixtures/portrait-exif6.jpg');
+    const clip = { id: 'c1', assetId: 'a1', bereich: 1 as const, start: 0, dauer: 1, einpassung: 'füllen' as const };
+    const job = makeJob({
+      assets: [makeAsset({ id: 'a1', mimeType: 'image/jpeg', originalName: 'p.jpg', breite: 30, hoehe: 40 })],
+      timeline: { version: 1, clips: [clip] },
+    });
+    const rotated = buildBeitragFilterPlan(job, new Map([['a1', exif6]]));
+    const input = rotated.plan.inputs[0]!;
+    expect(input.indexOf('-noautorotate')).toBeGreaterThanOrEqual(0);
+    expect(input.indexOf('-noautorotate')).toBeLessThan(input.indexOf('-i'));
+    expect(rotated.plan.filterComplex).toMatch(/\[0:v\]transpose=1,scale=/);
+
+    // Orientation 1 / unreadable file: untouched.
+    const plain = buildBeitragFilterPlan(job, new Map([['a1', '/tmp/does-not-exist.jpg']]));
+    expect(plain.plan.inputs[0]).not.toContain('-noautorotate');
+    expect(plain.plan.filterComplex).not.toContain('transpose');
+  });
+
   it('throws clear errors when an asset or local file path is missing', () => {
     const asset = makeAsset({ id: 'a1' });
     const clip = { id: 'c1', assetId: 'a1', bereich: 1 as const, start: 0, dauer: 1, einpassung: 'füllen' as const };
@@ -293,6 +314,31 @@ describe('buildBeitragFilterPlan', () => {
 });
 
 describe.skipIf(!toolsAvailable)('real ffmpeg timeline render', () => {
+  it('renders an EXIF-6 portrait JPEG upright regardless of ffmpeg autorotate defaults', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const exif6 = resolve(here, '../../server/test/fixtures/portrait-exif6.jpg');
+    const job = makeJob({
+      bezelPx: 0,
+      assets: [makeAsset({ id: 'p', mimeType: 'image/jpeg', originalName: 'p.jpg', breite: 30, hoehe: 40 })],
+      timeline: {
+        version: 1,
+        clips: [{ id: 'c1', assetId: 'p', bereich: 1, projektion: 'monitor', start: 0, dauer: 1, einpassung: 'einpassen' }],
+      },
+    });
+    const { plan, durationSec } = buildBeitragFilterPlan(job, new Map([['p', exif6]]));
+    const outPath = join(root, 'exif6.mp4');
+    await runFfmpegRender({
+      ffmpegBin: 'ffmpeg', ffprobeBin: 'ffprobe', encoder: 'libx264', threads: 2, useTaskPolicy: false,
+      fps: job.fps, plan, durationSec, outputPath: outPath,
+    });
+    expect(existsSync(outPath)).toBe(true);
+    // 30x40 fitted into the 1080x1920 monitor: full width, 1440 tall (letterbox bands top and bottom).
+    const [rt, gt, bt] = samplePixel(outPath, 0.2, 540, 100);
+    expect(rt + gt + bt).toBeLessThan(20);
+    const [rm, gm, bm] = samplePixel(outPath, 0.2, 540, 960);
+    expect(rm + gm + bm).toBeGreaterThan(20);
+  });
+
   it('renders multi-clip timeline with image, trimmed video, bezel=99 and outputs 3240x1920 MP4', async () => {
     const redPng = join(root, 'red.png');
     await sharp({ create: { width: 800, height: 800, channels: 3, background: { r: 240, g: 20, b: 20 } } })
