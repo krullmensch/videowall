@@ -19,6 +19,8 @@ const EPS = 1e-6;
 const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
 
 const ms = (n: number) => Math.round(n * 1000) / 1000;
+const floorMs = (n: number) => Math.floor(n * 1000 + 1e-6) / 1000;
+const ceilMs = (n: number) => Math.ceil(n * 1000 - 1e-6) / 1000;
 
 let idCounter = 0;
 function newClipId(): string {
@@ -65,11 +67,15 @@ export function findInsertStart(clips: readonly Clip[], bereich: ClipBereich, da
     if (domainsCollide(bereich, c.bereich) && c.start + c.dauer > base) candidates.push(c.start + c.dauer);
   }
   candidates.sort((a, b) => a - b);
-  for (const s of candidates) {
-    if (!collides(clips, probeClip(bereich, s, dauer))) return ms(s);
+  for (const raw of candidates) {
+    // Verify the rounded start: float ends (5.300000000000001) can still collide with a ms-rounded start.
+    const s = ceilMs(raw);
+    for (const cand of [s, ms(s + 0.001)]) {
+      if (!collides(clips, probeClip(bereich, cand, dauer))) return cand;
+    }
   }
-  // Unreachable: the end of the last colliding clip is always free.
-  return ms(candidates[candidates.length - 1]);
+  // Unreachable: past the end of the last colliding clip nothing collides.
+  return ceilMs(candidates[candidates.length - 1]) + 0.001;
 }
 
 /** Nearest collision-free start within `maxDistance` of `desiredStart`, or null. */
@@ -81,7 +87,7 @@ export function resolveDrop(
   maxDistance: number,
 ): number | null {
   const others = clips.filter((c) => c.id !== clip.id);
-  const candidates = [desiredStart];
+  const candidates = desiredStart < 0 ? [0, desiredStart] : [desiredStart];
   for (const c of others) {
     if (!domainsCollide(bereich, c.bereich)) continue;
     candidates.push(c.start + c.dauer, c.start - clip.dauer);
@@ -126,7 +132,9 @@ export function snapTime(t: number, points: readonly number[], tolerance: number
 }
 
 function assetDauer(asset: Asset): number {
-  return asset.typ === 'video' ? defaultAssetDuration(asset) : MOBILE_IMAGE_DURATION;
+  if (asset.typ !== 'video') return MOBILE_IMAGE_DURATION;
+  if (typeof asset.dauer === 'number' && Number.isFinite(asset.dauer) && asset.dauer > 0) return ms(asset.dauer);
+  return defaultAssetDuration(asset);
 }
 
 export function placeAssets(
@@ -185,14 +193,21 @@ export function trimImageClip(timeline: Timeline, clipId: string, edge: 'start' 
   const others = timeline.clips.filter((c) => c.id !== clipId && domainsCollide(clip.bereich, c.bereich));
   const end = clip.start + clip.dauer;
 
+  const fits = (c: Clip) => !hasClipConflict(c, timeline.clips);
+
   if (edge === 'end') {
     const limit = Math.min(Infinity, ...others.filter((c) => c.start >= end - EPS).map((c) => c.start));
     const newEnd = Math.min(Math.max(t, clip.start + MIN_DAUER), Math.max(limit, clip.start + MIN_DAUER));
-    return replaceClip(timeline, clipId, { ...clip, dauer: ms(newEnd - clip.start) });
+    let dauer = Math.max(MIN_DAUER, floorMs(newEnd - clip.start));
+    // Rounded values must never overlap the neighbour (strict float comparison in clipsOverlap).
+    while (dauer > MIN_DAUER && !fits({ ...clip, dauer })) dauer = ms(dauer - 0.001);
+    return replaceClip(timeline, clipId, { ...clip, dauer });
   }
   const limit = Math.max(0, ...others.filter((c) => c.start + c.dauer <= clip.start + EPS).map((c) => c.start + c.dauer));
-  const newStart = Math.max(limit, Math.min(t, end - MIN_DAUER));
-  return replaceClip(timeline, clipId, { ...clip, start: ms(newStart), dauer: ms(end - newStart) });
+  let start = ceilMs(Math.max(limit, Math.min(t, end - MIN_DAUER)));
+  const build = (st: number): Clip => ({ ...clip, start: st, dauer: Math.max(MIN_DAUER, floorMs(end - st)) });
+  while (start < end - MIN_DAUER && !fits(build(start))) start = ms(start + 0.001);
+  return replaceClip(timeline, clipId, build(start));
 }
 
 export function videoLoopCount(clip: Clip, asset: Asset | undefined): number | null {
@@ -206,6 +221,7 @@ export function setVideoLoops(timeline: Timeline, clipId: string, asset: Asset, 
   if (!clip) return timeline;
   const cycle = videoLoopCycleDuration(clip, asset);
   if (cycle === null) return timeline;
+  if (!Number.isFinite(loops)) return timeline;
   const n = Math.max(1, Math.round(loops));
   const next = { ...clip, dauer: ms(n * cycle) };
   if (next.dauer > clip.dauer && hasClipConflict(next, timeline.clips)) return timeline;

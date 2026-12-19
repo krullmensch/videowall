@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Asset, Clip, Timeline } from '@videowand/shared';
 import {
+  deleteClip,
   findInsertStart,
+  hasClipConflict,
+  moveClip,
   isPortraitAsset,
   placeAssets,
   resolveDrop,
@@ -82,5 +85,37 @@ describe('timelineOps', () => {
     expect(isPortraitAsset({ breite: 1080, hoehe: 1920 })).toBe(true);
     expect(isPortraitAsset({ breite: 3024, hoehe: 4032 })).toBe(true);
     expect(isPortraitAsset({ breite: 4032, hoehe: 3024 })).toBe(false);
+  });
+
+  it('findInsertStart returns a start that does not overlap after rounding', () => {
+    const clips = [clip('a', 1, 0.1, 5.2)];
+    const s = findInsertStart(clips, 1, 2, 0);
+    expect(hasClipConflict(clip('n', 1, s, 2), clips)).toBe(false);
+    expect(s).toBeCloseTo(5.3, 3);
+  });
+  it('trimImageClip end/start never overlap neighbours with non-integer times', () => {
+    const e = tl(clip('i', 1, 0.1, 0.1), clip('n', 1, 0.3, 2));
+    const grown = trimImageClip(e, 'i', 'end', 5);
+    expect(hasClipConflict(grown.clips[0], grown.clips)).toBe(false);
+    expect(grown.clips[0].dauer).toBeGreaterThan(0.19);
+    const s = tl(clip('p', 1, 0, 0.3), clip('i', 1, 0.7, 1.3));
+    const left = trimImageClip(s, 'i', 'start', 0);
+    expect(hasClipConflict(left.clips[1], left.clips)).toBe(false);
+    expect(left.clips[1].start).toBeCloseTo(0.3, 3);
+    expect(left.clips[1].start + left.clips[1].dauer).toBeCloseTo(2, 2);
+  });
+  it('moveClip moves to a free start, and is unchanged when nothing is in reach', () => {
+    const t = tl(clip('x', 1, 0, 5), clip('m', 2, 10, 3));
+    expect(moveClip(t, 'm', 4.2, 1, 2).clips[1]).toMatchObject({ bereich: 1, start: 5 });
+    expect(moveClip(t, 'm', 4.2, 1, 0.5)).toBe(t);
+  });
+  it('deleteClip removes the clip', () => {
+    expect(deleteClip(tl(clip('a', 1, 0, 1), clip('b', 1, 1, 1)), 'a').clips.map((c) => c.id)).toEqual(['b']);
+  });
+  it('setVideoLoops refuses when growing would overlap and ignores NaN', () => {
+    const v = asset('v', 'video', 12.5);
+    const t = tl(clip('c', 1, 0, 12.5, { inPunkt: 0 }), clip('n', 1, 20, 2));
+    expect(setVideoLoops(t, 'c', v, 2)).toBe(t);
+    expect(setVideoLoops(t, 'c', v, NaN)).toBe(t);
   });
 });
