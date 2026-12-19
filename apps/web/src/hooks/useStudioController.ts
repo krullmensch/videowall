@@ -19,6 +19,7 @@ import {
   updateBeitrag,
   zurueckziehen,
 } from '../api/client';
+import { useTimelineHistory } from './useTimelineHistory';
 
 export const MOBILE_DRAFT_STORAGE_KEY = 'videowand.mobileDraftId.v1';
 
@@ -179,6 +180,24 @@ export function useStudioController({
     setSaveError(null);
   }, []);
 
+  // --- Timeline undo/redo (systemseitige Sets leeren den Stack) ------------------------------------
+  const timelineHistory = useTimelineHistory(timeline, setTimelineRaw);
+  const {
+    record: recordTimelineEdit,
+    clear: clearTimelineHistory,
+    undo: undoTimeline,
+    redo: redoTimeline,
+    canUndo,
+    canRedo,
+  } = timelineHistory;
+
+  const undo = useCallback(() => {
+    if (undoTimeline()) markDirty();
+  }, [undoTimeline, markDirty]);
+  const redo = useCallback(() => {
+    if (redoTimeline()) markDirty();
+  }, [redoTimeline, markDirty]);
+
   // --- user-edit setters (mark dirty) ------------------------------------------------------------
   const setTitel = useCallback((v: string) => {
     setTitelRaw(v);
@@ -202,10 +221,11 @@ export function useStudioController({
   }, [markDirty]);
   const setTimeline = useCallback(
     (next: TimelineUpdate) => {
+      recordTimelineEdit();
       setTimelineRaw(next);
       markDirty();
     },
-    [markDirty],
+    [markDirty, recordTimelineEdit],
   );
 
   const setHasActiveUploads = useCallback((active: boolean) => {
@@ -227,13 +247,14 @@ export function useStudioController({
       setAbspielBisRaw(b.abspielBis ?? '');
       setAssets(detail.assets);
       setTimelineRaw(b.timeline);
+      clearTimelineHistory();
       if (opts.selectAllAssets) setSelectedAssetIds(detail.assets.map((a) => a.id));
       isDirtyRef.current = false;
       setIsDirty(false);
       setSaveStatus('idle');
       setSaveError(null);
     },
-    [],
+    [clearTimelineHistory],
   );
 
   useEffect(() => {
@@ -541,11 +562,15 @@ export function useStudioController({
 
       setError(null);
       cancelAutosaveTimer();
-      if (changed) setTimelineRaw(pruned);
+      if (changed) {
+        setTimelineRaw(pruned);
+        clearTimelineHistory(); // Undo darf keine Clips auf gelöschte Assets wiederbeleben
+      }
       if (prunedSelected) setSelectedClipId(null);
 
       const restore = (message: string) => {
         setTimelineRaw(snapshot.timeline);
+        clearTimelineHistory();
         setAssets(snapshot.assets);
         setSelectedAssetIds(snapshot.selectedAssetIds);
         setSelectedClipId(snapshot.selectedClipId);
@@ -573,7 +598,7 @@ export function useStudioController({
       setSelectedAssetIds((prev) => prev.filter((x) => x !== assetId));
       return true;
     },
-    [cancelAutosaveTimer, waitForInFlightSave],
+    [cancelAutosaveTimer, clearTimelineHistory, waitForInFlightSave],
   );
 
   // --- explicit save / submit -------------------------------------------------------------------------------
@@ -605,6 +630,7 @@ export function useStudioController({
         setLoadedBeitrag(updated.beitrag);
         if (payloadRef.current === sent) {
           setTimelineRaw(updated.beitrag.timeline);
+          clearTimelineHistory();
           isDirtyRef.current = false;
           setIsDirty(false);
           setSaveStatus('saved');
@@ -620,7 +646,7 @@ export function useStudioController({
         setBusy(false);
       }
     },
-    [cancelAutosaveTimer, checkAbspielzeitraum, ensureBeitrag, waitForInFlightSave],
+    [cancelAutosaveTimer, checkAbspielzeitraum, clearTimelineHistory, ensureBeitrag, waitForInFlightSave],
   );
 
   const validateSubmit = useCallback((): SubmitValidation => {
@@ -706,6 +732,7 @@ export function useStudioController({
     setAssets([]);
     setSelectedAssetIds([]);
     setTimelineRaw(EMPTY_TIMELINE);
+    clearTimelineHistory();
     setSelectedClipId(null);
     setInspectorConflict(null);
     setTemplateHint(null);
@@ -718,7 +745,7 @@ export function useStudioController({
     setLoadError(null);
     loadErrorRef.current = null;
     setLoadingDraft(false);
-  }, []);
+  }, [clearTimelineHistory]);
 
   const startFreshDraft = useCallback((): void => {
     cancelAutosaveTimer();
@@ -770,6 +797,10 @@ export function useStudioController({
     toggleSelectAsset,
     timeline,
     setTimeline,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
     selectedClipId,
     setSelectedClipId,
     inspectorConflict,
