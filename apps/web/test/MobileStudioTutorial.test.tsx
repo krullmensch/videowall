@@ -226,7 +226,7 @@ describe('MobileStudio tutorial', () => {
     // Step 3: the demo starts playing.
     await user.click(dialogButton('Weiter'));
     expect(await screen.findByText('Schritt 3 von 5')).toBeInTheDocument();
-    expect(screen.getByText('Vorschau & Szenen')).toBeInTheDocument();
+    expect(screen.getByText('Vorschau & Clips')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
 
     // Back to Step 2 stops the demo…

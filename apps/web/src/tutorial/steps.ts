@@ -1,6 +1,6 @@
 export type TutorialStepId = 'medien' | 'wand' | 'timeline' | 'details' | 'einreichen';
 
-export type MobileTutorialStepId = 'mobile-medien' | 'mobile-wand' | 'mobile-szenen' | 'mobile-werkzeuge' | 'mobile-weiter';
+export type MobileTutorialStepId = 'mobile-medien' | 'mobile-wand' | 'mobile-clips' | 'mobile-werkzeuge' | 'mobile-weiter';
 
 export interface TutorialStep<T extends string = string> {
   id: T;
@@ -53,9 +53,9 @@ export const MOBILE_TUTORIAL_STEPS: TutorialStep<MobileTutorialStepId>[] = [
     body: 'Wische zwischen Monitor 1–3 oder tippe oben auf „Gesamt“. An den Stegen zwischen den Monitoren fehlt ein Streifen Bild – wichtige Inhalte dort vermeiden.',
   },
   {
-    id: 'mobile-szenen',
-    title: 'Vorschau & Szenen',
-    body: 'Hier startest und spulst du die Vorschau. Mit „+“ fügst du weitere Szenen hinzu, die nacheinander ablaufen.',
+    id: 'mobile-clips',
+    title: 'Vorschau & Clips',
+    body: 'Hier startest und spulst du die Vorschau. Spuren 1, 2 und 3 zeigen, was auf welchem Bildschirm läuft. Tippe einen Clip an, um ihn zu verschieben, zu kürzen oder mit ✕ zu löschen.',
     fallbackId: 'mobile-wand',
   },
   {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { TutorialTour } from '../src/tutorial/TutorialTour';
-import { TUTORIAL_STEPS } from '../src/tutorial/steps';
+import { MOBILE_TUTORIAL_STEPS, TUTORIAL_STEPS } from '../src/tutorial/steps';
 
 function setup(stepIndex = 0) {
   const props = {
@@ -194,6 +194,31 @@ describe('TutorialTour', () => {
     expect(spot.style.width).toBe(`${vw - 4}px`);
     expect(parseFloat(spot.style.left)).toBeGreaterThanOrEqual(0);
     expect(parseFloat(spot.style.left) + parseFloat(spot.style.width)).toBeLessThanOrEqual(vw);
+  });
+
+  it('zielt den Mobile-Schritt „Vorschau & Clips“ auf [data-tour="mobile-clips"]', () => {
+    for (const s of MOBILE_TUTORIAL_STEPS) {
+      const el = document.createElement('div');
+      el.setAttribute('data-tour', s.id);
+      document.body.appendChild(el);
+    }
+    const clipsTarget = document.querySelector('[data-tour="mobile-clips"]') as HTMLElement;
+    clipsTarget.getBoundingClientRect = () =>
+      ({ top: 100, left: 20, width: 300, height: 120, right: 320, bottom: 220, x: 20, y: 100, toJSON: () => ({}) }) as DOMRect;
+    clipsTarget.scrollIntoView = vi.fn();
+
+    render(
+      <TutorialTour
+        steps={MOBILE_TUTORIAL_STEPS}
+        stepIndex={2}
+        onStepChange={vi.fn()}
+        onFinish={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('dialog', { name: 'Vorschau & Clips' })).toBeInTheDocument();
+    const spot = document.querySelector('[data-target-id="mobile-clips"]');
+    expect(spot).not.toBeNull();
   });
 
   describe('Mobile Touch-Ziele', () => {

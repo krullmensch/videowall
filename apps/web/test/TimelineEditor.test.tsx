@@ -448,6 +448,23 @@ describe('TimelineEditor', () => {
     }
   });
 
+  it('zeigt im Clip-Inspektor kein „Start im Video“-/In-Punkt-Numerikfeld', () => {
+    const timeline: Timeline = {
+      version: 1,
+      clips: [
+        { id: 'c1', assetId: 'vid', bereich: 1, projektion: 'monitor', start: 0, dauer: 5, inPunkt: 2, einpassung: 'füllen' },
+      ],
+    };
+    render(
+      <TimelineEditor timeline={timeline} assets={[asset('vid', 'video', 30)]} bezelPx={99} selectedClipId="c1" />,
+    );
+    expect(screen.queryByLabelText(/In-Punkt/)).toBeNull();
+    expect(screen.queryByLabelText(/Start im Video/)).toBeNull();
+    // Start- und Dauer-Felder bleiben erhalten
+    expect(screen.getByLabelText('Startzeit (Sekunden)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Dauer (Sekunden)')).toBeInTheDocument();
+  });
+
   it('stellt geloopte Videos über ihre Quelllänge hinaus als DAW-Loop-Segmente dar und unterstützt Drag-Stretching mit Einrasten', () => {
     const vid = asset('v10', 'video', 10);
     const initial: Timeline = {

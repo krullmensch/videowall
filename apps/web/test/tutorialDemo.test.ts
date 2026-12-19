@@ -72,7 +72,14 @@ describe('tutorial demo data', () => {
     expect(MOBILE_TUTORIAL_STEPS).toHaveLength(5);
     const ids = MOBILE_TUTORIAL_STEPS.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toEqual(['mobile-medien', 'mobile-wand', 'mobile-szenen', 'mobile-werkzeuge', 'mobile-weiter']);
+    expect(ids).toEqual(['mobile-medien', 'mobile-wand', 'mobile-clips', 'mobile-werkzeuge', 'mobile-weiter']);
+    expect(MOBILE_TUTORIAL_STEPS[2]).toMatchObject({
+      id: 'mobile-clips',
+      title: 'Vorschau & Clips',
+    });
+    expect(MOBILE_TUTORIAL_STEPS[2]!.body).toBe(
+      'Hier startest und spulst du die Vorschau. Spuren 1, 2 und 3 zeigen, was auf welchem Bildschirm läuft. Tippe einen Clip an, um ihn zu verschieben, zu kürzen oder mit ✕ zu löschen.',
+    );
     for (const step of MOBILE_TUTORIAL_STEPS) {
       expect(step.title.length).toBeGreaterThan(0);
       expect(step.body.length).toBeGreaterThan(0);

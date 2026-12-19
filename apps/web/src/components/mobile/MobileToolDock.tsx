@@ -1,5 +1,17 @@
-import { EditPencil, MediaImage, ViewGrid } from 'iconoir-react';
+import { EditPencil, MediaImage } from 'iconoir-react';
+import type { SVGProps } from 'react';
 import { cn } from '../../lib/ui';
+
+/** Drei aufrecht stehende Bildschirme für den Layout-Button. */
+function ThreeScreensIcon({ className, ...rest }: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 26 16" className={className} aria-hidden="true" {...rest}>
+      <rect x="0.5" y="1" width="7" height="14" rx="1" fill="currentColor" />
+      <rect x="9.5" y="1" width="7" height="14" rx="1" fill="currentColor" />
+      <rect x="18.5" y="1" width="7" height="14" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
 
 export interface MobileToolDockProps {
   activeSheet: 'media' | 'layout' | 'edit' | 'submit' | null;
@@ -67,7 +79,7 @@ export function MobileToolDock({
             : 'text-zinc-400 hover:bg-white/[0.05] active:bg-white/[0.08]',
         )}
       >
-        <ViewGrid className="size-5" aria-hidden="true" />
+        <ThreeScreensIcon className="size-5" />
         <span className="flex items-center gap-1">
           Layout
           <span className="text-[9px] font-normal text-zinc-500">{layoutHint}</span>

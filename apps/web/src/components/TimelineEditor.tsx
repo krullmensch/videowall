@@ -264,23 +264,16 @@ export function ClipInspector({
   const isLooped = isVideoClipLooped(clip, asset);
   const loopCount = loopCycle ? clip.dauer / loopCycle : 1;
 
-  const numberEdit = (field: 'start' | 'dauer' | 'inPunkt', raw: string) => {
+  const numberEdit = (field: 'start' | 'dauer', raw: string) => {
     const value = Number(raw);
     if (raw.trim() === '' || !Number.isFinite(value)) return;
     const next: Clip = { ...clip };
     if (field === 'start') {
       if (value < 0) return;
       next.start = round(value);
-    } else if (field === 'dauer') {
+    } else {
       if (value < MIN_DAUER) return;
       next.dauer = round(value);
-    } else {
-      const maxIn =
-        asset?.typ === 'video' && typeof asset.dauer === 'number'
-          ? Math.max(0, round(asset.dauer - MIN_DAUER))
-          : Infinity;
-      if (value < 0 || value > maxIn) return;
-      next.inPunkt = round(value);
     }
     onUpdate(next);
   };
@@ -449,20 +442,6 @@ export function ClipInspector({
               className={ui.inputSm}
             />
           </label>
-          {asset?.typ === 'video' && (
-            <label className="col-span-2 flex flex-col gap-1 text-[11px] text-zinc-400">
-              In-Punkt (Sekunden)
-              <input
-                type="number"
-                min={0}
-                step={0.1}
-                disabled={readOnly}
-                value={clip.inPunkt ?? 0}
-                onChange={(e) => numberEdit('inPunkt', e.target.value)}
-                className={ui.inputSm}
-              />
-            </label>
-          )}
           {isLooped && loopCycle !== null && (
             <div
               data-testid="clip-loop-badge"
