@@ -64,6 +64,13 @@ function Harness({
 }
 
 describe('TimelineEditor', () => {
+  it('bricht die Transportleiste in schmalen Spalten um, statt seitlich zu scrollen', () => {
+    render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    const bar = screen.getByRole('button', { name: 'Zum Anfang' }).parentElement!;
+    expect(bar).toHaveClass('flex-wrap');
+    expect(bar).not.toHaveClass('overflow-x-auto');
+  });
+
   it('zeigt genau drei Monitor-Spuren und keine separate Ganze-Wand-Spur', () => {
     render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
     expect(screen.queryByText('Ganze Wand')).toBeNull();

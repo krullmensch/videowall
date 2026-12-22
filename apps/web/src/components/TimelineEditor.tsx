@@ -1421,7 +1421,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
         aria-label="Zeitleiste"
       >
         {/* Transport-Bar */}
-        <div className="flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto px-3 sm:gap-2">
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-3 py-1">
           <button
             type="button"
             className={ui.icon}
@@ -1445,7 +1445,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
               <PlaySolid className="size-4" aria-hidden="true" />
             )}
           </button>
-          <span className="ml-1 whitespace-nowrap font-mono text-[13px] tabular-nums text-zinc-200">
+          <span className="whitespace-nowrap font-mono text-[13px] tabular-nums text-zinc-200">
             {formatTime(playback.currentTime)}
             <span
               data-testid="timeline-total"
@@ -1456,10 +1456,8 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
             </span>
           </span>
 
-          <div className="flex-1" />
-
           {!readOnly && (
-            <>
+            <div className="mx-auto flex items-center gap-1.5">
               <BereichPicker value={pickerValue} onChange={chooseBereich} />
               {onInsert && (
                 <button
@@ -1471,63 +1469,65 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                   Einfügen
                 </button>
               )}
-              <div className="flex-1" />
-            </>
+            </div>
           )}
 
-          {!readOnly && (
+          {/* Als Block, damit die Werkzeuge gemeinsam in die zweite Zeile wandern. */}
+          <div className="ml-auto flex items-center gap-1">
+            {!readOnly && (
+              <button
+                type="button"
+                className={cn(ui.icon, magnet && 'bg-white/[0.08] text-white')}
+                aria-label="Magnetisches Einrasten"
+                aria-pressed={magnet}
+                title="Magnetisches Einrasten"
+                onClick={() => setMagnet((on) => !on)}
+              >
+                <Magnet className="size-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {onUndo && onRedo && !readOnly && (
+              <>
+                <div className="h-4 w-px shrink-0 bg-white/10" />
+                <button
+                  type="button"
+                  className={ui.icon}
+                  aria-label="Rückgängig"
+                  title="Rückgängig (Cmd/Ctrl+Z)"
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                >
+                  <Undo className="size-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={ui.icon}
+                  aria-label="Wiederholen"
+                  title="Wiederholen (Cmd/Ctrl+Shift+Z)"
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                >
+                  <Redo className="size-4" aria-hidden="true" />
+                </button>
+              </>
+            )}
+
+            <div className="h-4 w-px shrink-0 bg-white/10" />
             <button
               type="button"
-              className={cn(ui.icon, magnet && 'bg-white/[0.08] text-white')}
-              aria-label="Magnetisches Einrasten"
-              aria-pressed={magnet}
-              title="Magnetisches Einrasten"
-              onClick={() => setMagnet((on) => !on)}
+              className={ui.icon}
+              aria-label={collapsed ? 'Timeline ausklappen' : 'Timeline einklappen'}
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed((c) => !c)}
             >
-              <Magnet className="size-4" aria-hidden="true" />
+              {collapsed ? (
+                <NavArrowUp className="size-4" aria-hidden="true" />
+              ) : (
+                <NavArrowDown className="size-4" aria-hidden="true" />
+              )}
             </button>
-          )}
-
-          {onUndo && onRedo && !readOnly && (
-            <>
-              <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
-              <button
-                type="button"
-                className={ui.icon}
-                aria-label="Rückgängig"
-                title="Rückgängig (Cmd/Ctrl+Z)"
-                disabled={!canUndo}
-                onClick={onUndo}
-              >
-                <Undo className="size-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={ui.icon}
-                aria-label="Wiederholen"
-                title="Wiederholen (Cmd/Ctrl+Shift+Z)"
-                disabled={!canRedo}
-                onClick={onRedo}
-              >
-                <Redo className="size-4" aria-hidden="true" />
-              </button>
-            </>
-          )}
-
-          <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
-          <button
-            type="button"
-            className={ui.icon}
-            aria-label={collapsed ? 'Timeline ausklappen' : 'Timeline einklappen'}
-            aria-expanded={!collapsed}
-            onClick={() => setCollapsed((c) => !c)}
-          >
-            {collapsed ? (
-              <NavArrowUp className="size-4" aria-hidden="true" />
-            ) : (
-              <NavArrowDown className="size-4" aria-hidden="true" />
-            )}
-          </button>
+          </div>
         </div>
 
         {/* Scrollbares 3-Monitor-Spann-Raster */}
