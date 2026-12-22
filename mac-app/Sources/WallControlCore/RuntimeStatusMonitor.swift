@@ -528,6 +528,9 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
                 warnings.append("NullSink (kein NDI SDK)")
             } else if !player.ndiActive {
                 warnings.append("NDI inaktiv")
+            } else if player.sinkKind == .simulation {
+                // Nothing reaches the wall, so the traffic light must not be green.
+                warnings.append(player.sinkKind.activeLabel)
             } else {
                 detail += " · \(player.sinkKind.activeLabel)"
             }

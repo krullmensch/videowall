@@ -183,7 +183,7 @@ final class RuntimeStatusMonitorTests: XCTestCase {
         XCTAssertEqual(snapshot.overallHealth, .healthy)
     }
 
-    func testSimulatedOutputIsLabelledAsSimulationWithoutNullSinkWarning() async throws {
+    func testSimulatedOutputIsAWarningWithoutNullSinkWording() async throws {
         try writePlayerStatus(sinkKind: "simulation", ndiActive: true)
         try writeWorkerStatus()
 
@@ -192,7 +192,7 @@ final class RuntimeStatusMonitorTests: XCTestCase {
         XCTAssertEqual(snapshot.player?.sinkKind, .simulation)
         XCTAssertEqual(snapshot.player?.sinkKind.activeLabel, "NDI aktiv (Simulation)")
         XCTAssertEqual(PlayerSinkKind.ndi.activeLabel, "NDI aktiv")
-        XCTAssertEqual(snapshot.overallHealth, .healthy)
+        XCTAssertEqual(snapshot.overallHealth, .warning)
         XCTAssertTrue(snapshot.statusSummary.contains("NDI aktiv (Simulation)"), snapshot.statusSummary)
         XCTAssertFalse(snapshot.statusSummary.contains("NullSink"), snapshot.statusSummary)
     }
