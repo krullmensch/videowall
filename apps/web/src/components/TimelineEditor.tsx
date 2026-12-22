@@ -418,8 +418,8 @@ export function ClipInspector({
       <div className="flex flex-col gap-2 p-3">
         <span className={ui.label}>Zeit (Sekunden)</span>
         <div className="grid grid-cols-2 gap-2">
-          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-            Startzeit (Sekunden)
+          <label className="flex flex-col gap-1">
+            <span className={ui.label}>Startzeit (Sekunden)</span>
             <input
               type="number"
               min={0}
@@ -430,8 +430,8 @@ export function ClipInspector({
               className={ui.inputSm}
             />
           </label>
-          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-            Dauer (Sekunden)
+          <label className="flex flex-col gap-1">
+            <span className={ui.label}>Dauer (Sekunden)</span>
             <input
               type="number"
               min={MIN_DAUER}
@@ -508,9 +508,9 @@ export function ClipInspector({
               </button>
             </div>
             <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-              <span className="flex justify-between font-mono tabular-nums">
-                <span>Versatz X</span>
-                <span>{versatzX.toFixed(2)}</span>
+              <span className="flex items-center justify-between">
+                <span className={ui.label}>Versatz X</span>
+                <span className="font-mono tabular-nums">{versatzX.toFixed(2)}</span>
               </span>
               <input
                 type="range"
@@ -528,9 +528,9 @@ export function ClipInspector({
               />
             </label>
             <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-              <span className="flex justify-between font-mono tabular-nums">
-                <span>Versatz Y</span>
-                <span>{versatzY.toFixed(2)}</span>
+              <span className="flex items-center justify-between">
+                <span className={ui.label}>Versatz Y</span>
+                <span className="font-mono tabular-nums">{versatzY.toFixed(2)}</span>
               </span>
               <input
                 type="range"
@@ -567,8 +567,8 @@ export function ClipInspector({
           )}
         </div>
         <div className="grid grid-cols-3 gap-2">
-          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-            X (px)
+          <label className="flex flex-col gap-1">
+            <span className={ui.label}>X (px)</span>
             <input
               type="number"
               step={1}
@@ -580,8 +580,8 @@ export function ClipInspector({
               className={cn(ui.inputSm, 'font-mono tabular-nums')}
             />
           </label>
-          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-            Y (px)
+          <label className="flex flex-col gap-1">
+            <span className={ui.label}>Y (px)</span>
             <input
               type="number"
               step={1}
@@ -593,8 +593,8 @@ export function ClipInspector({
               className={cn(ui.inputSm, 'font-mono tabular-nums')}
             />
           </label>
-          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-            Drehung (°)
+          <label className="flex flex-col gap-1">
+            <span className={ui.label}>Drehung (°)</span>
             <input
               type="number"
               step={1}
