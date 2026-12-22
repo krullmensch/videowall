@@ -132,6 +132,7 @@ describe('UploadPage & StatusPage', () => {
     await user.upload(fileInput, file);
 
     await screen.findByText('plakat.png');
+    await user.click(screen.getByRole('checkbox', { name: 'plakat.png auswählen' }));
     await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
     await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
 

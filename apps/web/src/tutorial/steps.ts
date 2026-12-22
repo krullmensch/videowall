@@ -25,7 +25,7 @@ export const TUTORIAL_STEPS: TutorialStep<TutorialStepId>[] = [
   {
     id: 'timeline',
     title: 'Zeitablauf festlegen',
-    body: 'In der Timeline bestimmst du, wann und wie lange etwas läuft. Clips lassen sich verschieben und in der Länge ziehen.',
+    body: 'In der Timeline bestimmst du, wann und wie lange etwas läuft. Darüber wählst du, ob ein Clip auf Monitor 1, 2, 3 oder auf allen erscheint.',
     fallbackId: 'wand',
   },
   {

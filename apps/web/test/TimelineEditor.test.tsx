@@ -83,42 +83,14 @@ describe('TimelineEditor', () => {
     expect(container.querySelector('.wall-preview .playback')).toBeNull();
   });
 
-  it('verteilt ein Bild über die ganze Wand via Vorlagen-Button und spannt alle drei Zeilen', async () => {
-    const user = userEvent.setup();
-    const onChange = vi.fn();
-    render(<TimelineEditor timeline={empty} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />);
-
-    expect(screen.queryByRole('button', { name: 'Layout-Vorlagen' })).toBeNull();
-    await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
-
-    expect(onChange).toHaveBeenCalledTimes(1);
-    const next: Timeline = onChange.mock.calls[0][0];
-    expect(next.clips).toHaveLength(1);
-    expect(next.clips[0]).toMatchObject({
-      bereich: 'alle',
-      einpassung: 'füllen',
-      dauer: 30,
-      assetId: 'a1',
-    });
-
-    render(<TimelineEditor timeline={next} assets={[asset('a1')]} bezelPx={99} />);
+  it('spannt einen Wand-Clip über alle drei Zeilen', () => {
+    const timeline: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'a1', bereich: 'alle', start: 0, dauer: 30, einpassung: 'füllen' }],
+    };
+    render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} />);
     const clipEl = screen.getByRole('button', { name: /a1\.png, Monitor 1–3/i });
     expect(clipEl).toHaveStyle({ top: '4px', height: 'calc(100% - 8px)' });
-  });
-
-  it('legt drei Hochformate mit gleicher Mindestdauer und projektion=monitor an', async () => {
-    const user = userEvent.setup();
-    const onChange = vi.fn();
-    const assets = [asset('a1', 'video', 12), asset('a2'), asset('a3', 'video', 20)];
-    render(<TimelineEditor timeline={empty} assets={assets} bezelPx={99} onChange={onChange} />);
-
-    await user.click(screen.getByRole('button', { name: /Drei Hochformate nebeneinander/i }));
-
-    const next: Timeline = onChange.mock.calls[0][0];
-    expect(next.clips.map((c) => c.bereich)).toEqual([1, 2, 3]);
-    expect(next.clips.every((c) => c.projektion === 'monitor')).toBe(true);
-    expect(new Set(next.clips.map((c) => c.dauer))).toEqual(new Set([12]));
-    expect(next.clips.every((c) => c.start === 0)).toBe(true);
   });
 
   it('setzt für Querformat auf Einzelmonitor projektion=wand und für Hochformat monitor-Fallback mit Undo', async () => {

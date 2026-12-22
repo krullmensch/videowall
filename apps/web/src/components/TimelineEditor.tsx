@@ -15,8 +15,6 @@ import {
   clipsOverlap,
   computeTimelineDuration,
   computeVideoLoopSegments,
-  createFullWallClip,
-  createThreeMonitorClips,
   defaultAssetDuration,
   defaultProjektionForAsset,
   domainsCollide,
@@ -73,8 +71,6 @@ export interface TimelineEditorProps {
   assets: Asset[];
   bezelPx: number;
   readOnly?: boolean;
-  /** Nur noch für die Vorlagen des eingebetteten Fallback-Inspektors. */
-  selectedAssetIds?: string[];
   /** „Einfügen“ und die „+“-Buttons; ohne Handler gibt es beide nicht. */
   onInsert?: (bereich: ClipBereich) => void;
   selectedClipIds?: string[];
@@ -174,67 +170,14 @@ function buildTicks(duration: number): number[] {
   return out;
 }
 
-export type TemplateResult =
-  | { ok: true; timeline: Timeline; selectedClipId: string }
-  | { ok: false; hint: string };
-
-function pickAssets(assets: Asset[], selectedAssetIds: string[]): Asset[] {
-  const map = new Map(assets.map((a) => [a.id, a]));
-  return selectedAssetIds.map((id) => map.get(id)).filter((a): a is Asset => Boolean(a));
-}
-
-/** Startzeit 0, ausser die Vorlage würde mit bestehenden Clips kollidieren – dann hinten anhängen. */
-function templateInsertStart(timeline: Timeline, candidates: Clip[]): number {
-  return candidates.some((cand) => timeline.clips.some((c) => clipsOverlap(cand, c)))
-    ? computeTimelineDuration(timeline)
-    : 0;
-}
-
-/** Vorlage „Querformat über alle drei verteilen“: ein Wand-Clip über Monitor 1–3. */
-export function applyFullWallTemplate(
-  timeline: Timeline,
-  assets: Asset[],
-  selectedAssetIds: string[],
-): TemplateResult {
-  const asset = pickAssets(assets, selectedAssetIds)[0] ?? assets[0];
-  if (!asset) return { ok: false, hint: 'Bitte zuerst ein Bild oder Video hochladen.' };
-  const probe = createFullWallClip(asset, 0);
-  const start = templateInsertStart(timeline, [probe]);
-  const clip = start === 0 ? probe : createFullWallClip(asset, start);
-  return { ok: true, timeline: { ...timeline, clips: [...timeline.clips, clip] }, selectedClipId: clip.id };
-}
-
-/** Vorlage „Drei Hochformate nebeneinander“: je ein Medium pro Monitor. */
-export function applyThreeMonitorTemplate(
-  timeline: Timeline,
-  assets: Asset[],
-  selectedAssetIds: string[],
-): TemplateResult {
-  const sel = pickAssets(assets, selectedAssetIds);
-  let three: Asset[] | null = null;
-  if (sel.length >= 3) three = sel.slice(0, 3);
-  else if (assets.length >= 3) three = assets.slice(0, 3);
-  if (!three) return { ok: false, hint: 'Für drei Hochformate werden mindestens drei Medien benötigt.' };
-  const tuple = three as [Asset, Asset, Asset];
-  const probe = createThreeMonitorClips(tuple, 0);
-  const start = templateInsertStart(timeline, probe);
-  const clips = start === 0 ? probe : createThreeMonitorClips(tuple, start);
-  return {
-    ok: true,
-    timeline: { ...timeline, clips: [...timeline.clips, ...clips] },
-    selectedClipId: clips[0].id,
-  };
-}
-
 export interface LayoutTemplatesProps {
   onFullWall: () => void;
   onThreeMonitors: () => void;
-  hint?: string | null;
   disabled?: boolean;
 }
 
 /** Direkt sichtbare Layout-Vorlagen (rechte Seitenleiste bzw. Standalone-Panel). */
-export function LayoutTemplates({ onFullWall, onThreeMonitors, hint, disabled = false }: LayoutTemplatesProps) {
+export function LayoutTemplates({ onFullWall, onThreeMonitors, disabled = false }: LayoutTemplatesProps) {
   return (
     <div className="flex flex-col gap-2" aria-label="Vorlagen" role="group">
       <span className={ui.label}>Vorlagen</span>
@@ -258,11 +201,6 @@ export function LayoutTemplates({ onFullWall, onThreeMonitors, hint, disabled = 
         <MultiplePages className="size-4" aria-hidden="true" />
         <span className="truncate">Drei Hochformate nebeneinander</span>
       </button>
-      {hint && (
-        <p className="text-[12px] text-amber-200 text-pretty" role="status">
-          {hint}
-        </p>
-      )}
     </div>
   );
 }
@@ -687,7 +625,6 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
   assets,
   bezelPx,
   readOnly = false,
-  selectedAssetIds = [],
   onInsert,
   selectedClipIds: controlledSelectedIds,
   onSelectClips,
@@ -726,7 +663,6 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
   const [collapsed, setCollapsed] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
-  const [hint, setHint] = useState<string | null>(null);
   const [portraitHint, setPortraitHint] = useState<PortraitFallbackHint | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<ClipBereich | null>(null);
@@ -855,7 +791,6 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
         return false;
       }
       setConflict(null);
-      setHint(null);
       if (asset && clip.bereich !== 'alle' && asset.hoehe > asset.breite && clip.projektion === 'monitor') {
         setPortraitHint({ clipId: clip.id, monitor: clip.bereich });
       } else {
@@ -868,28 +803,9 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
     [emit, hasConflict, setSelectedClipId],
   );
 
-  const applyTemplate = (result: TemplateResult) => {
-    if (!result.ok) {
-      setHint(result.hint);
-      return;
-    }
-    setHint(null);
-    setConflict(null);
-    setPortraitHint(null);
-    emit(result.timeline.clips);
-    setSelectedClipId(result.selectedClipId);
-  };
-
-  const quickFullWall = () =>
-    applyTemplate(applyFullWallTemplate(timelineRef.current, assets, selectedAssetIds));
-
-  const quickThree = () =>
-    applyTemplate(applyThreeMonitorTemplate(timelineRef.current, assets, selectedAssetIds));
-
   /** Clip-Ids vor `onInsert`, um danach den Hochformat-Hinweis zu zeigen. */
   const beforeInsertRef = useRef<Set<string> | null>(null);
   const requestInsert = (bereich: ClipBereich) => {
-    setHint(null);
     setConflict(null);
     setPortraitHint(null);
     beforeInsertRef.current = new Set(timelineRef.current.clips.map((c) => c.id));
@@ -1438,11 +1354,6 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       )}
 
       {/* Konflikt & Portrait-Hinweise */}
-      {hint && (
-        <div className="border-t border-amber-400/20 bg-amber-400/10 px-4 py-1.5 text-[12px] text-amber-200" role="status">
-          {hint}
-        </div>
-      )}
       {portraitHint && (
         <div
           className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#09090b] px-4 py-1.5 text-[12px] text-zinc-300"
@@ -1988,11 +1899,8 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       </section>
 
       {/* Fallback-Inspector unter dem Dock, falls TimelineEditor standalone eingebettet ist */}
-      {!renderInspectorExternally && !readOnly && (
-        <div className="border-t border-white/10 bg-[#09090b]">
-          <div className="p-4">
-            <LayoutTemplates onFullWall={quickFullWall} onThreeMonitors={quickThree} hint={null} />
-          </div>
+      {!renderInspectorExternally && !readOnly && selectedIds.length > 0 && (
+        <div className="bg-[#09090b]">
           {selectedIds.length > 1 && (
             <div className="border-t border-white/10">
               <MultiClipInspector count={selectedIds.length} onRemove={removeSelected} />

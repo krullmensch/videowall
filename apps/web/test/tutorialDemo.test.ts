@@ -1,5 +1,5 @@
+import { createFullWallClip } from '@videowand/shared';
 import { describe, expect, it } from 'vitest';
-import { applyFullWallTemplate } from '../src/components/TimelineEditor';
 import {
   TUTORIAL_DEMO_ASSET_ID,
   TUTORIAL_DEMO_FORM,
@@ -10,7 +10,7 @@ import {
   createTutorialDemoTimeline,
   isTutorialDemoAsset,
 } from '../src/tutorial/demo';
-import { MOBILE_TUTORIAL_STEPS } from '../src/tutorial/steps';
+import { MOBILE_TUTORIAL_STEPS, TUTORIAL_STEPS } from '../src/tutorial/steps';
 
 describe('tutorial demo data', () => {
   it('exposes fixed ids and urls', () => {
@@ -32,15 +32,20 @@ describe('tutorial demo data', () => {
   it('builds a one-clip full-wall timeline', () => {
     const asset = createTutorialDemoAsset(99);
     const { timeline, clipId } = createTutorialDemoTimeline(asset);
-    const ref = applyFullWallTemplate({ version: 1, clips: [] }, [asset], []);
-    if (!ref.ok) throw new Error('template failed');
+    const ref = createFullWallClip(asset, 0);
     expect(timeline.clips).toHaveLength(1);
     const clip = timeline.clips[0]!;
     expect(clip.id).toBe(clipId);
     expect(clip.assetId).toBe('__tutorial_demo__');
     expect(clip.start).toBe(0);
     expect(clip.dauer).toBe(30);
-    expect(clip.bereich).toEqual(ref.timeline.clips[0]!.bereich);
+    expect(clip.bereich).toEqual(ref.bereich);
+  });
+
+  it('explains the area choice in the timeline step', () => {
+    expect(TUTORIAL_STEPS.find((s) => s.id === 'timeline')!.body).toBe(
+      'In der Timeline bestimmst du, wann und wie lange etwas läuft. Darüber wählst du, ob ein Clip auf Monitor 1, 2, 3 oder auf allen erscheint.',
+    );
   });
 
   it('has the demo form values', () => {

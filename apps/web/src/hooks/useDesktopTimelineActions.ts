@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Asset, ClipBereich } from '@videowand/shared';
 import type { TimelineEditorHandle } from '../components/TimelineEditor';
-import { insertAssets } from '../lib/timelineOps';
+import {
+  arrangeOnMonitors,
+  convertToFullWall,
+  insertAssets,
+  insertThreeMonitors,
+  type PlacementResult,
+} from '../lib/timelineOps';
 import type { StudioController } from './useStudioController';
 
 export interface MediaPrompt {
@@ -10,7 +16,7 @@ export interface MediaPrompt {
   nonce: number;
 }
 
-/** Einfügen auf dem Desktop: nur angehakte Medien, sonst Hinweis an der Medien-Leiste. */
+/** Einfügen und Vorlagen auf dem Desktop: nur Ausgewähltes oder Angehaktes, sonst Hinweis an der Medien-Leiste. */
 export function useDesktopTimelineActions(
   controller: StudioController,
   editorRef: RefObject<TimelineEditorHandle | null>,
@@ -46,16 +52,47 @@ export function useDesktopTimelineActions(
     [assets, selectedAssetIds],
   );
 
-  const insertChecked = (bereich: ClipBereich) => {
-    const checked = requireChecked(1);
-    if (!checked) return;
-    const result = insertAssets(controller.timeline, checked, bereich, editorRef.current?.getTime() ?? 0);
+  /** Ein Undo-Schritt, danach Auswahl und Abspielkopf auf den betroffenen Clips. */
+  const apply = (result: PlacementResult) => {
     if (result.clipIds.length === 0) return;
     controller.setInspectorConflict(null);
-    controller.setTimeline(result.timeline);
+    // Schon passend: kein leerer Undo-Schritt.
+    if (JSON.stringify(result.timeline) !== JSON.stringify(controller.timeline)) {
+      controller.setTimeline(result.timeline);
+    }
     controller.setSelectedClipIds(result.clipIds);
     editorRef.current?.revealTime(result.start);
   };
 
-  return { insertChecked, mediaPrompt, requireChecked };
+  const playheadTime = () => editorRef.current?.getTime() ?? 0;
+
+  const selectedClipsInTimeline = () =>
+    controller.selectedClipIds.filter((id) => controller.timeline.clips.some((c) => c.id === id));
+
+  const insertChecked = (bereich: ClipBereich) => {
+    const checked = requireChecked(1);
+    if (checked) apply(insertAssets(controller.timeline, checked, bereich, playheadTime()));
+  };
+
+  /** „Querformat über alle drei verteilen“: Auswahl umwandeln, sonst Angehaktes einfügen. */
+  const applyFullWall = () => {
+    const ids = selectedClipsInTimeline();
+    if (ids.length > 0) apply(convertToFullWall(controller.timeline, ids));
+    else insertChecked('alle');
+  };
+
+  /** „Drei Hochformate nebeneinander“: genau drei ausgewählte umordnen, sonst drei angehakte einfügen. */
+  const applyThreeMonitors = () => {
+    const ids = selectedClipsInTimeline();
+    if (ids.length === 3) {
+      apply(arrangeOnMonitors(controller.timeline, ids as [string, string, string]));
+      return;
+    }
+    const checked = requireChecked(3);
+    if (!checked) return;
+    const three = checked.slice(0, 3) as [Asset, Asset, Asset];
+    apply(insertThreeMonitors(controller.timeline, three, playheadTime()));
+  };
+
+  return { insertChecked, applyFullWall, applyThreeMonitors, mediaPrompt, requireChecked };
 }

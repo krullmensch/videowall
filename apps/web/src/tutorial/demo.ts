@@ -1,5 +1,4 @@
-import { canvasSize, type Asset, type Timeline } from '@videowand/shared';
-import { applyFullWallTemplate } from '../components/TimelineEditor';
+import { canvasSize, createFullWallClip, type Asset, type Timeline } from '@videowand/shared';
 
 import { TUTORIAL_DEMO_ASSET_ID } from './demoIds';
 
@@ -30,13 +29,8 @@ export function createTutorialDemoAsset(bezelPx: number): Asset {
 }
 
 export function createTutorialDemoTimeline(asset: Asset): { timeline: Timeline; clipId: string } {
-  const result = applyFullWallTemplate({ version: 1, clips: [] }, [asset], []);
-  if (!result.ok) throw new Error('Tutorial-Demo-Timeline konnte nicht erzeugt werden.');
-  const timeline: Timeline = {
-    ...result.timeline,
-    clips: result.timeline.clips.map((c) => ({ ...c, dauer: DEMO_DAUER })),
-  };
-  return { timeline, clipId: result.selectedClipId };
+  const clip = { ...createFullWallClip(asset, 0), dauer: DEMO_DAUER };
+  return { timeline: { version: 1, clips: [clip] }, clipId: clip.id };
 }
 
 export interface MobileTutorialDemo {

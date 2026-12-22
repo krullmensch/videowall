@@ -13,10 +13,7 @@ import {
   LayoutTemplates,
   TimelineEditor,
   type TimelineEditorHandle,
-  applyFullWallTemplate,
-  applyThreeMonitorTemplate,
   hasClipConflict,
-  type TemplateResult,
 } from '../components/TimelineEditor';
 import { showToast } from '../components/ui/Toaster';
 import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
@@ -78,14 +75,15 @@ export function UploadPage() {
     error,
     notice,
     draftStatusPath,
-    templateHint,
-    setTemplateHint,
     setHasActiveUploads,
     redirectToStatusPath,
   } = controller;
 
   const editorRef = useRef<TimelineEditorHandle>(null);
-  const { insertChecked, mediaPrompt } = useDesktopTimelineActions(controller, editorRef);
+  const { insertChecked, applyFullWall, applyThreeMonitors, mediaPrompt } = useDesktopTimelineActions(
+    controller,
+    editorRef,
+  );
 
   useEffect(() => {
     setHasActiveUploads(uploadQueue.hasActiveUploads);
@@ -211,24 +209,8 @@ export function UploadPage() {
     setSelectedClipIds([]);
   };
 
-  const applyTemplateResult = (result: TemplateResult) => {
-    if (tourActive) return;
-    if (!result.ok) {
-      setTemplateHint(result.hint);
-      return;
-    }
-    setTemplateHint(null);
-    setInspectorConflict(null);
-    setTimeline(result.timeline);
-    setSelectedClipId(result.selectedClipId);
-  };
-
-  const handleFullWallTemplate = () =>
-    !tourActive &&
-    applyTemplateResult(applyFullWallTemplate(timeline, assets, selectedAssetIds));
-  const handleThreeMonitorTemplate = () =>
-    !tourActive &&
-    applyTemplateResult(applyThreeMonitorTemplate(timeline, assets, selectedAssetIds));
+  const handleFullWallTemplate = () => !tourActive && applyFullWall();
+  const handleThreeMonitorTemplate = () => !tourActive && applyThreeMonitors();
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
@@ -428,7 +410,6 @@ export function UploadPage() {
               <LayoutTemplates
                 onFullWall={handleFullWallTemplate}
                 onThreeMonitors={handleThreeMonitorTemplate}
-                hint={templateHint}
                 disabled={busy || tourActive}
               />
             </div>

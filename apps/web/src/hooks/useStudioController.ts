@@ -123,7 +123,6 @@ export function useStudioController({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [draftStatusPath, setDraftStatusPath] = useState<string | null>(null);
-  const [templateHint, setTemplateHint] = useState<string | null>(null);
 
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -733,7 +732,6 @@ export function useStudioController({
     clearTimelineHistory();
     setSelectedClipId(null);
     setInspectorConflict(null);
-    setTemplateHint(null);
     setError(null);
     setNotice(null);
     setDraftStatusPath(null);
@@ -812,8 +810,6 @@ export function useStudioController({
     notice,
     setNotice,
     draftStatusPath,
-    templateHint,
-    setTemplateHint,
 
     saveStatus,
     saveError,

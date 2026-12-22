@@ -33,10 +33,7 @@ import {
   LayoutTemplates,
   TimelineEditor,
   type TimelineEditorHandle,
-  applyFullWallTemplate,
-  applyThreeMonitorTemplate,
   hasClipConflict,
-  type TemplateResult,
 } from '../components/TimelineEditor';
 import { ActionMenu } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -168,8 +165,6 @@ export function StatusPage() {
     setAbspielBis,
     timeline,
     setTimeline,
-    templateHint,
-    setTemplateHint,
     busy: controllerBusy,
     error,
     setError,
@@ -181,7 +176,10 @@ export function StatusPage() {
   } = controller;
 
   const editorRef = useRef<TimelineEditorHandle>(null);
-  const { insertChecked, mediaPrompt } = useDesktopTimelineActions(controller, editorRef);
+  const { insertChecked, applyFullWall, applyThreeMonitors, mediaPrompt } = useDesktopTimelineActions(
+    controller,
+    editorRef,
+  );
 
   const [withdrawBusy, setWithdrawBusy] = useState(false);
   const [withdrawn, setWithdrawn] = useState(false);
@@ -390,22 +388,6 @@ export function StatusPage() {
     setTimeline((prev) => deleteClips(prev, selectedClipIds));
     setSelectedClipIds([]);
   };
-
-  const applyTemplateResult = (result: TemplateResult) => {
-    if (!result.ok) {
-      setTemplateHint(result.hint);
-      return;
-    }
-    setTemplateHint(null);
-    setInspectorConflict(null);
-    setTimeline(result.timeline);
-    setSelectedClipId(result.selectedClipId);
-  };
-
-  const handleFullWallTemplate = () =>
-    applyTemplateResult(applyFullWallTemplate(timeline, assets, selectedAssetIds));
-  const handleThreeMonitorTemplate = () =>
-    applyTemplateResult(applyThreeMonitorTemplate(timeline, assets, selectedAssetIds));
 
   const withdrawMenu = (
     <ActionMenu
@@ -633,9 +615,8 @@ export function StatusPage() {
 
               <div className="p-4">
                 <LayoutTemplates
-                  onFullWall={handleFullWallTemplate}
-                  onThreeMonitors={handleThreeMonitorTemplate}
-                  hint={templateHint}
+                  onFullWall={applyFullWall}
+                  onThreeMonitors={applyThreeMonitors}
                   disabled={busy}
                 />
               </div>
