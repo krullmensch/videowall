@@ -1,7 +1,9 @@
 import {
+  forwardRef,
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -56,9 +58,11 @@ import {
   hasClipConflict,
   MIN_DAUER,
   moveClips,
+  setClipsBereich,
   snapDelta,
 } from '../lib/timelineOps';
 import { usePlayback } from '../hooks/usePlayback';
+import { BereichPicker } from './BereichPicker';
 import { ClipFilmstrip } from './ClipFilmstrip';
 import { cn, ui } from '../lib/ui';
 import { PopoverPanel } from './ui/PopoverPanel';
@@ -69,7 +73,10 @@ export interface TimelineEditorProps {
   assets: Asset[];
   bezelPx: number;
   readOnly?: boolean;
+  /** Nur noch für die Vorlagen des eingebetteten Fallback-Inspektors. */
   selectedAssetIds?: string[];
+  /** „Einfügen“ und die „+“-Buttons; ohne Handler gibt es beide nicht. */
+  onInsert?: (bereich: ClipBereich) => void;
   selectedClipIds?: string[];
   onSelectClips?: (ids: string[]) => void;
   renderInspectorExternally?: boolean;
@@ -84,6 +91,12 @@ export interface TimelineEditorProps {
   canRedo?: boolean;
   /** Steuert die Wiedergabe von außen (z. B. Tutorial); reagiert nur auf Wertwechsel. */
   playbackCommand?: 'play-from-start' | 'stop' | null;
+}
+
+export interface TimelineEditorHandle {
+  getTime(): number;
+  /** Abspielkopf auf `t` setzen und dorthin scrollen, auch wenn die Timeline gerade erst so lang wird. */
+  revealTime(t: number): void;
 }
 
 export const CONFLICT_MESSAGE =
@@ -297,7 +310,7 @@ export function ClipInspector({
       <div className="flex flex-col gap-2 p-4 text-[12px] text-zinc-500">
         <p className="font-medium text-zinc-300">Kein Clip ausgewählt</p>
         <p className="text-pretty">
-          Wähle einen Clip in der Zeitleiste aus, um Bereich, Projektion, Startzeit, Dauer oder Einpassung anzupassen.
+          Wähle einen Clip in der Zeitleiste aus, um Projektion, Startzeit, Dauer oder Einpassung anzupassen.
         </p>
       </div>
     );
@@ -322,18 +335,6 @@ export function ClipInspector({
       next.dauer = round(value);
     }
     onUpdate(next);
-  };
-
-  const setBereich = (bereich: ClipBereich) => {
-    if (bereich === 'alle') {
-      onUpdate({ ...clip, bereich: 'alle', projektion: undefined });
-      return;
-    }
-    const nextProj: ClipProjektion =
-      clip.bereich === 'alle'
-        ? (asset ? defaultProjektionForAsset(asset, bereich) : 'wand')
-        : layout.effectiveProjektion;
-    onUpdate({ ...clip, bereich, projektion: nextProj });
   };
 
   const versatzX = clip.versatz?.x ?? 0;
@@ -376,32 +377,6 @@ export function ClipInspector({
               {asset.typ === 'video' && typeof asset.dauer === 'number' ? ` · ${asset.dauer.toFixed(1)}s` : ''}
             </p>
           )}
-        </div>
-      </div>
-
-      {/* Bereich */}
-      <div className="flex flex-col gap-2 p-3">
-        <span className={ui.label}>Bereich</span>
-        <div className="grid grid-cols-4 gap-1" role="group" aria-label="Bereich">
-          {(
-            [
-              { value: 'alle', label: 'Alle' },
-              { value: 1, label: 'M1' },
-              { value: 2, label: 'M2' },
-              { value: 3, label: 'M3' },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={String(opt.value)}
-              type="button"
-              disabled={readOnly}
-              aria-pressed={clip.bereich === opt.value}
-              onClick={() => setBereich(opt.value)}
-              className={cn(ui.chip, 'w-full px-1.5 font-mono', clip.bereich === opt.value && ui.chipActive)}
-            >
-              {opt.label}
-            </button>
-          ))}
         </div>
       </div>
 
@@ -706,12 +681,14 @@ const ClipFilmstripFill = memo(function ClipFilmstripFill({ asset, clip }: { ass
   );
 });
 
-export function TimelineEditor({
+export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorProps>(function TimelineEditor(
+  {
   timeline,
   assets,
   bezelPx,
   readOnly = false,
   selectedAssetIds = [],
+  onInsert,
   selectedClipIds: controlledSelectedIds,
   onSelectClips,
   renderInspectorExternally = false,
@@ -724,7 +701,9 @@ export function TimelineEditor({
   canUndo = false,
   canRedo = false,
   playbackCommand,
-}: TimelineEditorProps) {
+  }: TimelineEditorProps,
+  ref,
+) {
   const [uncontrolledSelectedIds, setUncontrolledSelectedIds] = useState<string[]>([]);
   const selectedIds = controlledSelectedIds ?? uncontrolledSelectedIds;
   const selectedIdsRef = useRef(selectedIds);
@@ -804,6 +783,26 @@ export function TimelineEditor({
       playbackRef.current.seek(0);
     }
   }, [playbackCommand]);
+  // Erst nach dem Rendern springen: `seek` begrenzt auf die Länge, die eben erst wachsen kann.
+  const [reveal, setReveal] = useState<{ t: number } | null>(null);
+  useImperativeHandle(
+    ref,
+    () => ({ getTime: () => playbackRef.current.currentTime, revealTime: (t) => setReveal({ t }) }),
+    [],
+  );
+  useEffect(() => {
+    if (!reveal) return;
+    playbackRef.current.pause();
+    playbackRef.current.seek(reveal.t);
+    const scroller = scrollRef.current;
+    const laneWidth = tracksColRef.current?.getBoundingClientRect().width ?? 0;
+    if (!scroller || laneWidth <= 0) return;
+    const x = (reveal.t / viewDuration) * laneWidth;
+    const visible = scroller.clientWidth - TIMELINE_LABEL_WIDTH_PX;
+    if (x < scroller.scrollLeft || x > scroller.scrollLeft + visible) {
+      scroller.scrollLeft = Math.max(0, x - visible * 0.1);
+    }
+  }, [reveal]);
   const playheadPercent = Math.min(100, Math.max(0, (playback.currentTime / viewDuration) * 100));
   const ticks = useMemo(() => buildTicks(viewDuration), [viewDuration]);
 
@@ -869,11 +868,6 @@ export function TimelineEditor({
     [emit, hasConflict, setSelectedClipId],
   );
 
-  const pickSelected = useCallback(
-    (): Asset[] => pickAssets(assets, selectedAssetIds),
-    [selectedAssetIds, assets],
-  );
-
   const applyTemplate = (result: TemplateResult) => {
     if (!result.ok) {
       setHint(result.hint);
@@ -892,15 +886,56 @@ export function TimelineEditor({
   const quickThree = () =>
     applyTemplate(applyThreeMonitorTemplate(timelineRef.current, assets, selectedAssetIds));
 
-  const addViaButton = (bereich: ClipBereich) => {
-    const asset = pickSelected()[0] ?? assets[0];
-    if (!asset) {
-      setHint('Bitte zuerst ein Bild oder Video hochladen.');
-      return;
-    }
-    const dauer = defaultAssetDuration(asset);
-    addClip(buildDefaultClip(asset, bereich, earliestFreeStart(bereich, dauer)), asset);
+  /** Clip-Ids vor `onInsert`, um danach den Hochformat-Hinweis zu zeigen. */
+  const beforeInsertRef = useRef<Set<string> | null>(null);
+  const requestInsert = (bereich: ClipBereich) => {
+    setHint(null);
+    setConflict(null);
+    setPortraitHint(null);
+    beforeInsertRef.current = new Set(timelineRef.current.clips.map((c) => c.id));
+    onInsert?.(bereich);
   };
+  useEffect(() => {
+    const before = beforeInsertRef.current;
+    if (!before) return;
+    beforeInsertRef.current = null;
+    for (const clip of timeline.clips) {
+      if (before.has(clip.id) || clip.bereich === 'alle' || clip.projektion !== 'monitor') continue;
+      const asset = assetMap.get(clip.assetId);
+      if (asset && asset.hoehe > asset.breite) {
+        setPortraitHint({ clipId: clip.id, monitor: clip.bereich });
+        return;
+      }
+    }
+  });
+
+  /** Ziel für „Einfügen“, solange nichts ausgewählt ist. */
+  const [insertTarget, setInsertTarget] = useState<ClipBereich>('alle');
+  const selectedBereiche = new Set(timeline.clips.filter((c) => selectedIds.includes(c.id)).map((c) => c.bereich));
+  const pickerValue =
+    selectedIds.length === 0 ? insertTarget : selectedBereiche.size === 1 ? [...selectedBereiche][0]! : null;
+
+  const chooseBereich = useCallback(
+    (bereich: ClipBereich) => {
+      const ids = selectedIdsRef.current;
+      if (ids.length === 0) {
+        setInsertTarget(bereich);
+        return;
+      }
+      const { clips } = timelineRef.current;
+      if (clips.every((c) => !ids.includes(c.id) || c.bereich === bereich)) return;
+      const next = setClipsBereich(timelineRef.current, ids, bereich, assets);
+      if (!next) {
+        setConflict(CONFLICT_MESSAGE);
+        return;
+      }
+      setConflict(null);
+      setPortraitHint(null);
+      onClearExternalConflict?.();
+      emit(next.clips);
+    },
+    [assets, emit, onClearExternalConflict],
+  );
 
   const dropAssetAt = (assetId: string, bereich: ClipBereich, startSec?: number) => {
     const asset = assetMap.get(assetId);
@@ -1360,23 +1395,12 @@ export function TimelineEditor({
           break;
         case 'a':
         case 'A':
-          if (!readOnly && selectedClip) {
-            e.preventDefault();
-            updateClip({ ...selectedClip, bereich: 'alle', projektion: undefined });
-          }
-          break;
         case '1':
         case '2':
         case '3':
-          if (!readOnly && selectedClip) {
+          if (!readOnly) {
             e.preventDefault();
-            const m = Number(e.key) as 1 | 2 | 3;
-            const asset = assetMap.get(selectedClip.assetId);
-            const proj =
-              selectedClip.bereich === 'alle'
-                ? (asset ? defaultProjektionForAsset(asset, m) : 'wand')
-                : selectedClip.projektion;
-            updateClip({ ...selectedClip, bereich: m, projektion: proj });
+            chooseBereich(e.key === 'a' || e.key === 'A' ? 'alle' : (Number(e.key) as 1 | 2 | 3));
           }
           break;
         case 'Escape':
@@ -1386,7 +1410,7 @@ export function TimelineEditor({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [assetMap, onRedo, onUndo, playback, readOnly, removeSelected, selectedClip, selectedIds, setSelectedIds, total, updateClip]);
+  }, [chooseBereich, onRedo, onUndo, playback, readOnly, removeSelected, selectedIds, setSelectedIds, total]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1471,7 +1495,7 @@ export function TimelineEditor({
         aria-label="Zeitleiste"
       >
         {/* Transport-Bar */}
-        <div className="flex h-11 shrink-0 items-center gap-1.5 px-3 sm:gap-2">
+        <div className="flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto px-3 sm:gap-2">
           <button
             type="button"
             className={ui.icon}
@@ -1507,6 +1531,23 @@ export function TimelineEditor({
           </span>
 
           <div className="flex-1" />
+
+          {!readOnly && (
+            <>
+              <BereichPicker value={pickerValue} onChange={chooseBereich} />
+              {onInsert && (
+                <button
+                  type="button"
+                  className={cn(ui.secondary, 'h-8 shrink-0 px-2.5 text-[12px]')}
+                  title="Angehakte Medien am Abspielkopf einfügen"
+                  onClick={() => requestInsert(pickerValue ?? insertTarget)}
+                >
+                  Einfügen
+                </button>
+              )}
+              <div className="flex-1" />
+            </>
+          )}
 
           {!readOnly && (
             <button
@@ -1584,13 +1625,13 @@ export function TimelineEditor({
                 style={{ gridColumn: 1, gridRow: 1 }}
               >
                 <span>Monitore</span>
-                {!readOnly && (
+                {!readOnly && onInsert && (
                   <button
                     type="button"
                     className="inline-flex size-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer"
                     aria-label="Clip über alle drei Monitore hinzufügen"
                     title="Ganze Wand (+)"
-                    onClick={() => addViaButton('alle')}
+                    onClick={() => requestInsert('alle')}
                   >
                     <Plus className="size-3.5" aria-hidden="true" />
                   </button>
@@ -1650,12 +1691,12 @@ export function TimelineEditor({
                     style={{ gridColumn: 1, gridRow: idx + 2 }}
                   >
                     <span className="truncate font-mono text-[12px] text-zinc-300">{m}</span>
-                    {!readOnly && (
+                    {!readOnly && onInsert && (
                       <button
                         type="button"
                         aria-label={`Clip zu „Monitor ${m}“ hinzufügen`}
                         title={`Medium zu Monitor ${m} hinzufügen`}
-                        onClick={() => addViaButton(m)}
+                        onClick={() => requestInsert(m)}
                         className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer"
                       >
                         <Plus className="size-4" aria-hidden="true" />
@@ -1973,4 +2014,4 @@ export function TimelineEditor({
       )}
     </div>
   );
-}
+});

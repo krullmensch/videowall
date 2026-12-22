@@ -68,6 +68,23 @@ input[type="number"] {
   background: transparent;
 }
 
+.media-highlight {
+  background: rgba(251, 191, 36, 0.1);
+  box-shadow: inset 0 0 0 2px #fcd34d;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .media-highlight {
+    animation: media-highlight 1s ease-in-out 2;
+  }
+}
+
+@keyframes media-highlight {
+  50% {
+    background: rgba(251, 191, 36, 0.22);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

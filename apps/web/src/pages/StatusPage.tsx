@@ -32,6 +32,7 @@ import {
   MultiClipInspector,
   LayoutTemplates,
   TimelineEditor,
+  type TimelineEditorHandle,
   applyFullWallTemplate,
   applyThreeMonitorTemplate,
   hasClipConflict,
@@ -41,6 +42,7 @@ import { ActionMenu } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { showToast } from '../components/ui/Toaster';
 import { WallPreviewCanvas, formatTime } from '../components/WallPreviewCanvas';
+import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { usePlayback } from '../hooks/usePlayback';
 import { useStudioController } from '../hooks/useStudioController';
@@ -177,6 +179,9 @@ export function StatusPage() {
     reloadFromServer,
     setHasActiveUploads,
   } = controller;
+
+  const editorRef = useRef<TimelineEditorHandle>(null);
+  const { insertChecked, mediaPrompt } = useDesktopTimelineActions(controller, editorRef);
 
   const [withdrawBusy, setWithdrawBusy] = useState(false);
   const [withdrawn, setWithdrawn] = useState(false);
@@ -535,15 +540,17 @@ export function StatusPage() {
                 await reloadBeitrag();
               }}
               onDeleteAsset={handleDeleteAsset}
+              prompt={mediaPrompt}
             />
           </aside>
 
           <section className="order-3 flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:order-2">
             <TimelineEditor
+              ref={editorRef}
+              onInsert={insertChecked}
               timeline={timeline}
               assets={assets}
               bezelPx={bezelPx}
-              selectedAssetIds={selectedAssetIds}
               selectedClipIds={selectedClipIds}
               onSelectClips={setSelectedClipIds}
               renderInspectorExternally

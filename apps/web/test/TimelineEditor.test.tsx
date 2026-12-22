@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TimelineEditor, TIMELINE_LABEL_WIDTH_PX, timelineContentWidth } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
+import { insertAssets } from '../src/lib/timelineOps';
 
 function asset(
   id: string,
@@ -36,9 +37,30 @@ function gridWidth(viewDuration: number): string {
   return el.style.width;
 }
 
-function Harness({ initial = empty, assets }: { initial?: Timeline; assets: Asset[] }) {
+/** `onInsert` steht hier für die Seite: das erste Medium gilt als angehakt. */
+function Harness({
+  initial = empty,
+  assets,
+  onChange,
+}: {
+  initial?: Timeline;
+  assets: Asset[];
+  onChange?: (t: Timeline) => void;
+}) {
   const [timeline, setTimeline] = useState<Timeline>(initial);
-  return <TimelineEditor timeline={timeline} assets={assets} bezelPx={99} onChange={setTimeline} />;
+  const change = (next: Timeline) => {
+    onChange?.(next);
+    setTimeline(next);
+  };
+  return (
+    <TimelineEditor
+      timeline={timeline}
+      assets={assets}
+      bezelPx={99}
+      onChange={change}
+      onInsert={(bereich) => change(insertAssets(timeline, assets.slice(0, 1), bereich, 0).timeline)}
+    />
+  );
 }
 
 describe('TimelineEditor', () => {
@@ -103,23 +125,21 @@ describe('TimelineEditor', () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const landscape = asset('land', 'bild', undefined, { breite: 1920, hoehe: 1080 });
-    const { rerender } = render(
-      <TimelineEditor timeline={empty} assets={[landscape]} bezelPx={99} onChange={onChange} />,
-    );
+    const first = render(<Harness assets={[landscape]} onChange={onChange} />);
 
     await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 1“ hinzufügen' }));
     expect(onChange.mock.calls[0][0].clips[0].projektion).toBe('wand');
+    first.unmount();
 
     onChange.mockClear();
     const portrait = asset('port', 'bild', undefined, { breite: 1080, hoehe: 1920 });
-    rerender(<TimelineEditor timeline={empty} assets={[portrait]} bezelPx={99} onChange={onChange} />);
+    render(<Harness assets={[portrait]} onChange={onChange} />);
     await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 2“ hinzufügen' }));
 
     const created: Timeline = onChange.mock.calls[0][0];
     expect(created.clips[0].projektion).toBe('monitor');
     expect(screen.getByRole('status')).toHaveTextContent('Monitor 2');
 
-    rerender(<TimelineEditor timeline={created} assets={[portrait]} bezelPx={99} onChange={onChange} />);
     await user.click(screen.getByRole('button', { name: 'Als Wand-Ausschnitt' }));
     expect(onChange.mock.calls[1][0].clips[0].projektion).toBe('wand');
   });

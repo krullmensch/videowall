@@ -156,6 +156,7 @@ describe('UploadPage & StatusPage', () => {
       new File(['pngdata'], 'plakat.png', { type: 'image/png' }),
     );
     await screen.findByText('plakat.png');
+    await user.click(screen.getByRole('checkbox', { name: 'plakat.png auswählen' }));
     for (const m of [1, 2, 3]) {
       await user.click(screen.getByRole('button', { name: `Clip zu „Monitor ${m}“ hinzufügen` }));
     }

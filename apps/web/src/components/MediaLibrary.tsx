@@ -1,3 +1,4 @@
+import type { MediaPrompt } from '../hooks/useDesktopTimelineActions';
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Asset } from '@videowand/shared';
@@ -39,6 +40,8 @@ export interface MediaLibraryProps {
   onUploaded: () => Promise<void>;
   onDeleteAsset?: (assetId: string) => Promise<void>;
   readOnly?: boolean;
+  /** Hinweis samt Hervorhebung, z. B. wenn beim Einfügen nichts angehakt ist. */
+  prompt?: MediaPrompt | null;
 }
 
 interface ActiveUpload {
@@ -118,6 +121,7 @@ export function MediaLibrary({
   onUploaded,
   onDeleteAsset,
   readOnly = false,
+  prompt = null,
 }: MediaLibraryProps) {
   const [uploads, setUploads] = useState<ActiveUpload[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -125,6 +129,19 @@ export function MediaLibrary({
   const [pageDragActive, setPageDragActive] = useState(false);
   const dragDepthRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [highlight, setHighlight] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!prompt) {
+      setHighlight(false);
+      return;
+    }
+    setHighlight(true);
+    listRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    const timer = window.setTimeout(() => setHighlight(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [prompt?.nonce]);
 
   const uploadFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -235,7 +252,11 @@ export function MediaLibrary({
   };
 
   return (
-    <section className="flex flex-col gap-3 p-3" aria-label="Medien">
+    <section
+      className={cn('flex flex-col gap-3 p-3', highlight && 'media-highlight')}
+      data-highlight={highlight || undefined}
+      aria-label="Medien"
+    >
       <div className="flex items-center justify-between">
         <span className={ui.label}>Medien</span>
         <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{assets.length}</span>
@@ -307,80 +328,90 @@ export function MediaLibrary({
         </div>
       ))}
 
-      {assets.length === 0 ? (
-        <p className="py-2 text-[12px] text-zinc-500">Noch keine Medien hochgeladen.</p>
-      ) : (
-        <ul className="flex flex-col gap-1.5">
-          {assets.map((asset) => {
-            const selected = selectedAssetIds.includes(asset.id);
-            return (
-              <li
-                key={asset.id}
-                className={cn(
-                  'group flex cursor-grab items-center gap-2 rounded-md border px-2.5 py-2 transition-colors active:cursor-grabbing',
-                  selected
-                    ? 'border-white/40 bg-white/[0.08]'
-                    : 'border-white/10 bg-[#111114] hover:border-white/20',
-                )}
-                draggable={!readOnly}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(ASSET_MIME, asset.id);
-                  e.dataTransfer.effectAllowed = 'copy';
-                  // Native Drag-Vorschau ausblenden; stattdessen hängt das Thumbnail am Zeiger (DragThumbnailOverlay).
-                  try {
-                    const img = getTransparentDragImage();
-                    if (img) e.dataTransfer.setDragImage?.(img, 0, 0);
-                  } catch {
-                    /* setDragImage nicht unterstützt */
-                  }
-                  startAssetDrag(asset, e.clientX, e.clientY);
-                }}
-                onDragEnd={() => endDrag()}
-              >
-                <input
-                  type="checkbox"
-                  checked={selected}
-                  onChange={() => onToggleSelect(asset.id)}
-                  aria-label={`${asset.originalName} auswählen`}
-                  className="size-3.5 shrink-0 accent-white"
-                />
-                <AssetThumbnail
-                  asset={asset}
-                  className="size-9 shrink-0 overflow-hidden rounded border border-white/10 bg-black"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[12px] font-medium text-zinc-100" title={asset.originalName}>
-                    {asset.originalName}
-                  </p>
-                  <p className="font-mono text-[10px] text-zinc-500 tabular-nums">
-                    {asset.typ === 'video' ? 'Video' : 'Bild'} · {asset.breite}×{asset.hoehe}
-                    {asset.typ === 'video' && typeof asset.dauer === 'number'
-                      ? ` · ${formatDuration(asset.dauer)}`
-                      : ''}
-                  </p>
-                  <AssetPreviewState asset={asset} />
-                </div>
-                {!readOnly && onDeleteAsset && (
-                  <button
-                    type="button"
-                    aria-label={`${asset.originalName} löschen`}
-                    title="Löschen"
-                    onClick={() => {
-                      setError(null);
-                      onDeleteAsset(asset.id).catch((e: unknown) =>
-                        setError(e instanceof Error ? e.message : 'Löschen fehlgeschlagen.'),
-                      );
-                    }}
-                    className={cn(ui.icon, 'text-zinc-500 hover:text-red-400')}
-                  >
-                    <Trash className="size-4" aria-hidden="true" />
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <div ref={listRef} className="flex flex-col gap-3">
+        {/* Die Live-Region bleibt stehen, damit Screenreader den Text melden; die Rolle nur mit Inhalt. */}
+        <div aria-live="polite" role={prompt ? 'status' : undefined} className={prompt ? undefined : 'sr-only'}>
+          {prompt && (
+            <p key={prompt.nonce} className="text-[12px] font-medium text-amber-200 text-pretty">
+              {prompt.message}
+            </p>
+          )}
+        </div>
+        {assets.length === 0 ? (
+          <p className="py-2 text-[12px] text-zinc-500">Noch keine Medien hochgeladen.</p>
+        ) : (
+          <ul className="flex flex-col gap-1.5">
+            {assets.map((asset) => {
+              const selected = selectedAssetIds.includes(asset.id);
+              return (
+                <li
+                  key={asset.id}
+                  className={cn(
+                    'group flex cursor-grab items-center gap-2 rounded-md border px-2.5 py-2 transition-colors active:cursor-grabbing',
+                    selected
+                      ? 'border-white/40 bg-white/[0.08]'
+                      : 'border-white/10 bg-[#111114] hover:border-white/20',
+                  )}
+                  draggable={!readOnly}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(ASSET_MIME, asset.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                    // Native Drag-Vorschau ausblenden; stattdessen hängt das Thumbnail am Zeiger (DragThumbnailOverlay).
+                    try {
+                      const img = getTransparentDragImage();
+                      if (img) e.dataTransfer.setDragImage?.(img, 0, 0);
+                    } catch {
+                      /* setDragImage nicht unterstützt */
+                    }
+                    startAssetDrag(asset, e.clientX, e.clientY);
+                  }}
+                  onDragEnd={() => endDrag()}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => onToggleSelect(asset.id)}
+                    aria-label={`${asset.originalName} auswählen`}
+                    className="size-3.5 shrink-0 accent-white"
+                  />
+                  <AssetThumbnail
+                    asset={asset}
+                    className="size-9 shrink-0 overflow-hidden rounded border border-white/10 bg-black"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12px] font-medium text-zinc-100" title={asset.originalName}>
+                      {asset.originalName}
+                    </p>
+                    <p className="font-mono text-[10px] text-zinc-500 tabular-nums">
+                      {asset.typ === 'video' ? 'Video' : 'Bild'} · {asset.breite}×{asset.hoehe}
+                      {asset.typ === 'video' && typeof asset.dauer === 'number'
+                        ? ` · ${formatDuration(asset.dauer)}`
+                        : ''}
+                    </p>
+                    <AssetPreviewState asset={asset} />
+                  </div>
+                  {!readOnly && onDeleteAsset && (
+                    <button
+                      type="button"
+                      aria-label={`${asset.originalName} löschen`}
+                      title="Löschen"
+                      onClick={() => {
+                        setError(null);
+                        onDeleteAsset(asset.id).catch((e: unknown) =>
+                          setError(e instanceof Error ? e.message : 'Löschen fehlgeschlagen.'),
+                        );
+                      }}
+                      className={cn(ui.icon, 'text-zinc-500 hover:text-red-400')}
+                    >
+                      <Trash className="size-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
 
       {!readOnly && <DragThumbnailOverlay />}
 

@@ -1,0 +1,286 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import type { Asset, Beitrag, Clip, Timeline } from '@videowand/shared';
+import { createRef, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as api from '../src/api/client';
+import { App } from '../src/App';
+import { CONFLICT_MESSAGE, TimelineEditor, type TimelineEditorHandle } from '../src/components/TimelineEditor';
+
+vi.mock('../src/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/api/client')>();
+  return {
+    ...actual,
+    getPublicEinstellungen: vi.fn(),
+    createBeitrag: vi.fn(),
+    getBeitrag: vi.fn(),
+    updateBeitrag: vi.fn(),
+    einreichen: vi.fn(),
+    zurueckziehen: vi.fn(),
+    deleteAsset: vi.fn(),
+    uploadAssetWithTus: vi.fn(),
+  };
+});
+
+const asset = (id: string): Asset => ({
+  id,
+  beitragId: 'b-1',
+  originalName: `${id}.png`,
+  typ: 'bild',
+  mimeType: 'image/png',
+  breite: 1920,
+  hoehe: 1080,
+  groesseBytes: 1,
+  pfad: `/tmp/${id}`,
+  erstelltAm: '2026-12-09T10:00:00.000Z',
+});
+
+const BEITRAG: Beitrag = {
+  id: 'b-1',
+  titel: '',
+  einreicherName: '',
+  status: 'entwurf',
+  erstelltAm: '2026-12-09T10:00:00.000Z',
+  aktualisiertAm: '2026-12-09T10:00:00.000Z',
+  timeline: { version: 1, clips: [] },
+  renderStatus: 'ausstehend',
+  sofortRendern: false,
+  dauer: 0,
+};
+
+const clip = (id: string, bereich: Clip['bereich'], start = 0): Clip => ({
+  id,
+  assetId: 'a1',
+  bereich,
+  start,
+  dauer: 10,
+  einpassung: 'füllen',
+});
+
+const clipEls = () => Array.from(document.querySelectorAll<HTMLElement>('[data-clip-id]'));
+const areas = () => clipEls().map((el) => el.getAttribute('data-bereich'));
+const picker = () => screen.getByRole('group', { name: 'Bereich' });
+const area = (name: string) => within(picker()).getByRole('button', { name });
+const pressed = () =>
+  within(picker())
+    .getAllByRole('button')
+    .filter((b) => b.getAttribute('aria-pressed') === 'true')
+    .map((b) => b.textContent);
+const press = (key: string, init: KeyboardEventInit = {}) => {
+  (document.activeElement as HTMLElement | null)?.blur();
+  fireEvent.keyDown(window, { key, ...init });
+};
+
+function Editor({ clips, onChange }: { clips: Clip[]; onChange?: (t: Timeline) => void }) {
+  const [timeline, setTimeline] = useState<Timeline>({ version: 1, clips });
+  return (
+    <TimelineEditor
+      timeline={timeline}
+      assets={[asset('a1')]}
+      bezelPx={99}
+      onInsert={() => undefined}
+      onChange={(next) => {
+        onChange?.(next);
+        setTimeline(next);
+      }}
+    />
+  );
+}
+
+describe('Bereichsauswahl in der Abspielleiste', () => {
+  it('steht mit „Einfügen“ in der Abspielleiste, auch eingeklappt', async () => {
+    const user = userEvent.setup();
+    render(<Editor clips={[]} />);
+    const dock = screen.getByLabelText('Zeitleiste');
+    expect(dock).toContainElement(picker());
+    expect(within(picker()).getAllByRole('button').map((b) => b.textContent)).toEqual(['Alle', '1', '2', '3']);
+    expect(pressed()).toEqual(['Alle']);
+    await user.click(screen.getByRole('button', { name: 'Timeline einklappen' }));
+    expect(dock).toContainElement(picker());
+    expect(screen.getByRole('button', { name: 'Einfügen' })).toBeInTheDocument();
+  });
+
+  it('fehlt im Nur-Lesen-Modus', () => {
+    render(<TimelineEditor timeline={{ version: 1, clips: [] }} assets={[]} bezelPx={99} readOnly onInsert={vi.fn()} />);
+    expect(screen.queryByRole('group', { name: 'Bereich' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Einfügen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /hinzufügen/ })).toBeNull();
+  });
+
+  it('übergibt das gewählte Ziel an „Einfügen“ und die Spur an „+“', async () => {
+    const user = userEvent.setup();
+    const onInsert = vi.fn();
+    render(<TimelineEditor timeline={{ version: 1, clips: [] }} assets={[]} bezelPx={99} onInsert={onInsert} />);
+    await user.click(screen.getByRole('button', { name: 'Einfügen' }));
+    await user.click(area('2'));
+    expect(pressed()).toEqual(['2']);
+    await user.click(screen.getByRole('button', { name: 'Einfügen' }));
+    await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 3“ hinzufügen' }));
+    await user.click(screen.getByRole('button', { name: 'Clip über alle drei Monitore hinzufügen' }));
+    press('3');
+    await user.click(screen.getByRole('button', { name: 'Einfügen' }));
+    expect(onInsert.mock.calls.map((c) => c[0])).toEqual(['alle', 2, 3, 'alle', 3]);
+  });
+
+  it('zeigt und ändert den Bereich des ausgewählten Clips', async () => {
+    const user = userEvent.setup();
+    render(<Editor clips={[clip('c1', 2)]} />);
+    await user.click(screen.getByText('a1.png'));
+    expect(pressed()).toEqual(['2']);
+    await user.click(area('3'));
+    expect(areas()).toEqual(['3']);
+    expect(pressed()).toEqual(['3']);
+  });
+
+  it('drückt bei gemischter Gruppe nichts und lässt bei Kollision alles stehen', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Editor clips={[clip('c1', 1), clip('c2', 2)]} onChange={onChange} />);
+    press('a', { metaKey: true });
+    expect(pressed()).toEqual([]);
+    await user.click(area('3'));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(CONFLICT_MESSAGE);
+    expect(areas()).toEqual(['1', '2']);
+  });
+
+  it('wendet die Tasten A, 1, 2, 3 auf die ganze Gruppe an', () => {
+    render(<Editor clips={[clip('c1', 1), clip('c2', 1, 10)]} />);
+    press('a', { metaKey: true });
+    for (const [key, expected] of [['2', '2'], ['3', '3'], ['a', 'alle'], ['1', '1']] as const) {
+      press(key);
+      expect(areas()).toEqual([expected, expected]);
+    }
+  });
+
+  it('springt mit revealTime auch hinter die bisherige Länge und scrollt dorthin', () => {
+    const ref = createRef<TimelineEditorHandle>();
+    const short: Timeline = { version: 1, clips: [clip('c1', 1)] };
+    const long: Timeline = { version: 1, clips: [clip('c1', 1), clip('c2', 1, 90)] };
+    const { rerender } = render(<TimelineEditor ref={ref} timeline={short} assets={[]} bezelPx={99} />);
+    const scroller = screen.getByTestId('timeline-grid').parentElement!;
+    Object.defineProperty(scroller, 'clientWidth', { value: 736, configurable: true });
+    const lane = scroller.querySelector<HTMLElement>('[data-testid="timeline-grid"] > .pointer-events-none.relative')!;
+    lane.getBoundingClientRect = () => ({ width: 1050 }) as DOMRect;
+
+    act(() => {
+      rerender(<TimelineEditor ref={ref} timeline={long} assets={[]} bezelPx={99} />);
+      ref.current!.revealTime(90);
+    });
+
+    expect(ref.current!.getTime()).toBe(90);
+    // Ansicht 105 s, Spur 1050 px: 90 s liegt bei 900 px, sichtbar sind 600 px.
+    expect(scroller.scrollLeft).toBe(840);
+  });
+});
+
+describe.each([
+  ['UploadPage', '/'],
+  ['StatusPage', '/beitrag/b-1'],
+])('Einfügen auf der %s', (_name, path) => {
+  const upload = () => path === '/';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.setItem('videowand.tutorial.v1', 'done');
+    vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: BEITRAG, assets: [] });
+    vi.mocked(api.uploadAssetWithTus).mockReturnValue({ promise: Promise.resolve('a1'), abort: vi.fn() });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function setup(assets: Asset[]) {
+    const user = userEvent.setup();
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: BEITRAG, assets });
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <App />
+      </MemoryRouter>,
+    );
+    if (upload() && assets.length > 0) await uploadFile(user);
+    await screen.findByRole('button', { name: 'Einfügen' });
+    if (assets.length > 0) await screen.findByText(assets[0]!.originalName);
+    return user;
+  }
+
+  const uploadFile = (user: ReturnType<typeof userEvent.setup>) =>
+    user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      new File(['x'], 'a1.png', { type: 'image/png' }),
+    );
+  const check = (user: ReturnType<typeof userEvent.setup>, name: string) =>
+    user.click(screen.getByRole('checkbox', { name: `${name}.png auswählen` }));
+  const media = () => screen.getByRole('region', { name: 'Medien' });
+  const insert = () => screen.getByRole('button', { name: 'Einfügen' });
+
+  it('setzt nur angehakte Medien in Haken-Reihenfolge auf den gewählten Monitor', async () => {
+    const user = await setup([asset('a1'), asset('a2'), asset('a3')]);
+    expect(screen.getAllByRole('group', { name: 'Bereich' })).toHaveLength(1);
+    await check(user, 'a3');
+    await check(user, 'a2');
+    expect(pressed()).toEqual(['Alle']);
+    await user.click(area('2'));
+    await user.click(insert());
+
+    expect(areas()).toEqual(['2', '2']);
+    expect(clipEls().map((el) => el.getAttribute('aria-label')!.split(',')[0])).toEqual(['a3.png', 'a2.png']);
+    expect(clipEls().map((el) => el.getAttribute('aria-pressed'))).toEqual(['true', 'true']);
+    expect(screen.getByRole('checkbox', { name: 'a3.png auswählen' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'a2.png auswählen' })).toBeChecked();
+    expect(media()).not.toHaveAttribute('data-highlight', 'true');
+  });
+
+  it('setzt den Abspielkopf auf den neuen Clip, auch wenn die Timeline wächst', async () => {
+    const user = await setup([asset('a1')]);
+    await check(user, 'a1');
+    await user.click(insert());
+    const first = parseFloat(clipEls()[0]!.style.width);
+    // Deselect, sonst bleibt „Einfügen“ beim Ziel des ausgewählten Clips.
+    press('Escape');
+    await user.click(insert());
+
+    expect(clipEls()).toHaveLength(2);
+    expect(screen.getByTestId('timeline-playhead').style.left).toBe(clipEls()[1]!.style.left);
+    expect(parseFloat(clipEls()[1]!.style.left)).toBeCloseTo(first);
+  });
+
+  it('fügt ohne Haken nichts ein und hebt die Medien-Leiste 2 s hervor', async () => {
+    const user = await setup([asset('a1')]);
+    await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 1“ hinzufügen' }));
+    expect(clipEls()).toHaveLength(0);
+    expect(within(media()).getByRole('status')).toHaveTextContent('Hake zuerst ein Medium an.');
+    await check(user, 'a1');
+    expect(within(media()).queryByRole('status')).toBeNull();
+    await check(user, 'a1');
+
+    vi.useFakeTimers();
+    fireEvent.click(insert());
+    expect(clipEls()).toHaveLength(0);
+    expect(media()).toHaveAttribute('data-highlight', 'true');
+    act(() => void vi.advanceTimersByTime(1999));
+    expect(media()).toHaveAttribute('data-highlight', 'true');
+    act(() => void vi.advanceTimersByTime(1));
+    expect(media()).not.toHaveAttribute('data-highlight', 'true');
+    // Der Text bleibt, ein zweiter Klick löst erneut aus.
+    expect(within(media()).getByRole('status')).toHaveTextContent('Hake zuerst ein Medium an.');
+    fireEvent.click(insert());
+    expect(media()).toHaveAttribute('data-highlight', 'true');
+  });
+
+  it('bittet ohne Medien um einen Upload und räumt den Text danach weg', async () => {
+    const user = await setup([]);
+    await user.click(insert());
+    expect(within(media()).getByRole('status')).toHaveTextContent('Lade zuerst ein Medium hoch.');
+    expect(clipEls()).toHaveLength(0);
+
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: BEITRAG, assets: [asset('a1')] });
+    await uploadFile(user);
+    await screen.findByText('a1.png');
+    expect(within(media()).queryByRole('status')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'a1.png auswählen' })).not.toBeChecked();
+  });
+});

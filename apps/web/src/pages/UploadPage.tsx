@@ -12,12 +12,14 @@ import {
   MultiClipInspector,
   LayoutTemplates,
   TimelineEditor,
+  type TimelineEditorHandle,
   applyFullWallTemplate,
   applyThreeMonitorTemplate,
   hasClipConflict,
   type TemplateResult,
 } from '../components/TimelineEditor';
 import { showToast } from '../components/ui/Toaster';
+import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useStudioController } from '../hooks/useStudioController';
 import { useUploadQueue } from '../hooks/useUploadQueue';
@@ -81,6 +83,9 @@ export function UploadPage() {
     setHasActiveUploads,
     redirectToStatusPath,
   } = controller;
+
+  const editorRef = useRef<TimelineEditorHandle>(null);
+  const { insertChecked, mediaPrompt } = useDesktopTimelineActions(controller, editorRef);
 
   useEffect(() => {
     setHasActiveUploads(uploadQueue.hasActiveUploads);
@@ -313,18 +318,20 @@ export function UploadPage() {
             onToggleSelect={toggleSelectAsset}
             onUploaded={reloadBeitrag}
             onDeleteAsset={handleDeleteAsset}
+            prompt={demo ? null : mediaPrompt}
           />
         </aside>
 
         {/* Mitte: Unified 3-Monitor-Bühne + 3-Zeilen-Timeline-Dock */}
         <section className="order-3 flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:order-2">
           <TimelineEditor
+            ref={editorRef}
+            onInsert={tourActive ? undefined : insertChecked}
             timeline={shownTimeline}
             assets={shownAssets}
             bezelPx={bezelPx}
             readOnly={tourActive}
             playbackCommand={playbackCommand}
-            selectedAssetIds={shownSelectedAssetIds}
             selectedClipIds={shownSelectedClipIds}
             onSelectClips={tourActive ? undefined : setSelectedClipIds}
             renderInspectorExternally
