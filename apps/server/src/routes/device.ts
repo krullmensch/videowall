@@ -96,7 +96,17 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
       fps: e.fps,
       calibration: { active: ctx.queue.getCalibrationActive(), bezelPx: e.bezelPx },
       keepArchiveIds: ctx.beitraege.listPendingArchiveUploads(),
+      laufzeitbalken: e.laufzeitbalken,
     };
+  });
+
+  // The only setting a device may change (switch in the mac-app).
+  app.put('/api/device/laufzeitbalken', { preHandler }, async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    if (typeof body.aktiv !== 'boolean' || Object.keys(body).length !== 1) {
+      return reply.code(400).send({ error: 'Erwartet wird genau { aktiv: boolean }.' });
+    }
+    return { aktiv: ctx.einstellungen.update({ laufzeitbalken: body.aktiv }).laufzeitbalken };
   });
 
   app.post('/api/device/heartbeat', { preHandler, bodyLimit: BODY_LIMIT }, async (request, reply) => {

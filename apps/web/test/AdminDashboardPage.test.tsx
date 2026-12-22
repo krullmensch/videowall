@@ -118,6 +118,7 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
     renderFensterEnde: '05:00',
     archivZiel: '/Volumes/Archiv',
     drehungProMonitor: ['cw', 'cw', 'cw'],
+    laufzeitbalken: true,
   },
   speicher: {
     serverBytes: 5_000_000,
@@ -381,6 +382,33 @@ describe('AdminDashboardPage', () => {
     await waitFor(() =>
       expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(expect.objectContaining({ fps: 25 })),
     );
+  });
+
+  it('schaltet den Laufzeitbalken sofort um, ohne Entwürfe mitzuspeichern', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    let saved = SAMPLE_DASHBOARD.einstellungen;
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...SAMPLE_DASHBOARD, einstellungen: saved }));
+    vi.mocked(api.updateAdminEinstellungen).mockImplementation(async (payload) => {
+      saved = { ...saved, ...payload };
+      return saved;
+    });
+
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+    const fpsInput = screen.getByLabelText(/Bildrate/i);
+    await user.clear(fpsInput);
+    await user.type(fpsInput, '25');
+
+    const toggle = screen.getByRole('switch', { name: 'Laufzeitbalken' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(toggle).toHaveAccessibleDescription('Zeigt am unteren Rand der Wand, wie lange ein Beitrag noch läuft.');
+
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+    expect(api.updateAdminEinstellungen).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0][0]).toMatchObject({ laufzeitbalken: false, fps: 30 });
+    expect(screen.getByLabelText(/Bildrate/i)).toHaveValue(25);
   });
 
   it('zeigt Queue-Badges, bereite Beiträge außerhalb der Warteschlange und fügt sie hinzu', async () => {

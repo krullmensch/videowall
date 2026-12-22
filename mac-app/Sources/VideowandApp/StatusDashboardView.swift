@@ -129,11 +129,30 @@ struct StatusDashboardView: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
+            progressBarToggle
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text("Status aktualisiert \(StudioFormat.age(since: appState.lastSnapshotAt, now: context.date))")
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private var progressBarToggle: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Laufzeitbalken", isOn: Binding(
+                get: { appState.isProgressBarOn },
+                set: { appState.setProgressBarEnabled($0) }))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(appState.progressBarSwitch.isSending)
+                .help("Zeigt am unteren Rand der Wand, wie lange ein Beitrag noch läuft.")
+            if let error = appState.progressBarSwitch.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

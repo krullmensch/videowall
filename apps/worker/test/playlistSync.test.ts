@@ -46,6 +46,7 @@ const fullLocal = (overrides: Record<string, unknown> = {}) => ({
   rotations: ['cw', 'cw', 'cw'],
   fps: 30,
   calibration: { active: false, bezelPx: 99 },
+  laufzeitbalken: true,
   ...overrides,
 });
 
@@ -63,6 +64,18 @@ afterEach(() => {
 });
 
 describe('PlaylistSyncManager', () => {
+  it('writes laufzeitbalken into playlist.json, defaults to on, and keeps it on local expiry', () => {
+    manager.syncFromServer(serverPlaylist());
+    expect(readPlaylist().laufzeitbalken).toBe(true);
+
+    expiryStore.record(STORY_FILE, new Date('2026-01-01T12:00:00.000Z').toISOString());
+    manager.syncFromServer(serverPlaylist({ laufzeitbalken: false }), new Date('2026-01-01T11:00:00.000Z'));
+    expect(readPlaylist().laufzeitbalken).toBe(false);
+
+    manager.enforceLocalExpiry(new Date('2026-01-01T13:00:00.000Z'));
+    expect(readPlaylist()).toMatchObject({ items: ['b1.mp4'], laufzeitbalken: false });
+  });
+
   it('forwards playNowRevision to the player and keeps it when expiry rewrites playlist.json', () => {
     expiryStore.record(STORY_FILE, new Date('2026-01-01T12:00:00.000Z').toISOString());
     manager.syncFromServer(

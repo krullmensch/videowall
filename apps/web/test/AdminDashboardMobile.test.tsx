@@ -162,6 +162,7 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
     renderFensterEnde: '05:00',
     archivZiel: '/Volumes/Archiv',
     drehungProMonitor: ['cw', 'cw', 'cw'],
+    laufzeitbalken: true,
   },
   speicher: {
     serverBytes: 5_000_000,
@@ -337,6 +338,32 @@ describe('AdminDashboardPage (mobile)', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Einstellungen' }));
     expect(await screen.findByLabelText(/Abruf-Intervall/)).toBeInTheDocument();
+  });
+
+  it('Mehr: the Laufzeitbalken switch mirrors the server and saves at once, keeping drafts', async () => {
+    const user = userEvent.setup();
+    let saved = SAMPLE_DASHBOARD.einstellungen;
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...EMPTY_EINGANG, einstellungen: saved }));
+    vi.mocked(api.updateAdminEinstellungen).mockImplementation(async (payload) => {
+      saved = { ...saved, ...payload };
+      return saved;
+    });
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Mehr' }));
+    await user.click(screen.getByRole('button', { name: /Erweitert/ }));
+    const fpsInput = screen.getByLabelText(/Bildrate/);
+    await user.clear(fpsInput);
+    await user.type(fpsInput, '25');
+
+    const toggle = screen.getByRole('switch', { name: 'Laufzeitbalken' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await user.click(toggle);
+
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+    expect(api.updateAdminEinstellungen).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0][0]).toMatchObject({ laufzeitbalken: false, fps: 30 });
+    expect(screen.getByLabelText(/Bildrate/)).toHaveValue(25);
   });
 
   it('Mehr: rotation draft is marked unsaved, saved without leaking FPS, and leaving prompts confirmation', async () => {

@@ -9,6 +9,7 @@ import type { AdminDashboardController } from '../../../hooks/useAdminDashboardC
 import type { Beitrag } from '@videowand/shared';
 import { ControlSlider, Download, Refresh, RotateCameraLeft, RotateCameraRight, Trash, WarningTriangle } from 'iconoir-react';
 import { cn } from '../../../lib/ui';
+import { ProgressBarSwitch } from '../ProgressBarSwitch';
 import { CalibrationPanel } from '../../CalibrationPanel';
 import { AdminActionSheet, AdminConfirmSheet, type AdminActionSheetItem } from './AdminMobileSheets';
 import { adminMobileUi } from './adminMobileUi';
@@ -336,6 +337,8 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
               ))}
             </select>
           </label>
+
+          <ProgressBarSwitch controller={controller} />
 
           <Disclosure open={extendedOpen} onToggle={setExtendedOpen} title="Erweitert (FPS, Render-Fenster, Archivpfad)">
             <label className="flex flex-col gap-1.5">

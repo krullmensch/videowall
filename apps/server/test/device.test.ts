@@ -39,6 +39,25 @@ describe('device routes', () => {
     }
   });
 
+  it('lets the device switch laufzeitbalken with a token and only that field', async () => {
+    const put = (payload: object, headers: Record<string, string> = auth) =>
+      t.app.inject({ method: 'PUT', url: '/api/device/laufzeitbalken', payload, headers });
+
+    expect((await put({ aktiv: false }, {})).statusCode).toBe(401);
+    expect((await put({ aktiv: false }, { authorization: 'Bearer nope' })).statusCode).toBe(401);
+    for (const payload of [{}, { aktiv: 1 }, { aktiv: 'false' }, { aktiv: false, fps: 25 }, [false]]) {
+      expect((await put(payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect(t.app.ctx.einstellungen.get()).toMatchObject({ laufzeitbalken: true, fps: 30 });
+
+    const res = await put({ aktiv: false });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ aktiv: false });
+    const cookie = await t.loginAdmin();
+    const admin = await t.app.inject({ method: 'GET', url: '/api/admin/einstellungen', headers: { cookie } });
+    expect(admin.json().laufzeitbalken).toBe(false);
+  });
+
   it('serves the playlist', async () => {
     const res = await dev('GET', '/api/device/playlist');
     expect(res.statusCode).toBe(200);

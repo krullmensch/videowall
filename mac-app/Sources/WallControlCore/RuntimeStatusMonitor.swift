@@ -62,6 +62,8 @@ public struct RuntimeSnapshot: Equatable, Sendable {
     public let worker: WorkerTelemetry?
     public let playlistCount: Int
     public let playlistRevision: Int
+    /// `laufzeitbalken` from `playlist.json`; on when the field or the file is missing.
+    public let progressBarEnabled: Bool
     public let mediaUsedBytes: UInt64
     public let diskFreeBytes: UInt64
     public let previewImageData: Data?
@@ -72,13 +74,14 @@ public struct RuntimeSnapshot: Equatable, Sendable {
     public init(playerService: ServiceState, workerService: ServiceState, player: PlayerTelemetry?,
                 worker: WorkerTelemetry?, playlistCount: Int, playlistRevision: Int, mediaUsedBytes: UInt64,
                 diskFreeBytes: UInt64, previewImageData: Data?, previewModifiedAt: Date?,
-                overallHealth: OverallHealth, statusSummary: String) {
+                overallHealth: OverallHealth, statusSummary: String, progressBarEnabled: Bool = true) {
         self.playerService = playerService
         self.workerService = workerService
         self.player = player
         self.worker = worker
         self.playlistCount = playlistCount
         self.playlistRevision = playlistRevision
+        self.progressBarEnabled = progressBarEnabled
         self.mediaUsedBytes = mediaUsedBytes
         self.diskFreeBytes = diskFreeBytes
         self.previewImageData = previewImageData
@@ -258,7 +261,8 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
             playlistCount: playlist.count, playlistRevision: playlist.revision,
             mediaUsedBytes: mediaUsedBytes(media, now: current), diskFreeBytes: diskFreeBytes(media),
             previewImageData: preview?.data, previewModifiedAt: preview?.modifiedAt,
-            overallHealth: health, statusSummary: summary)
+            overallHealth: health, statusSummary: summary,
+            progressBarEnabled: playlist.progressBarEnabled)
     }
 
     // MARK: Status files
@@ -337,10 +341,11 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
             activeJob: job, lastCompletedJob: status.lastCompletedJob)
     }
 
-    private func readPlaylist(_ url: URL) -> (count: Int, revision: Int) {
+    private func readPlaylist(_ url: URL) -> (count: Int, revision: Int, progressBarEnabled: Bool) {
         guard let data = try? Data(contentsOf: url),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, 0) }
-        return ((object["items"] as? [Any])?.count ?? 0, (object["revision"] as? Int) ?? 0)
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, 0, true) }
+        return ((object["items"] as? [Any])?.count ?? 0, (object["revision"] as? Int) ?? 0,
+                (object["laufzeitbalken"] as? Bool) ?? true)
     }
 
     // MARK: Sink fallback for older player binaries

@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createTestApp } from './helpers.js';
+import { createTestApp, TEST_DEVICE_TOKEN } from './helpers.js';
 
 type T = Awaited<ReturnType<typeof createTestApp>>;
 
@@ -179,6 +179,20 @@ describe('admin routes', () => {
     const good = rendered();
     expect((await call('PATCH', '/api/admin/einstellungen', { notfallBeitragId: good })).json().notfallBeitragId).toBe(good);
     expect((await call('PATCH', '/api/admin/einstellungen', { notfallBeitragId: null })).json().notfallBeitragId).toBeNull();
+  });
+
+  it('stores laufzeitbalken and forwards it to the device playlist', async () => {
+    const playlist = async () => (await t.app.inject({
+      method: 'GET', url: '/api/device/playlist', headers: { authorization: `Bearer ${TEST_DEVICE_TOKEN}` },
+    })).json();
+    expect((await playlist()).laufzeitbalken).toBe(true);
+
+    const off = await call('PATCH', '/api/admin/einstellungen', { laufzeitbalken: false });
+    expect(off.json().laufzeitbalken).toBe(false);
+    expect((await playlist()).laufzeitbalken).toBe(false);
+
+    expect((await call('PATCH', '/api/admin/einstellungen', { laufzeitbalken: 'nein' })).statusCode).toBe(400);
+    expect((await call('PATCH', '/api/admin/einstellungen', { bezelPx: 20 })).json().laufzeitbalken).toBe(false);
   });
 
   it('returns 404 for player preview before heartbeat', async () => {

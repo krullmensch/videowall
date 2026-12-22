@@ -55,12 +55,16 @@ public final class ServerConnectionTester: Sendable {
     }
 
     static func playlistURL(from input: String) -> URL? {
+        apiURL(from: input, path: playlistPath)
+    }
+
+    static func apiURL(from input: String, path: String) -> URL? {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         while text.hasSuffix("/") { text.removeLast() }
         guard let components = URLComponents(string: text),
               let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = components.host, !host.isEmpty else { return nil }
-        return URL(string: text + playlistPath)
+        return URL(string: text + path)
     }
 
     private static func playlistCount(in data: Data) -> Int {
@@ -68,7 +72,7 @@ public final class ServerConnectionTester: Sendable {
         return (try? JSONDecoder().decode(Body.self, from: data))?.items.count ?? 0
     }
 
-    private static func urlSessionTransport() -> HTTPTransport {
+    static func urlSessionTransport() -> HTTPTransport {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = timeout

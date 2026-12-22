@@ -152,6 +152,12 @@ final class AppState {
     private(set) var isTestingConnection = false
     private(set) var connectionTestResult: ServerTestResult?
 
+    // MARK: Progress bar (shared server setting)
+
+    private(set) var progressBarSwitch = ProgressBarSwitchState()
+    @ObservationIgnored private let progressBarClient = ProgressBarSettingClient()
+    @ObservationIgnored private var progressBarTimeout: Task<Void, Never>?
+
     // MARK: - Init
 
     init(repoPathOverride: String?) {
@@ -671,7 +677,33 @@ final class AppState {
         }
     }
 
+    var isProgressBarOn: Bool { progressBarSwitch.isOn(reported: snapshot.progressBarEnabled) }
+
+    func setProgressBarEnabled(_ enabled: Bool) {
+        guard !progressBarSwitch.isSending else { return }
+        let url = savedConfiguration.serverURL
+        let token = savedConfiguration.deviceToken
+        registerSecret(token)
+        progressBarSwitch.begin(enabled)
+        progressBarTimeout?.cancel()
+        progressBarTimeout = Task {
+            try? await Task.sleep(for: .seconds(ProgressBarSwitchState.confirmationTimeout))
+            if !Task.isCancelled { self.progressBarSwitch.expire() }
+        }
+        let client = progressBarClient
+        Task {
+            switch await client.setEnabled(enabled, serverURL: url, token: token) {
+            case .success:
+                self.progressBarSwitch.succeed()
+                self.refreshStatusNow()
+            case .failure(let error):
+                self.progressBarSwitch.fail(self.redactor.redact(error.message))
+            }
+        }
+    }
+
     private func apply(_ snapshot: RuntimeSnapshot) {
+        progressBarSwitch.reconcile(reported: snapshot.progressBarEnabled)
         hasLiveSnapshot = true
         lastSnapshotAt = Date()
         if snapshot != self.snapshot { self.snapshot = snapshot }

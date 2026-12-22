@@ -184,6 +184,8 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
   ensureColumn(db, 'playlist_meta', 'calibration_active', 'INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1))');
   ensureColumn(db, 'playlist_meta', 'play_now_revision', 'INTEGER NOT NULL DEFAULT 0');
 
+  ensureColumn(db, 'einstellungen', 'laufzeitbalken', 'INTEGER NOT NULL DEFAULT 1');
+
   const seed = db.prepare(`
     INSERT OR IGNORE INTO einstellungen
       (singleton, bezel_px, fps, notfall_beitrag_id, render_fenster_start,

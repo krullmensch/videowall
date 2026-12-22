@@ -27,6 +27,7 @@ import {
 } from 'iconoir-react';
 import { adminPlayerPreviewUrl } from '../../api/client';
 import type { AdminDashboardController } from '../../hooks/useAdminDashboardController';
+import { ProgressBarSwitch } from './ProgressBarSwitch';
 import {
   ARCHIV_STATUS_LABELS,
   TAB_LABELS,
@@ -1026,6 +1027,10 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                         </label>
                       ))}
                     </div>
+                  </div>
+
+                  <div className="border-t border-white/10 pt-3">
+                    <ProgressBarSwitch controller={controller} />
                   </div>
 
                   <div className="flex justify-end">

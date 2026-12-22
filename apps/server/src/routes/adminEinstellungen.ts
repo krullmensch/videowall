@@ -50,6 +50,10 @@ export function registerAdminEinstellungen(app: FastifyInstance, ctx: AppContext
       if (typeof body.archivZiel !== 'string') return bad('archivZiel muss ein Text sein.');
       patch.archivZiel = body.archivZiel;
     }
+    if (body.laufzeitbalken !== undefined) {
+      if (typeof body.laufzeitbalken !== 'boolean') return bad('laufzeitbalken muss ein Boolean sein.');
+      patch.laufzeitbalken = body.laufzeitbalken;
+    }
     const before = ctx.einstellungen.get();
     const updated = ctx.einstellungen.update(patch);
     if (

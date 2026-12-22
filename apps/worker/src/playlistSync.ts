@@ -28,6 +28,7 @@ export interface LocalPlaylist {
   rotations: [MonitorRotation, MonitorRotation, MonitorRotation];
   fps: number;
   calibration: CalibrationState;
+  laufzeitbalken: boolean;
 }
 
 const DEFAULT_ROTATIONS: [MonitorRotation, MonitorRotation, MonitorRotation] = ['cw', 'cw', 'cw'];
@@ -96,6 +97,7 @@ export class PlaylistSyncManager {
       rotations: playlist.rotations,
       fps: playlist.fps,
       calibration,
+      laufzeitbalken: playlist.laufzeitbalken ?? true,
     });
 
     const keep = new Set(items);
@@ -159,7 +161,7 @@ export class PlaylistSyncManager {
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
-    const { items, fallback, playNow, playNowRevision, revision, rotations, fps, calibration } = record;
+    const { items, fallback, playNow, playNowRevision, revision, rotations, fps, calibration, laufzeitbalken } = record;
     if (!Array.isArray(items) || !items.every((item) => typeof item === 'string')) return null;
     if (typeof revision !== 'number' || !Number.isFinite(revision)) return null;
     return {
@@ -171,6 +173,7 @@ export class PlaylistSyncManager {
       rotations: isValidRotations(rotations) ? rotations : [...DEFAULT_ROTATIONS],
       fps: typeof fps === 'number' && Number.isFinite(fps) ? fps : DEFAULT_FPS,
       calibration: isValidCalibration(calibration) ? calibration : { active: false, bezelPx: DEFAULT_BEZEL_PX },
+      laufzeitbalken: laufzeitbalken !== false,
     };
   }
 

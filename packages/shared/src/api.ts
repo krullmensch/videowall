@@ -115,6 +115,7 @@ export interface UpdateEinstellungenRequest {
   renderFensterEnde?: string;
   archivZiel?: string;
   drehungProMonitor?: [MonitorRotation, MonitorRotation, MonitorRotation];
+  laufzeitbalken?: boolean;
 }
 
 export interface DevicePlaylistResponse {
@@ -128,6 +129,8 @@ export interface DevicePlaylistResponse {
   fps: number;
   calibration?: CalibrationState;
   keepArchiveIds?: string[];
+  /** Missing on older servers; treat as enabled. */
+  laufzeitbalken?: boolean;
 }
 
 export interface DeviceHeartbeatRequest {

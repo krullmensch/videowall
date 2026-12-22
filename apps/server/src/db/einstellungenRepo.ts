@@ -6,7 +6,7 @@ export type EinstellungenPatch = Partial<Einstellungen>;
 type SettingsRow = {
   bezel_px: number; fps: number; notfall_beitrag_id: string | null;
   render_fenster_start: string; render_fenster_ende: string; archiv_ziel: string;
-  drehung_pro_monitor: string; admin_passwort_hash: string;
+  drehung_pro_monitor: string; admin_passwort_hash: string; laufzeitbalken: number;
 };
 
 function mapSettings(row: SettingsRow): Einstellungen {
@@ -18,6 +18,7 @@ function mapSettings(row: SettingsRow): Einstellungen {
     renderFensterEnde: row.render_fenster_ende,
     archivZiel: row.archiv_ziel,
     drehungProMonitor: JSON.parse(row.drehung_pro_monitor) as [MonitorRotation, MonitorRotation, MonitorRotation],
+    laufzeitbalken: row.laufzeitbalken !== 0,
   };
 }
 
@@ -34,13 +35,17 @@ export class EinstellungenRepo {
       ['bezelPx', 'bezel_px'], ['fps', 'fps'], ['notfallBeitragId', 'notfall_beitrag_id'],
       ['renderFensterStart', 'render_fenster_start'], ['renderFensterEnde', 'render_fenster_ende'],
       ['archivZiel', 'archiv_ziel'], ['drehungProMonitor', 'drehung_pro_monitor'],
+      ['laufzeitbalken', 'laufzeitbalken'],
     ];
     const entries = columns.filter(([key]) => patch[key] !== undefined);
     if (entries.length) {
       const assignments = entries.map(([, column]) => `${column} = ?`);
-      const values = entries.map(([key]) => key === 'drehungProMonitor'
-        ? JSON.stringify(patch.drehungProMonitor)
-        : patch[key]);
+      const values = entries.map(([key]) => {
+        if (key === 'drehungProMonitor') return JSON.stringify(patch.drehungProMonitor);
+        // SQLite cannot bind booleans.
+        if (key === 'laufzeitbalken') return patch.laufzeitbalken ? 1 : 0;
+        return patch[key];
+      });
       this.db.prepare(`UPDATE einstellungen SET ${assignments.join(', ')} WHERE singleton = 1`).run(...values);
     }
     return this.get();

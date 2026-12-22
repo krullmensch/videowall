@@ -103,6 +103,8 @@ export interface Einstellungen {
   renderFensterEnde: string;
   archivZiel: string;
   drehungProMonitor: [MonitorRotation, MonitorRotation, MonitorRotation];
+  /** Runtime progress bar at the bottom of the wall. */
+  laufzeitbalken: boolean;
 }
 
 export interface PlayerStatus {

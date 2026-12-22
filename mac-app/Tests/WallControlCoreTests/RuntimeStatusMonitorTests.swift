@@ -91,6 +91,20 @@ final class RuntimeStatusMonitorTests: XCTestCase {
 
     // MARK: -
 
+    func testSnapshotReadsProgressBarSettingAndDefaultsToOn() async throws {
+        let monitor = makeMonitor()
+        var snapshot = await monitor.refreshOnce()
+        XCTAssertTrue(snapshot.progressBarEnabled, "no playlist.json")
+
+        try writeJSON(["items": [], "revision": 1], to: "playlist.json")
+        snapshot = await monitor.refreshOnce()
+        XCTAssertTrue(snapshot.progressBarEnabled, "playlist from an older worker")
+
+        try writeJSON(["items": [], "revision": 1, "laufzeitbalken": false], to: "playlist.json")
+        snapshot = await monitor.refreshOnce()
+        XCTAssertFalse(snapshot.progressBarEnabled)
+    }
+
     func testReadsHealthyNdiPlayerAndReachableWorker() async throws {
         try writePlayerStatus()
         try writeWorkerStatus(activeJob: ["id": "b-42", "jobType": "beitrag", "startedAt": iso(clock.value)])

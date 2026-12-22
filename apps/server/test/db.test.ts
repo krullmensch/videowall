@@ -91,6 +91,24 @@ describe('server configuration', () => {
 });
 
 describe('SQLite repositories', () => {
+it('enables the runtime progress bar on new databases and on ones without the column', () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'videowand-db-test-'));
+  try {
+    const path = join(dir, 'wall.sqlite');
+    db = openDatabase(path, 'secret');
+    expect(new EinstellungenRepo(db).get().laufzeitbalken).toBe(true);
+    db.exec('ALTER TABLE einstellungen DROP COLUMN laufzeitbalken');
+    db.close();
+    db = openDatabase(path, 'secret');
+    const settings = new EinstellungenRepo(db);
+    expect(settings.get().laufzeitbalken).toBe(true);
+    expect(settings.update({ laufzeitbalken: false }).laufzeitbalken).toBe(false);
+    expect(settings.update({ fps: 25 }).laufzeitbalken).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
   it('initializes schema, enables foreign keys, and seeds singleton settings once', () => {
     db = openDatabase(':memory:', 'first-secret');
     const settings = new EinstellungenRepo(db);
