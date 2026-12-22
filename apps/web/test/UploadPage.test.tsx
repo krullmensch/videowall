@@ -459,6 +459,8 @@ describe('UploadPage & StatusPage', () => {
     const card = screen.getByTestId('submitted-status-card');
     expect(view).toContainElement(card);
     expect(view.querySelector('canvas')).not.toBeNull();
+    // Die Leinwand misst sich an ihrer Höhe; ohne feste Höhe fällt sie ab md auf 0 zusammen.
+    expect(view.querySelector('canvas')!.closest('[class*="md:h-["]')).not.toBeNull();
     expect(card).toHaveTextContent(text);
     expect(card).toHaveTextContent('Fertiges Werk');
     expect(card).toHaveTextContent('Von Timo Test · 30.0 s');

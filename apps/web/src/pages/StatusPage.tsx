@@ -632,7 +632,8 @@ export function StatusPage() {
           <div className="flex w-full max-w-4xl flex-col items-center gap-3">
             {assets.length > 0 && beitrag.timeline.clips.length > 0 ? (
               <>
-                <div className="flex w-full flex-col">
+                {/* Ab md misst sich die Leinwand an ihrer Höhe (wall-stage). */}
+                <div className="flex w-full flex-col md:h-[52dvh] md:shrink-0">
                   <WallPreviewCanvas
                     bezelPx={bezelPx}
                     timeline={beitrag.timeline}
