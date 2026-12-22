@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Eye, Refresh, WarningTriangle } from 'iconoir-react';
-import { adminPlayerPreviewUrl } from '../../../api/client';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import {
   deriveDashboardView,
@@ -10,6 +9,7 @@ import {
 } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
+import { LiveWallPreview } from '../LiveWallPreview';
 import { adminMobileUi } from './adminMobileUi';
 
 export interface AdminMobileLiveProps {
@@ -49,8 +49,6 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
   const view = deriveDashboardView(dashboard, nowMs);
   const { online, playerStatus, aktuellerBeitrag, aktuelleStory, playbackPos, playbackDuration, playbackPercent } =
     view.jetztLaufend;
-  const hasPreviewImage = playerStatus?.hasPreviewImage === true;
-  const previewSrc = `${adminPlayerPreviewUrl}?t=${controller.refreshKey}`;
   const heartbeat = playerStatus ? formatRelativeHeartbeat(playerStatus.updatedAt, nowMs) : null;
 
   const notfallId = dashboard.einstellungen.notfallBeitragId;
@@ -91,24 +89,13 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
         type="button"
         onClick={() => setPreviewOpen(true)}
         aria-label="Live-Vorschau vergrößern"
-        className={cn(
-          'relative block w-full touch-manipulation overflow-hidden rounded-2xl bg-[#050507] text-left transition-opacity active:opacity-80',
-          hasPreviewImage ? 'border border-white/10' : 'border border-dashed border-white/10',
-        )}
+        className="relative block w-full touch-manipulation text-left transition-opacity active:opacity-80"
       >
-        {hasPreviewImage ? (
-          <img src={previewSrc} alt="Live-Vorschau der Videowand" className="block w-full" />
-        ) : (
-          <div className="flex aspect-video items-center justify-center px-4 text-center text-[12px] text-zinc-500">
-            Noch kein Live-Vorschaubild vom Player.
-          </div>
-        )}
-        {hasPreviewImage && (
-          <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-zinc-200 backdrop-blur-sm">
-            <Eye className="size-3.5" aria-hidden="true" />
-            <span>Vergrößern</span>
-          </span>
-        )}
+        <LiveWallPreview previewKey={controller.refreshKey} />
+        <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-zinc-200 backdrop-blur-sm">
+          <Eye className="size-3.5" aria-hidden="true" />
+          <span>Vergrößern</span>
+        </span>
       </button>
 
       {/* Aktuelle Ausspielung */}
@@ -194,17 +181,7 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
         maxHeightVh={92}
       >
         <div className="flex flex-col gap-3">
-          {hasPreviewImage ? (
-            <img
-              src={previewSrc}
-              alt="Live-Vorschau der Videowand"
-              className="block w-full rounded-xl border border-white/10 bg-black"
-            />
-          ) : (
-            <div className="flex aspect-video items-center justify-center rounded-xl border border-dashed border-white/10 px-4 text-center text-[13px] text-zinc-500">
-              Noch kein Live-Vorschaubild vom Player.
-            </div>
-          )}
+          <LiveWallPreview previewKey={controller.refreshKey} />
           <div className="flex flex-wrap items-center gap-2">
             <StatusPill label={online ? 'Online' : 'Offline'} dotClass={online ? 'bg-emerald-400' : 'bg-red-400'} />
             <StatusPill

@@ -4,6 +4,7 @@ import type {
   AdminCleanupResult,
   AdminDashboardResponse,
   AdminInstagramOverviewResponse,
+  AdminPlayerStatusResponse,
   AdminUpdateBeitragRequest,
   Beitrag,
   BeitragDetailResponse,
@@ -128,6 +129,11 @@ export function beitragPreviewUrl(id: string): string {
   return `/api/beitraege/${enc(id)}/preview`;
 }
 export const adminPlayerPreviewUrl = '/api/admin/player/preview';
+export const getAdminPlayerStatus = () =>
+  request<AdminPlayerStatusResponse>('GET', '/api/admin/player/status');
+export function adminLiveVideoUrl(id: string, version: string): string {
+  return `/api/admin/live-videos/${enc(id)}?v=${enc(version)}`;
+}
 
 // Admin
 export const adminLogin = (password: string) =>

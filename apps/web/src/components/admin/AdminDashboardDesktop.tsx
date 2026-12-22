@@ -25,7 +25,7 @@ import {
   Trash,
   Xmark,
 } from 'iconoir-react';
-import { adminPlayerPreviewUrl } from '../../api/client';
+import { LiveWallPreview } from './LiveWallPreview';
 import type { AdminDashboardController } from '../../hooks/useAdminDashboardController';
 import { ProgressBarSwitch } from './ProgressBarSwitch';
 import {
@@ -559,17 +559,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                   <div className="rounded-lg border border-white/10 bg-[#050507] p-3">
-                    {playerStatus?.hasPreviewImage ? (
-                      <img
-                        src={`${adminPlayerPreviewUrl}?t=${refreshKey}`}
-                        alt="Live-Vorschau der Videowand"
-                        className="block w-full rounded border border-white/10 bg-black"
-                      />
-                    ) : (
-                      <div className="flex aspect-video items-center justify-center rounded border border-dashed border-white/10 text-[12px] text-zinc-500">
-                        Noch kein Live-Vorschaubild vom Player.
-                      </div>
-                    )}
+                    <LiveWallPreview previewKey={refreshKey} />
                   </div>
 
                   <div className="flex flex-col justify-between gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
