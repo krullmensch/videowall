@@ -51,7 +51,11 @@ private final class FakeSink: FrameSink {
         return storage
     }
 
+    /// Makes `send` as slow as a real network output.
+    var sendDelay: TimeInterval = 0
+
     func send(frames: [CVPixelBuffer], timecode: Int64, fps: Int) {
+        if sendDelay > 0 { Thread.sleep(forTimeInterval: sendDelay) }
         let first = frames.first
         let entry = Sent(
             timecode: timecode,
@@ -403,6 +407,24 @@ final class PlaybackEngineTests: XCTestCase {
         engine.stop()
 
         XCTAssertEqual(log.files, ["ok_3s.mp4", "ok_3s.mp4", "ok_3s.mp4"])
+    }
+
+    /// The player advances on its own, often while the sink is still sending. The status written for a change
+    /// must name the new title, not the one the tick started with.
+    func testOnItemChangeNamesTheNewTitleWhenTheSinkIsSlow() throws {
+        let engine = try makeEngine(playlist: ["ok_3s.mp4", "ok25_3s.mp4"])
+        sink.sendDelay = 0.025
+        let log = ChangeLog()
+        log.observe(engine)
+
+        engine.start()
+        spin(seconds: 13.5)
+        engine.stop()
+
+        let files = log.files
+        XCTAssertGreaterThanOrEqual(files.count, 5, "\(files)")
+        let alternating = files.indices.map { $0.isMultiple(of: 2) ? "ok_3s.mp4" : "ok25_3s.mp4" }
+        XCTAssertEqual(files, alternating)
     }
 
     func testOnItemChangeFiresOnTitleSwitchAndOnGoingIdle() throws {

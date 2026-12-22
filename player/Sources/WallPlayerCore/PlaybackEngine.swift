@@ -323,6 +323,8 @@ public final class PlaybackEngine {
         }
 
         let frames: [CVPixelBuffer]
+        /// The item the statistics of this tick describe; `nil` for calibration or nothing playing.
+        var shownItem: AVPlayerItem?
         if playlist.calibration.active {
             if !wasCalibrating {
                 wasCalibrating = true
@@ -345,6 +347,7 @@ public final class PlaybackEngine {
             }
 
             let entry = currentEntry()
+            shownItem = entry?.item
             currentStats.currentFile = entry?.url.lastPathComponent
             let seconds = player.currentTime().seconds
             currentStats.positionSeconds = (entry != nil && seconds.isFinite && seconds >= 0) ? seconds : 0
@@ -375,11 +378,12 @@ public final class PlaybackEngine {
 
         currentStats.sent += 1
         sink.send(frames: frames, timecode: timecode, fps: fps)
-        reportItemChange()
+        reportItemChange(to: shownItem)
     }
 
-    private func reportItemChange() {
-        let item = playlist.calibration.active ? nil : currentEntry()?.item
+    /// Takes the item read at the start of the tick: the player may have advanced while the sink was sending,
+    /// and that switch is only reported once the statistics hold it too, on the next tick.
+    private func reportItemChange(to item: AVPlayerItem?) {
         // Between two items or while the next one loads is not idle.
         if item == nil && !playlist.calibration.active && (validating || !queued.isEmpty) { return }
         if let reportedItem, reportedItem === item { return }
