@@ -315,7 +315,9 @@ describe('AdminDashboardPage', () => {
 
     renderAdmin('/admin?tab=instagram&oauth=ok');
 
-    expect(await screen.findByRole('heading', { name: 'Instagram Stories' })).toBeInTheDocument();
+    // Der Lade- und der fertige Zustand haben je eine eigene Überschrift: ein früh
+    // gefundenes Element kann bis zur Prüfung schon ersetzt sein.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Instagram Stories' })).toBeInTheDocument());
     expect(await screen.findByRole('status')).toHaveTextContent('Instagram-Kanal erfolgreich verbunden.');
     await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalled());
   });
