@@ -164,7 +164,7 @@ describe('buildBeitragFilterPlan', () => {
     expect(plan.filterComplex).toContain('[base1][clip1]overlay=x=0:y=420');
     // c-late (1920x1080 into 1080x1920 füllen, versatz x=+1 -> full right crop; overlay at monitor 2 x=1179)
     expect(plan.filterComplex).toContain('[2:v]scale=3413:1920,format=rgba,crop=1080:1920:2333:0');
-    expect(plan.filterComplex).toContain("overlay=x=1179:y=0:eof_action=pass:enable='gte(t,2.000)*lte(t,5.000)'[base3]");
+    expect(plan.filterComplex).toContain("overlay=x=1179:y=0:eof_action=repeat:enable='gte(t,2.000)*lte(t,5.000)'[base3]");
   });
 
   it('pins JPEG EXIF orientation: -noautorotate before -i and the matching transpose filter', () => {

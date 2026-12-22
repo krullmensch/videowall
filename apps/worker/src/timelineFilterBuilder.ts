@@ -174,7 +174,7 @@ export function buildBeitragFilterPlan(
     filters.push(`fps=${job.fps}`, `setsar=1`, `setpts=PTS-STARTPTS+${start.toFixed(3)}/TB[clip${stageIdx}]`);
     chains.push(...clipPrefixFilters, filters.join(','));
     chains.push(
-      `[base${stageIdx}][clip${stageIdx}]overlay=x=${ox}:y=${oy}:eof_action=pass:enable='gte(t,${start.toFixed(3)})*${endOp}(t,${end.toFixed(3)})'[base${stageIdx + 1}]`,
+      `[base${stageIdx}][clip${stageIdx}]overlay=x=${ox}:y=${oy}:eof_action=repeat:enable='gte(t,${start.toFixed(3)})*${endOp}(t,${end.toFixed(3)})'[base${stageIdx + 1}]`,
     );
 
     stageIdx += 1;
