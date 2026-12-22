@@ -122,6 +122,14 @@ let engine = PlaybackEngine(
     sink: makeSink(config: config)
 )
 
+// Status without preview image on every switch, so the worker can report it within a second.
+// `engine.stats` leaves the interval values to the stats timer.
+engine.onItemChange = {
+    DispatchQueue.main.async {
+        writePlayerStatus(mediaDir: config.mediaDir, stats: engine.stats, previewJPEG: nil)
+    }
+}
+
 let statsTimer = DispatchSource.makeTimerSource(queue: .main)
 let interval = DispatchTimeInterval.seconds(max(1, config.statsIntervalSeconds))
 statsTimer.schedule(deadline: .now() + interval, repeating: interval)

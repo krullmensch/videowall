@@ -50,6 +50,11 @@ public final class DispatchTickSource: TickSource {
 /// triple again when it has not, and black frames when nothing is playing. All engine state lives on one
 /// private serial queue; `stats` can be read from any thread.
 public final class PlaybackEngine {
+    /// Called on the engine queue whenever another item is on screen: at the start, on every title change
+    /// and repeat, and when playback goes idle. Hop to another queue before calling back into the engine.
+    /// Set before `start()`.
+    public var onItemChange: (() -> Void)?
+
     public static let wallSize = CGSize(width: 3240, height: 1920)
     private static let idleRetrySeconds: CFTimeInterval = 5
 
@@ -87,6 +92,8 @@ public final class PlaybackEngine {
     private var fallbackImageFrames: [CVPixelBuffer]?
     private let blackFrames: [CVPixelBuffer]
     private var loggedSliceError = false
+    /// Item reported by the last `onItemChange`; `.some(nil)` is idle, `nil` means nothing reported yet.
+    private var reportedItem: AVPlayerItem??
     private var currentStats = Stats()
 
     public init(
@@ -212,6 +219,7 @@ public final class PlaybackEngine {
             lastFrames = nil
             cachedCalibration = nil
             wasCalibrating = false
+            reportedItem = nil
         }
     }
 
@@ -367,6 +375,16 @@ public final class PlaybackEngine {
 
         currentStats.sent += 1
         sink.send(frames: frames, timecode: timecode, fps: fps)
+        reportItemChange()
+    }
+
+    private func reportItemChange() {
+        let item = playlist.calibration.active ? nil : currentEntry()?.item
+        // Between two items or while the next one loads is not idle.
+        if item == nil && !playlist.calibration.active && (validating || !queued.isEmpty) { return }
+        if let reportedItem, reportedItem === item { return }
+        reportedItem = .some(item)
+        onItemChange?()
     }
 
     private func scheduleClockRestart(fps: Int, expectedGeneration: Int) {

@@ -367,6 +367,76 @@ final class PlaybackEngineTests: XCTestCase {
         XCTAssertEqual(after.currentFile, "second.mp4")
     }
 
+    // MARK: - Item changes
+
+    /// Records the current file at every `onItemChange`.
+    private final class ChangeLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String?] = []
+
+        var files: [String?] {
+            lock.lock(); defer { lock.unlock() }
+            return storage
+        }
+
+        /// Reads the stats after the engine has left its queue, like `main.swift` does.
+        func observe(_ engine: PlaybackEngine) {
+            engine.onItemChange = { [weak self, weak engine] in
+                DispatchQueue.main.async {
+                    guard let self, let engine else { return }
+                    let file = engine.stats.currentFile
+                    self.lock.lock(); self.storage.append(file); self.lock.unlock()
+                }
+            }
+        }
+    }
+
+    func testOnItemChangeFiresAtStartAndForEveryRepeatOfASingleTitle() throws {
+        let engine = try makeEngine(playlist: ["ok_3s.mp4"])
+        let log = ChangeLog()
+        log.observe(engine)
+
+        engine.start()
+        spin(seconds: 1.5)
+        XCTAssertEqual(log.files, ["ok_3s.mp4"], "once at the start, not on every tick")
+        spin(seconds: 6)
+        engine.stop()
+
+        XCTAssertEqual(log.files, ["ok_3s.mp4", "ok_3s.mp4", "ok_3s.mp4"])
+    }
+
+    func testOnItemChangeFiresOnTitleSwitchAndOnGoingIdle() throws {
+        let engine = try makeEngine(playlist: ["ok_3s.mp4", "ok25_3s.mp4"])
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)
+        let log = ChangeLog()
+        log.observe(engine)
+
+        engine.start()
+        spin(seconds: 4)
+        XCTAssertEqual(log.files, ["ok_3s.mp4", "ok25_3s.mp4"])
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: ["items": [], "playNow": NSNull(), "revision": 2,
+                       "calibration": ["active": true, "bezelPx": 99]]
+        )
+        spin(seconds: 4)
+        engine.stop()
+
+        XCTAssertEqual(log.files, ["ok_3s.mp4", "ok25_3s.mp4", nil])
+    }
+
+    func testOnItemChangeFiresOnceWhenNothingIsPlayable() throws {
+        let engine = try makeEngine(playlist: [])
+        let log = ChangeLog()
+        log.observe(engine)
+
+        engine.start()
+        spin(seconds: 1)
+        engine.stop()
+
+        XCTAssertEqual(log.files, [nil])
+    }
+
     // MARK: - Progress bar
 
     func testProgressBarShowsWhilePlayingAndFollowsSwitch() throws {
