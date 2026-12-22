@@ -25,7 +25,6 @@ import {
   type Rect,
   type Timeline,
 } from '@videowand/shared';
-import { Eye } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/client';
 import { isTutorialDemoAsset } from '../tutorial/demoIds';
 import { cn, ui } from '../lib/ui';
@@ -52,7 +51,7 @@ export interface WallPreviewCanvasProps {
   focusMonitor?: 1 | 2 | 3 | 'all';
   /** `false` disables moving/rotating clips and drag & drop (mobile preview). Default `true`. */
   interactive?: boolean;
-  /** Omit the toolbar row (ghost toggle / `toolbarStart`). */
+  /** Omit the toolbar row (`toolbarStart` / status / pixel size). */
   hideToolbar?: boolean;
   /** Size the frame to the available height instead of the legacy wall-stage CSS. */
   fitHeight?: boolean;
@@ -233,7 +232,6 @@ export function WallPreviewCanvas({
   const [mediaTick, setMediaTick] = useState(0);
   const [videoStatuses, setVideoStatuses] = useState<Record<string, VideoPreviewStatus>>({});
   const [videoProgress, setVideoProgress] = useState<Record<string, number | undefined>>({});
-  const [showGhost, setShowGhost] = useState(true);
   const [dropZone, setDropZone] = useState<ClipBereich | null>(null);
   const [canvasEdit, setCanvasEdit] = useState<CanvasEdit | null>(null);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
@@ -536,7 +534,6 @@ export function WallPreviewCanvas({
       if (
         !readOnly &&
         !focused &&
-        showGhost &&
         selectedClipId === clip.id &&
         clip.bereich !== 'alle' &&
         layout.effectiveProjektion === 'wand'
@@ -598,7 +595,6 @@ export function WallPreviewCanvas({
     getMedia,
     mediaTick,
     selectedClipId,
-    showGhost,
     readOnly,
   ]);
 
@@ -790,7 +786,7 @@ export function WallPreviewCanvas({
     const pt = clientToWall(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect(), wall);
     // Ausgewählter Clip hat Vorrang (auch im Ghost-Bereich), sonst oberster sichtbarer Clip
     let hit: Clip | null = null;
-    if (selectedActive && hitClip(layoutFor(selectedActive), selectedActive, pt, showGhost)) {
+    if (selectedActive && hitClip(layoutFor(selectedActive), selectedActive, pt, true)) {
       hit = selectedActive;
     } else {
       for (let i = activeClips.length - 1; i >= 0; i--) {
@@ -880,16 +876,6 @@ export function WallPreviewCanvas({
         <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 md:px-5 md:pt-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {toolbarStart}
-            <button
-              type="button"
-              className={cn(ui.chip, showGhost && ui.chipActive)}
-              aria-pressed={showGhost}
-              title="Ausgeblendeten Wand-Bereich bei Einzelmonitor-Clips durchscheinend zeigen"
-              onClick={() => setShowGhost((g) => !g)}
-            >
-              <Eye className="size-4" aria-hidden="true" />
-              <span>Vorschau</span>
-            </button>
             {statusPill}
           </div>
           <span className="hidden font-mono text-[12px] text-zinc-500 tabular-nums sm:inline">
@@ -1097,9 +1083,11 @@ export function WallPreviewCanvas({
                 <p className="text-[14px] font-medium text-zinc-300">
                   3-Monitor-Leinwand ({wall.width} × {wall.height} px)
                 </p>
-                <p className="max-w-md text-[13px] text-zinc-500 text-pretty">
-                  1. Medien links hochladen · 2. Auf Monitor, Zeitleiste oder Vorlage legen · 3. Rechts prüfen &amp; einreichen
-                </p>
+                <ol className="max-w-md list-inside list-decimal text-[13px] text-zinc-500 text-pretty">
+                  <li>Medien links hochladen</li>
+                  <li>Auf Monitor, Zeitleiste oder Vorlage legen</li>
+                  <li>Rechts prüfen &amp; einreichen</li>
+                </ol>
               </div>
             )}
           </div>

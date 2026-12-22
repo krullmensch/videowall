@@ -22,7 +22,7 @@ export const adminMobileUi = {
     'h-11 min-h-[44px] w-full rounded-xl border border-white/15 bg-black px-3 text-[16px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-white/40 disabled:opacity-50',
   select:
     'h-11 min-h-[44px] w-full rounded-xl border border-white/15 bg-black px-3 text-[16px] text-zinc-100 outline-none focus:border-white/40 disabled:opacity-50',
-  sectionLabel: 'text-[11px] font-semibold uppercase tracking-wider text-zinc-400',
+  sectionLabel: 'text-[11px] font-semibold text-zinc-400',
   pillActive: 'border-white bg-white text-black',
   pillInactive: 'border-white/10 bg-[#111114] text-zinc-300 active:bg-white/[0.06]',
 } as const;

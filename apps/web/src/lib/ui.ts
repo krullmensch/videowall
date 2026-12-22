@@ -30,7 +30,7 @@ export const ui = {
     'h-9 sm:h-8 w-full rounded-md border border-white/10 bg-black px-2.5 text-[16px] sm:text-[12px] text-zinc-100 outline-none focus:border-white/30 disabled:opacity-50 transition-colors',
   /** Wrap a button's text label so it only shows from `sm` up; give the button aria-label + title with the full text. */
   srLabel: 'hidden sm:inline',
-  label: 'text-[11px] uppercase tracking-wide font-medium text-zinc-400',
+  label: 'text-[12px] font-medium text-zinc-300',
   badge:
     'inline-flex h-6 items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 text-[12px] text-zinc-300 whitespace-nowrap',
   panel: 'bg-[#09090b] border border-white/10 rounded-lg',

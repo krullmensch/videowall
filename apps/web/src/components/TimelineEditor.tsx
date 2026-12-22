@@ -1299,7 +1299,7 @@ export function TimelineEditor({
             >
               {/* Kopfzelle über Monitor-Spalte */}
               <div
-                className="sticky left-0 z-30 flex items-center justify-between border-b border-r border-white/10 bg-[#09090b] px-3 text-[11px] font-medium uppercase tracking-wide text-zinc-400"
+                className="sticky left-0 z-30 flex items-center justify-between border-b border-r border-white/10 bg-[#09090b] px-3 text-[11px] font-medium text-zinc-400"
                 style={{ gridColumn: 1, gridRow: 1 }}
               >
                 <span>Monitore</span>
@@ -1514,18 +1514,6 @@ export function TimelineEditor({
                                   ),
                             )}
                           >
-                            {seg.isLoop && (
-                              <>
-                                <span
-                                  className="pointer-events-none absolute left-0 top-0 h-1.5 w-1.5 border-b border-r border-white/25 bg-black/50"
-                                  aria-hidden="true"
-                                />
-                                <span
-                                  className="pointer-events-none absolute bottom-0 left-0 h-1.5 w-1.5 border-r border-t border-white/25 bg-black/50"
-                                  aria-hidden="true"
-                                />
-                              </>
-                            )}
                             {!seg.isLoop ? (
                               isAll ? (
                                 <ViewColumns3 className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />

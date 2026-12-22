@@ -558,7 +558,7 @@ export function StatusPage() {
                   {beitrag.titel || 'Unbenannter Beitrag'}
                 </h1>
                 <label htmlFor="status-titel" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                  <span>Titel *</span>
+                  <span className={ui.label}>Titel *</span>
                   <input
                     id="status-titel"
                     type="text"
@@ -568,7 +568,7 @@ export function StatusPage() {
                   />
                 </label>
                 <label htmlFor="status-name" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                  <span>Dein Name *</span>
+                  <span className={ui.label}>Dein Name *</span>
                   <input
                     id="status-name"
                     type="text"
@@ -578,7 +578,7 @@ export function StatusPage() {
                   />
                 </label>
                 <label htmlFor="status-kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                  <span>Kontakt (optional)</span>
+                  <span className={ui.label}>Kontakt (optional)</span>
                   <input
                     id="status-kontakt"
                     type="text"

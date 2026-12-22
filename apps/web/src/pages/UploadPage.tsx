@@ -334,17 +334,10 @@ export function UploadPage() {
         <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-64 md:border-b-0 md:border-l lg:w-80">
           <div className="min-h-0 flex-1 divide-y divide-white/[0.08] overflow-y-auto">
             <div data-tour="details" className="flex flex-col gap-3 p-4">
-              <div>
-                <h1 className="text-[14px] font-semibold text-zinc-100 text-balance">
-                  Beitrag einreichen
-                </h1>
-                <p className="mt-1 text-[12px] text-zinc-400 text-pretty">
-                  Ordne Bilder und Videos auf den drei Hochformat-Monitoren an und prüfe die Vorschau.
-                </p>
-              </div>
+              <h1 className="sr-only">Beitrag einreichen</h1>
 
               <label htmlFor="titel" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                <span>Titel *</span>
+                <span className={ui.label}>Titel *</span>
                 <input
                   ref={titelInputRef}
                   id="titel"
@@ -358,7 +351,7 @@ export function UploadPage() {
               </label>
 
               <label htmlFor="einreicherName" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                <span>Dein Name *</span>
+                <span className={ui.label}>Dein Name *</span>
                 <input
                   ref={nameInputRef}
                   id="einreicherName"
@@ -372,7 +365,7 @@ export function UploadPage() {
               </label>
 
               <label htmlFor="kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
-                <span>Kontakt (optional)</span>
+                <span className={ui.label}>Kontakt (optional)</span>
                 <input
                   id="kontakt"
                   type="text"

@@ -143,7 +143,7 @@ export function MobileTopBar({
               {formatClockDuration(totalDuration)}
             </span>
             {overLimit && (
-              <span className="text-[9px] font-medium uppercase tracking-wide text-amber-400/80">
+              <span className="text-[9px] font-medium text-amber-400/80">
                 &gt; 60s
               </span>
             )}

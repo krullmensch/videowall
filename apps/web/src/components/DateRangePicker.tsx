@@ -334,7 +334,7 @@ export function DateRangePicker({
             </button>
           </div>
 
-          <div className="mb-1 grid grid-cols-7 text-center text-[11px] uppercase tracking-wide text-zinc-500">
+          <div className="mb-1 grid grid-cols-7 text-center text-[11px] text-zinc-500">
             {WEEKDAYS.map((w) => (
               <div key={w} className="py-1">
                 {w}

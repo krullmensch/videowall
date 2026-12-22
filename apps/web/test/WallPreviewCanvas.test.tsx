@@ -1,4 +1,4 @@
-import { createEvent, fireEvent, render, screen } from '@testing-library/react';
+import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Asset, Clip, Timeline } from '@videowand/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TimelineEditor } from '../src/components/TimelineEditor';
@@ -75,7 +75,7 @@ describe('WallPreviewCanvas interactions', () => {
       <WallPreviewCanvas bezelPx={99} timeline={{ version: 1, clips: [] }} assets={[]} currentTime={0} playing={false} />,
     );
     expect(screen.queryByRole('button', { name: /Raster/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /Vorschau/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Vorschau/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Ghost/ })).toBeNull();
   });
 
@@ -347,4 +347,43 @@ describe('WallPreviewCanvas interactions', () => {
       HTMLCanvasElement.prototype.getContext = origGetContext;
     }
   });
+
+  it('lists the three steps on the empty canvas', () => {
+    render(
+      <WallPreviewCanvas bezelPx={99} timeline={{ version: 1, clips: [] }} assets={[]} currentTime={0} playing={false} />,
+    );
+    const items = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual([
+      'Medien links hochladen',
+      'Auf Monitor, Zeitleiste oder Vorlage legen',
+      'Rechts prüfen & einreichen',
+    ]);
+  });
+
+  it('always draws the cut-off wall part of the selected clip as a ghost', () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const alphas: number[] = [];
+    const mockCtx = {
+      setTransform: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), save: vi.fn(),
+      restore: vi.fn(() => { mockCtx.globalAlpha = 1; }),
+      scale: vi.fn(), translate: vi.fn(), rotate: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(),
+      drawImage: vi.fn(() => { alphas.push(mockCtx.globalAlpha); }),
+      strokeRect: vi.fn(), fillText: vi.fn(), fillStyle: '', strokeStyle: '', lineWidth: 1,
+      globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'top',
+    };
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => mockCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1920);
+    const clip: Clip = { id: 'c1', assetId: 'a1', bereich: 1, projektion: 'wand', start: 0, dauer: 10, inPunkt: 0, einpassung: 'füllen' };
+    try {
+      render(
+        <WallPreviewCanvas bezelPx={99} timeline={{ version: 1, clips: [clip] }} assets={[asset('a1', 1920, 1080)]} currentTime={1} playing={false} selectedClipId="c1" />,
+      );
+      expect(alphas).toContain(0.16);
+      expect(alphas).toContain(1);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
+  });
+
 });

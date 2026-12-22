@@ -493,6 +493,7 @@ describe('TimelineEditor', () => {
     expect(segments[1]).toHaveAttribute('data-is-loop', 'true');
     expect(segments[1]).toHaveTextContent('×2');
     expect(segments[2]).toHaveTextContent('×3');
+    for (const seg of segments) expect(seg.querySelector('[class*="bg-black/50"]')).toBeNull();
     expect(screen.getByTestId('clip-loop-badge')).toHaveTextContent('Loop · 2.5× (10.0 s)');
 
     // Zurück unter Videolänge -> Loop-Segmente verschwinden wieder

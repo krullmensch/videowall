@@ -53,6 +53,19 @@ describe('UploadPage & StatusPage', () => {
     vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
   });
 
+  it('keeps only a screen-reader heading in the sidebar and the submit button', () => {
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+    const headings = screen.getAllByRole('heading', { level: 1 });
+    expect(headings).toHaveLength(1);
+    expect(headings[0]).toHaveClass('sr-only');
+    expect(screen.queryByText(/Ordne Bilder und Videos/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Beitrag einreichen' })).toBeInTheDocument();
+  });
+
   it('validates missing title and submitter before calling einreichen', async () => {
     const user = userEvent.setup();
     render(

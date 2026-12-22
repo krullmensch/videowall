@@ -5,7 +5,7 @@ import { HeaderSlotContext } from './components/HeaderSlot';
 import { MobileChromeProvider, useMobileChrome } from './components/mobile/MobileChromeContext';
 import { Toaster } from './components/ui/Toaster';
 import { VideowandMark } from './components/VideowandMark';
-import { cn, ui } from './lib/ui';
+import { ui } from './lib/ui';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { DatenschutzPage } from './pages/DatenschutzPage';
 import { StatusPage } from './pages/StatusPage';
@@ -48,28 +48,17 @@ function AppShell() {
 
             <nav className="flex shrink-0 items-center gap-1 lg:ml-2" aria-label="Hauptnavigation">
               <Link
-                to="/"
-                aria-label="Beitrag einreichen"
-                title="Beitrag einreichen"
-                className={cn(
-                  ui.ghost,
-                  !isAdmin && pathname === '/' && 'bg-white/[0.08] text-white',
-                )}
+                to={isAdmin ? '/' : '/admin'}
+                aria-label={isAdmin ? 'Upload-Bereich' : 'Admin-Bereich'}
+                title={isAdmin ? 'Upload-Bereich' : 'Admin-Bereich'}
+                className={ui.ghost}
               >
-                <Upload className="size-4" aria-hidden="true" />
-                <span className="hidden lg:inline">Beitrag einreichen</span>
-              </Link>
-              <Link
-                to="/admin"
-                aria-label="Admin"
-                title="Admin"
-                className={cn(
-                  ui.ghost,
-                  isAdmin && 'bg-white/[0.08] text-white',
+                {isAdmin ? (
+                  <Upload className="size-4" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="size-4" aria-hidden="true" />
                 )}
-              >
-                <ShieldCheck className="size-4" aria-hidden="true" />
-                <span className="hidden lg:inline">Admin</span>
+                <span className="hidden md:inline">{isAdmin ? 'Upload-Bereich' : 'Admin-Bereich'}</span>
               </Link>
             </nav>
 
