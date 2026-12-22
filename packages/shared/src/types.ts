@@ -119,4 +119,6 @@ export interface PlayerStatus {
   positionAgeMs: number;
   /** Version of the live preview copy of `currentBeitragId`; `null` without a copy. */
   liveVideoVersion: string | null;
+  /** The player shows its outputs in a window instead of sending NDI (developer Mac). */
+  simulation: boolean;
 }

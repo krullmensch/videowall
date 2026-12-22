@@ -5,7 +5,10 @@ public enum OverallHealth: String, Equatable, Sendable {
 }
 
 public enum PlayerSinkKind: String, Codable, Equatable, Sendable {
-    case ndi, null, unknown
+    case ndi, null, simulation, unknown
+
+    /// Label of a running output; a simulation must never look like real NDI.
+    public var activeLabel: String { self == .simulation ? "NDI aktiv (Simulation)" : "NDI aktiv" }
 }
 
 public struct PlayerTelemetry: Equatable, Sendable {
@@ -461,6 +464,9 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
             case .null:
                 logEngine.appendCompact(source: .player, level: .warning,
                                         message: "NullSink: Player läuft ohne NDI SDK, Frames werden verworfen")
+            case .simulation:
+                logEngine.appendCompact(source: .player, level: .info,
+                                        message: "NDI aktiv (Simulation): Ausgabe nur im Fenster, kein NDI")
             case .unknown: break
             }
         }
@@ -523,7 +529,7 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
             } else if !player.ndiActive {
                 warnings.append("NDI inaktiv")
             } else {
-                detail += " · NDI aktiv"
+                detail += " · \(player.sinkKind.activeLabel)"
             }
         } else if playerService.runState == .running {
             warnings.append("Player-Status fehlt")

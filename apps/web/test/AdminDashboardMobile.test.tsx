@@ -132,6 +132,7 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
       hasPreviewImage: true,
       positionAgeMs: 0,
       liveVideoVersion: null,
+      simulation: false,
       updatedAt: '2026-12-09T10:05:00.000Z',
     },
     aktuellerBeitrag: makeBeitrag({
@@ -241,6 +242,23 @@ describe('AdminDashboardPage (mobile)', () => {
     await screen.findByRole('navigation', { name: 'Admin-Bereiche' });
     expect(bottomTab('Live')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
+  });
+
+  it('labels a simulated output with an amber dot, in the status row and the enlarged preview', async () => {
+    const status = SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!;
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...EMPTY_EINGANG,
+      jetztLaeuft: { ...SAMPLE_DASHBOARD.jetztLaeuft, playerStatus: { ...status, simulation: true } },
+    });
+    const user = userEvent.setup();
+    renderAdmin();
+
+    await screen.findByText('NDI aktiv (Simulation)');
+    await user.click(screen.getByRole('button', { name: 'Live-Vorschau vergrößern' }));
+    const labels = screen.getAllByText('NDI aktiv (Simulation)');
+    expect(labels).toHaveLength(2);
+    for (const label of labels) expect(label.parentElement?.innerHTML).toContain('bg-amber-400');
+    expect(screen.queryByText('NDI aktiv')).not.toBeInTheDocument();
   });
 
   it('Live tab shows Notfall-Beitrag but no Kalibrierung/Testbild quick control', async () => {

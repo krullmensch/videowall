@@ -16,6 +16,25 @@ afterEach(() => {
 });
 
 describe('HeartbeatReporter', () => {
+  it('reports a simulated output only while the fresh status says so', async () => {
+    let now = new Date('2026-12-09T12:00:05.000Z');
+    const client = { sendHeartbeat: vi.fn(async (_body: DeviceHeartbeatRequest) => ({})) };
+    const reporter = new HeartbeatReporter({ mediaDir, client, playlistSync: { markActivePlayback: vi.fn() }, now: () => now });
+    const report = async (sinkKind?: string) => {
+      writeFileSync(join(mediaDir, '.player-status.json'), JSON.stringify({
+        currentFile: 'b1.mp4', positionSeconds: 1, ndiActive: true, sinkKind, updatedAt: '2026-12-09T12:00:00.000Z',
+      }));
+      await reporter.report();
+      return client.sendHeartbeat.mock.lastCall![0];
+    };
+
+    expect((await report('simulation')).simulation).toBe(true);
+    expect(await report('ndi')).not.toHaveProperty('simulation');
+    expect(await report()).not.toHaveProperty('simulation');
+    now = new Date('2026-12-09T12:01:00.000Z');
+    expect(await report('simulation')).not.toHaveProperty('simulation');
+  });
+
   it('reads fresh player status, strips .mp4 for currentBeitragId, marks active playback, and sums disk usage', async () => {
     const now = new Date('2026-12-09T12:00:25.000Z');
     writeFileSync(

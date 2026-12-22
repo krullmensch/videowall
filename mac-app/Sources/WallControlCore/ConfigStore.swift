@@ -57,6 +57,8 @@ public struct PlayerConfigDocument: Codable, Equatable, Sendable {
     public var rotations: [MonitorRotation]
     public var fps: Int
     public var statsIntervalSeconds: Int
+    /// Only kept so that rewriting the file does not drop it; `nil` = key absent.
+    public var simulation: Bool?
 
     public static var defaultValue: PlayerConfigDocument {
         PlayerConfigDocument(mediaDir: FileManager.default.homeDirectoryForCurrentUser
@@ -66,7 +68,7 @@ public struct PlayerConfigDocument: Codable, Equatable, Sendable {
     public init(mediaDir: String, fallbackFile: String? = nil, fallbackImage: String? = nil,
                 senderNames: [String] = PlayerConfigDocument.defaultSenderNames,
                 rotations: [MonitorRotation] = [.cw, .cw, .cw],
-                fps: Int = 30, statsIntervalSeconds: Int = 10) {
+                fps: Int = 30, statsIntervalSeconds: Int = 10, simulation: Bool? = nil) {
         self.mediaDir = mediaDir
         self.fallbackFile = fallbackFile
         self.fallbackImage = fallbackImage
@@ -74,10 +76,11 @@ public struct PlayerConfigDocument: Codable, Equatable, Sendable {
         self.rotations = rotations
         self.fps = fps
         self.statsIntervalSeconds = statsIntervalSeconds
+        self.simulation = simulation
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mediaDir, fallbackFile, fallbackImage, senderNames, rotations, fps, statsIntervalSeconds
+        case mediaDir, fallbackFile, fallbackImage, senderNames, rotations, fps, statsIntervalSeconds, simulation
     }
 
     public init(from decoder: Decoder) throws {
@@ -89,6 +92,7 @@ public struct PlayerConfigDocument: Codable, Equatable, Sendable {
         rotations = try c.decodeIfPresent([MonitorRotation].self, forKey: .rotations) ?? [.cw, .cw, .cw]
         fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 30
         statsIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .statsIntervalSeconds) ?? 10
+        simulation = try c.decodeIfPresent(Bool.self, forKey: .simulation)
     }
 
     /// Same constraints `PlayerConfig` enforces on load.

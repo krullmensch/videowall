@@ -67,6 +67,7 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
       hasPreviewImage: true,
       positionAgeMs: 0,
       liveVideoVersion: null,
+      simulation: false,
       updatedAt: '2026-12-09T10:05:00.000Z',
     },
     aktuellerBeitrag: makeBeitrag({
@@ -245,6 +246,34 @@ describe('AdminDashboardPage', () => {
     );
     expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0]?.[0]).not.toHaveProperty('bezelPx');
   });
+  const renderPage = () => render(
+    <MemoryRouter initialEntries={['/admin']}>
+      <App />
+    </MemoryRouter>,
+  );
+
+  it('kennzeichnet simulierte Ausgabe mit gelbem Punkt und lässt Meldungen ohne das Feld als echtes NDI', async () => {
+    const status = SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!;
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: { ...SAMPLE_DASHBOARD.jetztLaeuft, playerStatus: { ...status, simulation: true } },
+    });
+    const { unmount } = renderPage();
+    const label = await screen.findByText('NDI aktiv (Simulation)');
+    expect(label.previousElementSibling?.className).toContain('bg-amber-400');
+    expect(screen.queryByText('NDI aktiv')).not.toBeInTheDocument();
+    unmount();
+
+    const { simulation: _missing, ...old } = { ...status, simulation: false };
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: { ...SAMPLE_DASHBOARD.jetztLaeuft, playerStatus: old as typeof status },
+    });
+    renderPage();
+    expect((await screen.findByText('NDI aktiv')).previousElementSibling?.className).toContain('bg-emerald-400');
+  });
+
   it('zeigt die laufende Instagram Story im Tab "Jetzt läuft"', async () => {
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
     vi.mocked(api.getDashboard).mockResolvedValue({

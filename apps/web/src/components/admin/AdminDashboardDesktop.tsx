@@ -39,6 +39,7 @@ import {
   pipelineStatus,
   renderPlanText,
   type Tab,
+  ndiBadge,
 } from '../../lib/adminFormat';
 import { cn, ui } from '../../lib/ui';
 import { CalibrationPanel } from '../CalibrationPanel';
@@ -134,6 +135,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
   } = view;
   const { playerStatus, aktuellerBeitrag, aktuelleStory, online, currentPlayingId, playbackPos, playbackPercent } =
     view.jetztLaufend;
+  const ndi = ndiBadge(playerStatus);
   const nextUp = alsNaechstes?.beitrag;
 
   const selectedEingang =
@@ -527,10 +529,10 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                     </span>
                     <span className={ui.badge}>
                       <span
-                        className={cn('size-1.5 rounded-full', playerStatus?.ndiActive ? 'bg-emerald-400' : 'bg-zinc-500')}
+                        className={cn('size-1.5 rounded-full', ndi.dotClass)}
                         aria-hidden="true"
                       />
-                      <span>{playerStatus?.ndiActive ? 'NDI aktiv' : 'NDI inaktiv'}</span>
+                      <span>{ndi.label}</span>
                     </span>
                     {playerStatus && (
                       <span className="font-mono text-[11px] text-zinc-500 tabular-nums">

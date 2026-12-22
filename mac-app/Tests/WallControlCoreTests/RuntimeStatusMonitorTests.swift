@@ -183,6 +183,20 @@ final class RuntimeStatusMonitorTests: XCTestCase {
         XCTAssertEqual(snapshot.overallHealth, .healthy)
     }
 
+    func testSimulatedOutputIsLabelledAsSimulationWithoutNullSinkWarning() async throws {
+        try writePlayerStatus(sinkKind: "simulation", ndiActive: true)
+        try writeWorkerStatus()
+
+        let snapshot = await makeMonitor().refreshOnce()
+
+        XCTAssertEqual(snapshot.player?.sinkKind, .simulation)
+        XCTAssertEqual(snapshot.player?.sinkKind.activeLabel, "NDI aktiv (Simulation)")
+        XCTAssertEqual(PlayerSinkKind.ndi.activeLabel, "NDI aktiv")
+        XCTAssertEqual(snapshot.overallHealth, .healthy)
+        XCTAssertTrue(snapshot.statusSummary.contains("NDI aktiv (Simulation)"), snapshot.statusSummary)
+        XCTAssertFalse(snapshot.statusSummary.contains("NullSink"), snapshot.statusSummary)
+    }
+
     func testHandlesMissingCorruptAndStaleStatusFilesGracefully() async throws {
         let monitor = makeMonitor()
 

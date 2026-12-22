@@ -19,6 +19,7 @@ interface LocalPlayerStatus {
   calibrationActive?: unknown;
   ndiActive?: unknown;
   positionSeconds?: unknown;
+  sinkKind?: unknown;
 }
 
 const DEFAULT_STATUS_MAX_AGE_MS = 30_000;
@@ -75,6 +76,7 @@ export class HeartbeatReporter {
       positionSeconds,
       ...(sampledAtMs === null ? {} : { positionAgeMs: Math.max(0, Math.round(this.now().getTime() - sampledAtMs)) }),
       ndiActive,
+      ...(fresh && status?.sinkKind === 'simulation' ? { simulation: true } : {}),
       diskUsedBytes,
       diskFreeBytes,
       ...(preview ? { previewImageBase64: preview.base64 } : {}),

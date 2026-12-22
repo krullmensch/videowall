@@ -111,6 +111,22 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertTrue(make("https://wall.hs.example", "real-token").isConfiguredForLaunch)
     }
 
+    func testPlayerConfigRewriteKeepsTheSimulationKeyAndAddsNoneWhenMissing() throws {
+        try FileManager.default.createDirectory(at: paths.playerConfigURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        func rewritten(_ json: String) throws -> [String: Any] {
+            try Data(json.utf8).write(to: paths.playerConfigURL)
+            var doc = try store.loadPlayerConfig()
+            doc.rotations = [.ccw, .ccw, .ccw]
+            try store.savePlayerConfig(doc)
+            let data = try Data(contentsOf: paths.playerConfigURL)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        XCTAssertEqual(try rewritten(#"{"mediaDir":"/m","simulation":true}"#)["simulation"] as? Bool, true)
+        XCTAssertNil(try rewritten(#"{"mediaDir":"/m"}"#)["simulation"])
+    }
+
     func testPlayerConfigRoundTripPreservesOptionalFields() throws {
         let doc = PlayerConfigDocument(
             mediaDir: "/Users/x/WallMedia",

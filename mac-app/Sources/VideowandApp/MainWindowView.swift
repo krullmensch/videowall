@@ -121,7 +121,7 @@ struct MainWindowView: View {
                 .labelStyle(.titleAndIcon)
             Spacer(minLength: 12)
             StatusBadge(text: sink.text, color: sink.color)
-                .help("Ausgabe des Players (NDI oder NullSink)")
+                .help("Ausgabe des Players (NDI, Simulation oder NullSink)")
             StatusBadge(text: "Worker: \(worker.displayName)", color: worker.color)
                 .help(snapshot.workerService.detail)
             Button {

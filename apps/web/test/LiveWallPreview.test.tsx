@@ -21,6 +21,7 @@ function response(
       currentBeitragId: 'b1',
       positionSeconds: 0,
       positionAgeMs: 0,
+      simulation: false,
       liveVideoVersion: 'v1',
       ndiActive: true,
       diskUsedBytes: 0,

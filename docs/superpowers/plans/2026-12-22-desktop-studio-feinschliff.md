@@ -54,6 +54,7 @@
 | 11 | Live-Vorschau im Admin | 10 |
 | 12 | Live-Vorschau in der Mac-App | 2, 10 |
 | 13 | Gesamtprüfung | alle |
+| 14 | NDI-Simulationsmodus (nach 12, vor 13) | 1, 10, 12 |
 
 ---
 
@@ -334,3 +335,16 @@ public enum LivePreviewTarget: Equatable, Sendable {
 - [ ] **Step 3:** Player lokal mit Fixture und Worker gegen den lokalen Server laufen lassen: `maxSliceMillis` mit und ohne Balken vergleichen (muss unter 1000 / fps bleiben), Schalter in beide Richtungen, Titelwechsel im Admin messen.
 - [ ] **Step 4:** `docs/INSTALLATION.md` um Update-Reihenfolge Server → Worker → Player → Mac-App ergänzen und committen: `docs: document rollout of progress bar and live preview`
 - [ ] **Step 5:** Offen benennen, was nur an der echten Wand prüfbar ist: Sichtbarkeit der 5 px am Displayrand und Bildstabilität über NDI.
+
+### Task 14: NDI-Simulationsmodus
+
+Läuft nach Task 12 und vor Task 13. Siehe Nachtrag in der Spec.
+
+**Files:**
+- Player: `PlayerConfig.swift`, `FrameSink.swift`, neu `SimulationSink.swift`, `wall-player/SimulationWindow.swift`, `main.swift`
+- Mac-App: `RuntimeStatusMonitor.swift`, Status- und Menüleistenansicht, `InstallerPipeline.swift`, `ConfigStore.swift`
+- Worker `heartbeat.ts`, Server (`schema.ts`, `playerStatusRepo.ts`, `routes/device.ts`), shared, Web (Admin Desktop und mobil)
+
+- [ ] **Step 1:** Player mit Tests (Konfig, Senkenwahl, Rückdrehung), Commit `feat(player): add simulated NDI output window`
+- [ ] **Step 2:** Heartbeat, Server, Web und Mac-App mit Tests, Doku, Commit `feat: show simulated NDI state in admin and mac app`
+- [ ] **Step 3:** Manueller Lauf mit temporärem Medienordner: Statusdatei, sauberes SIGTERM, `maxSliceMs`.

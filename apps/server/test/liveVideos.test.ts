@@ -242,6 +242,16 @@ describe('live preview copies', () => {
       expect((await status()).status.positionAgeMs).toBe(0);
     });
 
+    it('stores the simulation flag and treats a missing field as real output', async () => {
+      expect((await beat({ simulation: 'yes' })).statusCode).toBe(400);
+      expect((await beat({ simulation: true })).statusCode).toBe(200);
+      expect((await status()).status.simulation).toBe(true);
+      const dashboard = (await t.app.inject({ url: '/api/admin/dashboard', headers: { cookie } })).json();
+      expect(dashboard.jetztLaeuft.playerStatus.simulation).toBe(true);
+      expect((await beat({})).statusCode).toBe(200);
+      expect((await status()).status.simulation).toBe(false);
+    });
+
     it('reports the copy version of the current item and the progress bar switch', async () => {
       const id = approved();
       await upload(id, '11-77');
@@ -251,12 +261,30 @@ describe('live preview copies', () => {
     });
   });
 
+  it('adds the simulation column to an existing database without losing the stored status', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'videowand-sim-db-'));
+    try {
+      const path = join(tmp, 'wall.sqlite');
+      let db = openDatabase(path, 'secret');
+      db.exec('ALTER TABLE player_status DROP COLUMN simulation');
+      db.prepare("INSERT INTO player_status VALUES (1, 'b1', 4.5, 1, 10, 20, 0, ?, 0)").run('2026-12-22T11:59:58.000Z');
+      db.close();
+      db = openDatabase(path, 'secret');
+      const stored = new PlayerStatusRepo(db).get();
+      db.close();
+      expect(stored).toMatchObject({ currentBeitragId: 'b1', positionSeconds: 4.5, simulation: false });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('adds the position age column to an existing database without losing the stored status', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'videowand-live-db-'));
     try {
       const path = join(tmp, 'wall.sqlite');
       let db = openDatabase(path, 'secret');
       db.exec('ALTER TABLE player_status DROP COLUMN position_age_ms');
+      db.exec('ALTER TABLE player_status DROP COLUMN simulation');
       db.prepare("INSERT INTO player_status VALUES (1, 'b1', 4.5, 1, 10, 20, 0, ?)").run('2026-12-22T11:59:58.000Z');
       db.close();
       db = openDatabase(path, 'secret');

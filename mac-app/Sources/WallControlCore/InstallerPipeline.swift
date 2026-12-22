@@ -710,6 +710,9 @@ public final class InstallerPipeline: @unchecked Sendable {
             warn(ctx, "wall-player meldet keinen aktuellen Status (.player-status.json fehlt oder ist älter als 30 s)")
         } else if health.sinkKind == "ndi" {
             note(ctx, "NDI aktiv")
+        } else if health.sinkKind == "simulation" {
+            warn(ctx, "NDI aktiv (Simulation): wall-player zeigt ein Fenster und sendet kein NDI – auf dem echten Mac mini "
+                 + "„simulation“ in config.json ausschalten.")
         } else if health.sinkKind == "null" {
             warn(ctx, "wall-player läuft ohne NDI (NullSink-Testmodus) – NDI SDK installieren und Schritt 5 wiederholen.")
         } else {

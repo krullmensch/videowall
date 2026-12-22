@@ -120,6 +120,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     if (!isNum(body.diskUsedBytes) || body.diskUsedBytes < 0) return reply.code(400).send({ error: 'diskUsedBytes ungültig.' });
     if (!isNum(body.diskFreeBytes) || body.diskFreeBytes < 0) return reply.code(400).send({ error: 'diskFreeBytes ungültig.' });
     if (body.positionAgeMs !== undefined && (!isNum(body.positionAgeMs) || body.positionAgeMs < 0)) return reply.code(400).send({ error: 'positionAgeMs ungültig.' });
+    if (body.simulation !== undefined && typeof body.simulation !== 'boolean') return reply.code(400).send({ error: 'simulation ungültig.' });
     let hasPreviewImage: boolean;
     if (body.previewImageBase64 !== undefined) {
       const decoded = decodePreview(body.previewImageBase64);
@@ -131,7 +132,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     }
     ctx.playerStatus.saveHeartbeat({
       currentBeitragId: body.currentBeitragId ?? null, positionSeconds: body.positionSeconds, ndiActive: body.ndiActive,
-      diskUsedBytes: body.diskUsedBytes, diskFreeBytes: body.diskFreeBytes, hasPreviewImage, positionAgeMs: body.positionAgeMs ?? 0,
+      diskUsedBytes: body.diskUsedBytes, diskFreeBytes: body.diskFreeBytes, hasPreviewImage, positionAgeMs: body.positionAgeMs ?? 0, simulation: body.simulation ?? false,
     });
     return { status: playerStatusForClient(ctx) };
   });

@@ -77,6 +77,7 @@ struct StatusDashboardView: View {
         if !player.isFresh { return "Status veraltet (> \(Int(RuntimeStatusMonitor.statusMaxAge)) s)" }
         switch player.sinkKind {
         case .ndi: return player.ndiActive ? "NDI aktiv · WALL-1..3" : "NDI inaktiv"
+        case .simulation: return player.ndiActive ? "\(player.sinkKind.activeLabel) · Fenster statt WALL-1..3" : "NDI inaktiv"
         case .null: return "NullSink – kein NDI SDK, keine Ausgabe an die Wand"
         case .unknown: return "unbekannt"
         }

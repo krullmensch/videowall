@@ -142,6 +142,8 @@ export interface DeviceHeartbeatRequest {
   previewImageBase64?: string;
   /** Age of `positionSeconds` when sent; older workers omit it. */
   positionAgeMs?: number;
+  /** Simulated NDI output; missing = false. */
+  simulation?: boolean;
 }
 
 export interface DeviceLiveVideosResponse {

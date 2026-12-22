@@ -1,4 +1,4 @@
-import type { AdminCleanupResult, AdminDashboardResponse, ArchivStatus, Beitrag } from '@videowand/shared';
+import type { AdminCleanupResult, AdminDashboardResponse, ArchivStatus, Beitrag, PlayerStatus } from '@videowand/shared';
 
 export type Tab = 'uebersicht' | 'archiv' | 'instagram' | 'einstellungen';
 
@@ -27,6 +27,14 @@ export function formatBytes(bytes: number): string {
   const mb = kb / 1024;
   if (mb < 1024) return `${mb.toFixed(1)} MB`;
   return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+/** NDI badge of the admin; a simulated output is never shown like real NDI. */
+export function ndiBadge(status: PlayerStatus | null): { label: string; dotClass: string } {
+  if (!status?.ndiActive) return { label: 'NDI inaktiv', dotClass: 'bg-zinc-500' };
+  return status.simulation
+    ? { label: 'NDI aktiv (Simulation)', dotClass: 'bg-amber-400' }
+    : { label: 'NDI aktiv', dotClass: 'bg-emerald-400' };
 }
 
 export function formatTime(sec: number): string {

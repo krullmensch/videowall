@@ -187,6 +187,7 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
   ensureColumn(db, 'einstellungen', 'laufzeitbalken', 'INTEGER NOT NULL DEFAULT 1');
 
   ensureColumn(db, 'player_status', 'position_age_ms', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'player_status', 'simulation', 'INTEGER NOT NULL DEFAULT 0');
 
   const seed = db.prepare(`
     INSERT OR IGNORE INTO einstellungen

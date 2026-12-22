@@ -128,6 +128,15 @@ Sonnet setzt alle Pakete um, Opus prüft am Ende den gesamten Stand.
 
 Timeline-Dehnung und Vorlagenfehler werden zuerst mit einem fehlschlagenden Test nachgestellt. Die Ursachen wurden bisher nur im Code gelesen.
 
+## Nachtrag: NDI-Simulationsmodus (2026-12-22)
+
+Entscheidung: Das MacBook übernimmt die Rolle des späteren Wand-Macs, damit der ganze Ablauf gegen den echten Server testbar ist, ohne NDI SDK, Empfänger oder Mac mini.
+
+- `config.json`: `simulation` (Standard `false`, dann ändert sich nichts).
+- Mit `true` sendet der Player nie NDI, sondern zeigt genau die Ausgabe-Buffer zurückgedreht in einem Fenster „Videowand – Simulation (kein NDI)“.
+- Eine simulierte Ausgabe heißt überall „NDI aktiv (Simulation)“ (Mac-App orange, Admin mit gelbem Punkt), Statusdatei `sinkKind: "simulation"`, Heartbeat-Feld `simulation`.
+- Der Server unterscheidet Macs nicht: Nur ein Mac darf gleichzeitig das Geräte-Token benutzen.
+
 ## Abnahme
 
 - Player-Test: Bei 50 % ist Monitor 1 voll, Monitor 2 halb, Monitor 3 leer, in beiden Drehrichtungen an der physisch unteren Kante, genau 5 px.

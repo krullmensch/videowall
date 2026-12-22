@@ -80,6 +80,8 @@ extension RuntimeSnapshot {
         switch player.sinkKind {
         case .ndi: return player.ndiActive ? ("NDI aktiv", .green) : ("NDI inaktiv", .orange)
         case .null: return ("NullSink", .orange)
+        case .simulation:
+            return player.ndiActive ? (player.sinkKind.activeLabel, .orange) : ("NDI inaktiv", .orange)
         case .unknown: return ("NDI ?", .secondary)
         }
     }

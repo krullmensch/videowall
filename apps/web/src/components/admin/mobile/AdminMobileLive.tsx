@@ -6,6 +6,7 @@ import {
   formatClock,
   formatRelativeHeartbeat,
   formatTime,
+  ndiBadge,
 } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
@@ -49,6 +50,7 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
   const view = deriveDashboardView(dashboard, nowMs);
   const { online, playerStatus, aktuellerBeitrag, aktuelleStory, playbackPos, playbackDuration, playbackPercent } =
     view.jetztLaufend;
+  const ndi = ndiBadge(playerStatus);
   const heartbeat = playerStatus ? formatRelativeHeartbeat(playerStatus.updatedAt, nowMs) : null;
 
   const notfallId = dashboard.einstellungen.notfallBeitragId;
@@ -76,8 +78,8 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill label={online ? 'Online' : 'Offline'} dotClass={online ? 'bg-emerald-400' : 'bg-red-400'} />
         <StatusPill
-          label={playerStatus?.ndiActive ? 'NDI aktiv' : 'NDI inaktiv'}
-          dotClass={playerStatus?.ndiActive ? 'bg-emerald-400' : 'bg-zinc-500'}
+          label={ndi.label}
+          dotClass={ndi.dotClass}
         />
         <span className="font-mono text-[11px] tabular-nums text-zinc-500">
           {heartbeat ? `Lebenszeichen: ${heartbeat}` : 'Kein Lebenszeichen'}
@@ -185,8 +187,8 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
           <div className="flex flex-wrap items-center gap-2">
             <StatusPill label={online ? 'Online' : 'Offline'} dotClass={online ? 'bg-emerald-400' : 'bg-red-400'} />
             <StatusPill
-              label={playerStatus?.ndiActive ? 'NDI aktiv' : 'NDI inaktiv'}
-              dotClass={playerStatus?.ndiActive ? 'bg-emerald-400' : 'bg-zinc-500'}
+              label={ndi.label}
+              dotClass={ndi.dotClass}
             />
           </div>
           <button

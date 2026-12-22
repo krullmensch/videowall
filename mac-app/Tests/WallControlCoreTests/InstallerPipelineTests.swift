@@ -440,6 +440,18 @@ final class InstallerPipelineTests: XCTestCase {
         XCTAssertFalse(mac.calls.contains { $0.line.hasPrefix("/opt/homebrew/bin/brew install") })
     }
 
+    func testSimulatingPlayerIsReportedAsWarningNotAsRealNdi() async throws {
+        try writePlayerStatus(sinkKind: "simulation")
+        let pipeline = makePipeline()
+
+        let outcome = await pipeline.run(request: request())
+
+        XCTAssertTrue(outcome.hasWarnings)
+        XCTAssertEqual(step(pipeline, .verification).state, .warning)
+        let messages = log.compactEntries(source: .installer).map(\.message)
+        XCTAssertTrue(messages.contains { $0.contains("Simulation") && $0.contains("kein NDI") }, "\(messages)")
+    }
+
     func testPrefilledRequestPreservesStoredEncoderAndRotationsDuringUpdate() async throws {
         let store = ConfigStore(paths: paths)
         try store.saveWorkerEnv(WorkerEnvConfig(
