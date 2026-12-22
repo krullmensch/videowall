@@ -124,6 +124,21 @@ docker compose up -d --build
 
 Die Docker-Volumes bleiben erhalten, das Datenbankschema wird beim Start automatisch migriert.
 
+#### Laufzeitbalken und Live-Vorschau ausrollen
+
+Diese Version braucht alle vier Teile. Reihenfolge: **Server → Worker → Player → Mac-App**.
+
+1. **Server:** vorher sichern (Abschnitt 2.6), dann wie oben aktualisieren.
+2. **Worker**, **Player** und **Mac-App** auf dem Mac mini: In `Videowand.app` unter *Installation / Update* mit aktivem „git pull“ den Installer durchlaufen lassen und danach „App jetzt neu starten“ wählen. Er erneuert alle drei in einem Durchgang. Von Hand zuerst `deploy/mac/install-worker.sh`, dann `deploy/mac/install-player.sh`, dann die App über den Installer.
+
+Ein neuer Server arbeitet mit altem Worker und Player weiter; die Admin-Vorschau zeigt dann das Standbild. Fehlt der Schlüssel `laufzeitbalken` in der `playlist.json`, ist der Balken an.
+
+Nach dem Update prüfen:
+
+- Admin → *Einstellungen*: Der Schalter „Laufzeitbalken“ wirkt auf Wand und Vorschau.
+- Admin → *Übersicht*: Spätestens nach etwa einer Minute läuft die Vorschau als Video (der Worker lädt dafür kleine Kopien hoch).
+- Nur an der echten Wand prüfbar: ob die 5 px hohe Leiste am Displayrand sichtbar ist (Overscan) und ob das Bild über NDI stabil bleibt.
+
 ### 2.6 Backup & Wiederherstellung
 
 Die Daten liegen in den Volumes `wall-db` (SQLite) und `wall-media` (Uploads, Vorschauen, Instagram-Medien). Compose stellt den Projektnamen voran, meist `server_` (prüfen mit `docker volume ls`). Das Backup-Kommando und die Wiederherstellung stehen in [deploy/server/README.md](../deploy/server/README.md#backup). Der Archivordner (`ARCHIVE_HOST_DIR`) ist ein normaler Host-Ordner und wird davon **nicht** erfasst; er muss separat gesichert werden.
