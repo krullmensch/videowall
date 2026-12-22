@@ -360,4 +360,28 @@ final class RuntimeStatusMonitorTests: XCTestCase {
         XCTAssertNotNil(monitor.latestSnapshot)
         monitor.stop()
     }
+    func testPlayerTelemetryCanBeReadOnItsOwnWithItsTimestamp() throws {
+        XCTAssertNil(RuntimeStatusMonitor.readPlayerTelemetry(mediaDirectory: media, now: clock.value))
+        try writePlayerStatus(age: 2)
+        let player = try XCTUnwrap(RuntimeStatusMonitor.readPlayerTelemetry(mediaDirectory: media, now: clock.value))
+        XCTAssertEqual(player.currentFile, "clip.mp4")
+        XCTAssertEqual(player.positionSeconds, 12.5)
+        XCTAssertTrue(player.isFresh)
+        XCTAssertEqual(try XCTUnwrap(player.updatedAt).timeIntervalSince(clock.value), -2, accuracy: 1)
+    }
+
+    /// The player stamps whole seconds; the file's modification time supplies the fraction (as in the worker).
+    func testPlayerTimestampTakesTheFractionFromTheModificationTime() throws {
+        let stamp = Date(timeIntervalSince1970: clock.value.timeIntervalSince1970.rounded(.down) - 5)
+        func updatedAt(modifiedAfter offset: TimeInterval) throws -> Date? {
+            try writeJSON(["updatedAt": iso(stamp)], to: ".player-status.json")
+            try FileManager.default.setAttributes([.modificationDate: stamp.addingTimeInterval(offset)],
+                                                  ofItemAtPath: media.appendingPathComponent(".player-status.json").path)
+            return RuntimeStatusMonitor.readPlayerTelemetry(mediaDirectory: media, now: clock.value)?.updatedAt
+        }
+        XCTAssertEqual(try XCTUnwrap(updatedAt(modifiedAfter: 0.4)).timeIntervalSince(stamp), 0.4, accuracy: 0.01)
+        XCTAssertEqual(try updatedAt(modifiedAfter: 3), stamp, "copied or touched later")
+        XCTAssertEqual(try updatedAt(modifiedAfter: -3), stamp)
+    }
+
 }

@@ -13,17 +13,19 @@ public struct PlayerTelemetry: Equatable, Sendable {
     public let positionSeconds: Double
     /// Only `true` for a fresh status: a stale file can no longer vouch for running NDI senders.
     public let ndiActive: Bool
-    public let sinkKind: PlayerSinkKind
+    public internal(set) var sinkKind: PlayerSinkKind
     public let calibrationActive: Bool
     public let sent: Int
     public let repeated: Int
     public let skippedFiles: Int
     public let blackFrames: Int
     public let isFresh: Bool
+    /// When the status was written; `nil` if it carries no readable timestamp.
+    public let updatedAt: Date?
 
     public init(currentFile: String?, positionSeconds: Double, ndiActive: Bool, sinkKind: PlayerSinkKind,
                 calibrationActive: Bool, sent: Int, repeated: Int, skippedFiles: Int, blackFrames: Int,
-                isFresh: Bool) {
+                isFresh: Bool, updatedAt: Date? = nil) {
         self.currentFile = currentFile
         self.positionSeconds = positionSeconds
         self.ndiActive = ndiActive
@@ -34,6 +36,7 @@ public struct PlayerTelemetry: Equatable, Sendable {
         self.skippedFiles = skippedFiles
         self.blackFrames = blackFrames
         self.isFresh = isFresh
+        self.updatedAt = updatedAt
     }
 }
 
@@ -306,27 +309,42 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
     }
 
     /// `nil` for a missing, unreadable or wrongly shaped file (e.g. caught mid-write by a non-atomic writer).
-    private func decode<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
+    private static func decode<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    private func readPlayer(_ url: URL, now: Date) -> PlayerRead? {
+    /// Reads only `.player-status.json`, for callers that need it more often than the poll interval.
+    /// Without the log fallback for `sinkKind`.
+    public static func readPlayerTelemetry(mediaDirectory: URL, now: Date) -> PlayerTelemetry? {
+        let url = mediaDirectory.appendingPathComponent(".player-status.json")
         guard let status = decode(PlayerStatusFile.self, at: url) else { return nil }
-        let updated = status.updatedAt.flatMap(InstallerPipeline.parseISODate)
+        var updated = status.updatedAt.flatMap(InstallerPipeline.parseISODate)
         let fresh = updated.map { abs(now.timeIntervalSince($0)) <= Self.statusMaxAge } ?? false
-        var sink = status.sinkKind.flatMap(PlayerSinkKind.init(rawValue:)) ?? .unknown
-        if sink == .unknown { sink = sinkKindFromPlayerLog() }
-        return PlayerRead(telemetry: PlayerTelemetry(
+        // The player stamps whole seconds; the modification time of the same write is more precise.
+        if let stamp = updated,
+           let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+           modified >= stamp, modified < stamp.addingTimeInterval(1) {
+            updated = modified
+        }
+        let sink = status.sinkKind.flatMap(PlayerSinkKind.init(rawValue:)) ?? .unknown
+        return PlayerTelemetry(
             currentFile: status.currentFile, positionSeconds: status.positionSeconds ?? 0,
             ndiActive: fresh && (status.ndiActive ?? false), sinkKind: sink,
             calibrationActive: status.calibrationActive ?? false, sent: status.sent ?? 0,
             repeated: status.repeated ?? 0, skippedFiles: status.skippedFiles ?? 0,
-            blackFrames: status.blackFrames ?? 0, isFresh: fresh))
+            blackFrames: status.blackFrames ?? 0, isFresh: fresh, updatedAt: updated)
+    }
+
+    private func readPlayer(_ url: URL, now: Date) -> PlayerRead? {
+        guard var telemetry = Self.readPlayerTelemetry(mediaDirectory: url.deletingLastPathComponent(), now: now)
+        else { return nil }
+        if telemetry.sinkKind == .unknown { telemetry.sinkKind = sinkKindFromPlayerLog() }
+        return PlayerRead(telemetry: telemetry)
     }
 
     private func readWorker(_ url: URL, now: Date) -> WorkerRead? {
-        guard let status = decode(WorkerStatusFile.self, at: url) else { return nil }
+        guard let status = Self.decode(WorkerStatusFile.self, at: url) else { return nil }
         let updated = status.updatedAt.flatMap(InstallerPipeline.parseISODate)
         let fresh = updated.map { abs(now.timeIntervalSince($0)) <= Self.statusMaxAge } ?? false
         let job = status.activeJob

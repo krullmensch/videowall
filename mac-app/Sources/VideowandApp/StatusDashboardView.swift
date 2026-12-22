@@ -5,6 +5,7 @@ import WallControlCore
 /// Day-to-day control center (spec §8.2): Player, Live-Vorschau, Worker, Mac & Speicher.
 struct StatusDashboardView: View {
     let appState: AppState
+    @State private var preview: LivePreviewTarget = .still(isStale: false)
 
     private let columns = [GridItem(.adaptive(minimum: 340, maximum: 720), spacing: 16, alignment: .top)]
 
@@ -110,17 +111,33 @@ struct StatusDashboardView: View {
 
     private var previewCard: some View {
         let snapshot = appState.snapshot
-        return StudioCard(title: "Live-Vorschau", systemImage: "rectangle.split.3x1", subtitle: ".player-preview.jpg") {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(StudioFormat.age(since: snapshot.previewModifiedAt, now: context.date))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+        let stillIsStale: Bool? = if case let .still(isStale) = preview { isStale } else { nil }
+        return StudioCard(title: "Live-Vorschau", systemImage: "rectangle.split.3x1",
+                          subtitle: stillIsStale == nil ? nil : ".player-preview.jpg") {
+            if stillIsStale != nil {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(StudioFormat.age(since: snapshot.previewModifiedAt, now: context.date))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
         } content: {
-            TimelineView(.periodic(from: .now, by: 5)) { context in
-                previewImage(snapshot, now: context.date)
+            ZStack {
+                RoundedRectangle(cornerRadius: 8).fill(Color.black)
+                LivePreviewView(mediaDirectory: appState.paths.mediaDirectory,
+                                showsProgressBar: appState.isProgressBarOn,
+                                onChange: { preview = $0 })
+                if let stillIsStale {
+                    TimelineView(.periodic(from: .now, by: 5)) { context in
+                        previewImage(snapshot, statusIsStale: stillIsStale, now: context.date)
+                    }
+                }
             }
+            .frame(maxWidth: .infinity)
+            .aspectRatio(16.0 / 5.0, contentMode: .fit)
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(StudioStyle.border, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
             HStack(spacing: 16) {
                 Label("Playlist: \(snapshot.playlistCount) Einträge", systemImage: "list.bullet")
                     .monospacedDigit()
@@ -158,10 +175,10 @@ struct StatusDashboardView: View {
     }
 
     @ViewBuilder
-    private func previewImage(_ snapshot: RuntimeSnapshot, now: Date) -> some View {
-        let stale = snapshot.previewModifiedAt.map { now.timeIntervalSince($0) > RuntimeStatusMonitor.statusMaxAge } ?? true
+    private func previewImage(_ snapshot: RuntimeSnapshot, statusIsStale: Bool, now: Date) -> some View {
+        let stale = statusIsStale
+            || snapshot.previewModifiedAt.map { now.timeIntervalSince($0) > RuntimeStatusMonitor.statusMaxAge } ?? true
         ZStack {
-            RoundedRectangle(cornerRadius: 8).fill(Color.black)
             if let data = snapshot.previewImageData, let image = NSImage(data: data) {
                 Image(nsImage: image)
                     .resizable()
@@ -185,10 +202,7 @@ struct StatusDashboardView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity)
-        .aspectRatio(16.0 / 5.0, contentMode: .fit)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(StudioStyle.border, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Worker
