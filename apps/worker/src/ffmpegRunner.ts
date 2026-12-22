@@ -81,6 +81,38 @@ export function buildRenderArgs(args: RunFfmpegRenderArgs, tmpPath: string): str
   ];
 }
 
+export interface LiveVideoCommandOptions {
+  ffmpegBin: string;
+  useTaskPolicy: boolean;
+  input: string;
+  output: string;
+  fps: number;
+  platform?: NodeJS.Platform;
+  taskpolicyAvailable?: boolean;
+}
+
+const LIVE_TRANSCODE_TIMEOUT_MS = 30 * 60_000;
+
+/** Small silent preview copy for the admin live view; always at `nice -n 15`. */
+export function buildLiveVideoCommand(options: LiveVideoCommandOptions): { command: string; args: string[] } {
+  const ffmpegArgs = [
+    '-hide_banner', '-nostdin', '-y', '-i', options.input,
+    '-vf', 'scale=960:-2', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p',
+    '-g', String(options.fps), '-movflags', '+faststart', '-threads', '2', '-f', 'mp4', options.output,
+  ];
+  const command = buildFfmpegCommand({ ...options, ffmpegArgs });
+  // taskpolicy already includes nice; without it the priority is lowered here.
+  return command.command === 'taskpolicy' ? command : { command: 'nice', args: ['-n', '15', options.ffmpegBin, ...ffmpegArgs] };
+}
+
+export async function runLiveTranscode(options: LiveVideoCommandOptions & { signal?: AbortSignal }): Promise<void> {
+  const { command, args } = buildLiveVideoCommand(options);
+  const result = await runProcess(command, args, { signal: options.signal, timeoutMs: LIVE_TRANSCODE_TIMEOUT_MS });
+  if (result.code !== 0) {
+    throw new Error(`Live-Kopie fehlgeschlagen (Code ${result.code}): ${result.stderrTail.trim().slice(-800)}`);
+  }
+}
+
 interface RunResult {
   code: number | null;
   stderrTail: string;

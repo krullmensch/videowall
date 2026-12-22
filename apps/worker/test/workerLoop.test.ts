@@ -521,3 +521,74 @@ describe('StoryRenderer reporting', () => {
     expect(ctxSeen!.durationSec).toBe(4);
   });
 });
+
+describe('WorkerLoop live copies', () => {
+  function liveLoop(opts: {
+    renderJob?: () => Promise<void>;
+    tick?: (signal?: AbortSignal) => Promise<void>;
+    playbackChanged?: () => boolean;
+  }) {
+    const report = vi.fn(async () => {});
+    const tick = vi.fn(opts.tick ?? (async () => {}));
+    const renderer = { renderJob: vi.fn(opts.renderJob ?? (async () => {})) };
+    const loop = new WorkerLoop({
+      config: config({ jobPollMs: 100_000, playlistPollMs: 100_000, expiryCheckMs: 100_000, heartbeatIntervalMs: 10_000, archivePollMs: 100_000, liveVideoPollMs: 100_000 }),
+      client: {
+        getNextRenderJob: vi.fn(async () => (opts.renderJob ? { job: storyJob() } : null)),
+        getPlaylist: vi.fn(async () => ({ items: [], fallbackId: null, playNow: null, revision: 1, rotations: ['cw', 'cw', 'cw'], fps: 30 })),
+      } as never,
+      renderer: renderer as never,
+      heartbeat: { report, ...(opts.playbackChanged ? { playbackChanged: opts.playbackChanged } : {}) },
+      playlistSync: { syncFromServer: vi.fn(), enforceLocalExpiry: vi.fn(() => 0) } as never,
+      liveVideos: { tick },
+      log: silentLog,
+    });
+    return { loop, tick, renderer, report };
+  }
+
+  it('does not convert while a render job runs', async () => {
+    const gate = deferred();
+    const { loop, tick, renderer } = liveLoop({ renderJob: () => gate.promise });
+    const job = loop.tickJob();
+    await vi.waitFor(() => expect(renderer.renderJob).toHaveBeenCalled());
+    await loop.tickLiveVideos();
+    expect(tick).not.toHaveBeenCalled();
+    gate.resolve();
+    await job;
+    await loop.tickLiveVideos();
+    expect(tick).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts a running conversion when a render job starts and never delays the job', async () => {
+    let signal: AbortSignal | undefined;
+    const { loop, renderer } = liveLoop({
+      renderJob: async () => {},
+      tick: (s) => { signal = s; return new Promise<void>((resolve) => s!.addEventListener('abort', () => resolve())); },
+    });
+    const live = loop.tickLiveVideos();
+    await loop.tickJob();
+    await live;
+    expect(signal!.aborted).toBe(true);
+    expect(renderer.renderJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends an extra heartbeat within 1 s of a playback change, otherwise keeps the interval', async () => {
+    vi.useFakeTimers();
+    try {
+      let changed = false;
+      const { loop, report } = liveLoop({ playbackChanged: () => changed });
+      loop.start();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(report).toHaveBeenCalledTimes(1);
+      changed = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(report).toHaveBeenCalledTimes(2);
+      changed = false;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(report).toHaveBeenCalledTimes(3);
+      loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

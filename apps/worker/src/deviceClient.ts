@@ -6,6 +6,7 @@ import type {
   DeviceArchiveUploadJobResponse,
   DeviceHeartbeatRequest,
   DeviceInstagramRenderStatusRequest,
+  DeviceLiveVideosResponse,
   DevicePlaylistResponse,
   DeviceRenderJobResponse,
   DeviceRenderStatusRequest,
@@ -75,7 +76,19 @@ export class DeviceClient {
 
   /** Streams a rendered contribution MP4 to the server using the download/transfer timeout. */
   async uploadRenderedVideo(beitragId: string, filePath: string): Promise<unknown> {
-    const path = `/api/device/beitraege/${encodeURIComponent(beitragId)}/rendered`;
+    return this._uploadVideo(`/api/device/beitraege/${encodeURIComponent(beitragId)}/rendered`, filePath);
+  }
+
+  async getLiveVideos(): Promise<DeviceLiveVideosResponse> {
+    const res = await this.request('GET', '/api/device/live-videos');
+    return (await res.json()) as DeviceLiveVideosResponse;
+  }
+
+  async uploadLiveVideo(id: string, version: string, filePath: string): Promise<void> {
+    await this._uploadVideo(`/api/device/live-videos/${encodeURIComponent(id)}?version=${encodeURIComponent(version)}`, filePath);
+  }
+
+  private async _uploadVideo(path: string, filePath: string): Promise<unknown> {
     const size = statSync(filePath).size;
     const stream = createReadStream(filePath);
     try {

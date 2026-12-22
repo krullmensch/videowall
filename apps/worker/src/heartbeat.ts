@@ -23,6 +23,8 @@ interface LocalPlayerStatus {
 
 const DEFAULT_STATUS_MAX_AGE_MS = 30_000;
 
+type Playback = { file: string | null; position: number; updatedAt: unknown; calibration: boolean };
+
 /**
  * Collects local player status, disk usage, and live preview snapshot from `<mediaDir>` and
  * sends a heartbeat to wall-server while keeping `playlistSync`'s active-playback guard up to date.
@@ -36,6 +38,7 @@ export class HeartbeatReporter {
   private readonly now: () => Date;
   private readonly statusMaxAgeMs: number;
   private lastSentPreviewMtime: number | null = null;
+  private lastReported: Playback | null = null;
 
   constructor(options: HeartbeatReporterOptions) {
     this.mediaDir = options.mediaDir;
@@ -48,15 +51,12 @@ export class HeartbeatReporter {
   }
 
   async report(): Promise<void> {
-    const nowMs = this.now().getTime();
-    const status = this.readPlayerStatus();
-    const updatedAtMs = typeof status?.updatedAt === 'string' ? Date.parse(status.updatedAt) : Number.NaN;
-    const fresh = Number.isFinite(updatedAtMs) && nowMs - updatedAtMs <= this.statusMaxAgeMs;
-
-    const currentFile =
-      fresh && typeof status?.currentFile === 'string' && status.currentFile.length > 0
-        ? status.currentFile
-        : null;
+    const { status, fresh, updatedAtMs, playback } = this.readPlayback();
+    const { file: currentFile, position: positionSeconds } = playback;
+    // Remembered before sending: an unreachable server is retried at the interval, not every second.
+    this.lastReported = playback;
+    // The player writes whole seconds; the file time of the same second is more precise.
+    const sampledAtMs = fresh ? this.refineTimestamp(updatedAtMs) : null;
 
     this.playlistSync.markActivePlayback(currentFile);
 
@@ -66,11 +66,6 @@ export class HeartbeatReporter {
         ? currentFile.slice(0, -4) || null
         : null;
     const ndiActive = Boolean(fresh && status?.ndiActive);
-    const positionSeconds =
-      fresh && typeof status?.positionSeconds === 'number' && Number.isFinite(status.positionSeconds) && status.positionSeconds >= 0
-        ? status.positionSeconds
-        : 0;
-
     const diskUsedBytes = this.measureDiskUsedBytes();
     const diskFreeBytes = this.measureDiskFreeBytes();
 
@@ -78,6 +73,7 @@ export class HeartbeatReporter {
     const payload: DeviceHeartbeatRequest = {
       currentBeitragId,
       positionSeconds,
+      ...(sampledAtMs === null ? {} : { positionAgeMs: Math.max(0, Math.round(this.now().getTime() - sampledAtMs)) }),
       ndiActive,
       diskUsedBytes,
       diskFreeBytes,
@@ -87,6 +83,40 @@ export class HeartbeatReporter {
     await this.client.sendHeartbeat(payload);
     if (preview) {
       this.lastSentPreviewMtime = preview.mtimeMs;
+    }
+  }
+
+  /** Whether the player switched titles, restarted or jumped back since the last heartbeat. */
+  playbackChanged(): boolean {
+    const last = this.lastReported;
+    if (!last) return false;
+    const next = this.readPlayback().playback;
+    if (next.file !== last.file || next.calibration !== last.calibration) return true;
+    if (next.file === null) return false;
+    if (next.position < last.position - 0.25) return true;
+    // A repeat whose previous report was also taken right at the start.
+    return next.updatedAt !== last.updatedAt && next.position <= last.position && next.position < 1;
+  }
+
+  private readPlayback(): { status: LocalPlayerStatus | null; fresh: boolean; updatedAtMs: number; playback: Playback } {
+    const status = this.readPlayerStatus();
+    const updatedAtMs = typeof status?.updatedAt === 'string' ? Date.parse(status.updatedAt) : Number.NaN;
+    const fresh = Number.isFinite(updatedAtMs) && this.now().getTime() - updatedAtMs <= this.statusMaxAgeMs;
+    const file = fresh && typeof status?.currentFile === 'string' && status.currentFile.length > 0 ? status.currentFile : null;
+    const position =
+      fresh && typeof status?.positionSeconds === 'number' && Number.isFinite(status.positionSeconds) && status.positionSeconds >= 0
+        ? status.positionSeconds
+        : 0;
+    const calibration = Boolean(fresh && status?.calibrationActive);
+    return { status, fresh, updatedAtMs, playback: { file, position, updatedAt: status?.updatedAt, calibration } };
+  }
+
+  private refineTimestamp(updatedAtMs: number): number {
+    try {
+      const { mtimeMs } = statSync(this.statusPath);
+      return mtimeMs >= updatedAtMs && mtimeMs < updatedAtMs + 1000 ? mtimeMs : updatedAtMs;
+    } catch {
+      return updatedAtMs;
     }
   }
 

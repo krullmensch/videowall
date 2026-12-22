@@ -177,3 +177,72 @@ describe('HeartbeatReporter', () => {
     expect(sent[2]!.previewImageBase64).toBe(Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64'));
   });
 });
+
+describe('HeartbeatReporter position age and playback changes', () => {
+  const statusPath = () => join(mediaDir, '.player-status.json');
+  function write(currentFile: string | null, positionSeconds: number, updatedAt: string, mtime = updatedAt): void {
+    writeFileSync(statusPath(), JSON.stringify({ currentFile, positionSeconds, updatedAt }));
+    utimesSync(statusPath(), new Date(mtime), new Date(mtime));
+  }
+  function setup(now = new Date('2026-12-22T12:00:05.000Z')) {
+    const sent: DeviceHeartbeatRequest[] = [];
+    const client = { sendHeartbeat: vi.fn(async (body: DeviceHeartbeatRequest) => { sent.push(body); }) };
+    const reporter = new HeartbeatReporter({ mediaDir, client, playlistSync: { markActivePlayback: vi.fn() }, now: () => now });
+    return { reporter, sent, client };
+  }
+
+  it('sends the age of the position', async () => {
+    write('a.mp4', 3, '2026-12-22T12:00:03Z', '2026-12-22T12:00:20Z');
+    const { reporter, sent } = setup();
+    await reporter.report();
+    expect(sent[0]!.positionAgeMs).toBe(2000);
+  });
+
+  it('uses the file time when it refines the second-precision timestamp of the player', async () => {
+    write('a.mp4', 3, '2026-12-22T12:00:03Z', '2026-12-22T12:00:03.700Z');
+    const { reporter, sent } = setup();
+    await reporter.report();
+    expect(sent[0]!.positionAgeMs).toBe(1300);
+  });
+
+  it('omits the age without a fresh status', async () => {
+    const { reporter, sent } = setup();
+    await reporter.report();
+    expect(sent[0]!.positionAgeMs).toBeUndefined();
+  });
+
+  it('reports a change of title, a jump back and a repeat, but not steady playback', async () => {
+    const { reporter } = setup();
+    write('a.mp4', 3, '2026-12-22T12:00:01Z');
+    expect(reporter.playbackChanged()).toBe(false);
+    await reporter.report();
+    expect(reporter.playbackChanged()).toBe(false);
+    write('a.mp4', 4, '2026-12-22T12:00:02Z');
+    expect(reporter.playbackChanged()).toBe(false);
+    write('b.mp4', 4, '2026-12-22T12:00:03Z');
+    expect(reporter.playbackChanged()).toBe(true);
+    await reporter.report();
+    expect(reporter.playbackChanged()).toBe(false);
+    write('b.mp4', 0.1, '2026-12-22T12:00:04Z');
+    expect(reporter.playbackChanged()).toBe(true);
+    await reporter.report();
+    expect(reporter.playbackChanged()).toBe(false);
+    write('b.mp4', 0.1, '2026-12-22T12:00:05Z');
+    expect(reporter.playbackChanged()).toBe(true);
+    write(null, 0, '2026-12-22T12:00:05Z');
+    expect(reporter.playbackChanged()).toBe(true);
+    await reporter.report();
+    write(null, 0, '2026-12-22T12:00:06Z');
+    expect(reporter.playbackChanged()).toBe(false);
+  });
+
+  it('does not repeat the extra heartbeat for one change while the server is unreachable', async () => {
+    const { reporter, client } = setup();
+    write('a.mp4', 3, '2026-12-22T12:00:01Z');
+    await reporter.report();
+    write('b.mp4', 0, '2026-12-22T12:00:02Z');
+    client.sendHeartbeat.mockRejectedValueOnce(new Error('offline'));
+    await expect(reporter.report()).rejects.toThrow('offline');
+    expect(reporter.playbackChanged()).toBe(false);
+  });
+});

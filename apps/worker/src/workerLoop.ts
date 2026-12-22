@@ -5,6 +5,7 @@ import type { BeitragRenderer } from './beitragRenderer.js';
 import type { WorkerConfig } from './config.js';
 import type { DeviceClient } from './deviceClient.js';
 import type { HeartbeatReporter } from './heartbeat.js';
+import type { LiveVideoSync } from './liveVideoSync.js';
 import type { PlaylistSyncManager } from './playlistSync.js';
 import type { StoryRenderer } from './storyRenderer.js';
 import type { WorkerStatusStore } from './workerStatusStore.js';
@@ -21,7 +22,8 @@ export interface WorkerLoopOptions {
     Partial<Pick<DeviceClient, 'getNextArchiveUpload' | 'uploadRenderedVideo' | 'reportRenderedVideoMissing'>>;
   renderer: Pick<StoryRenderer, 'renderJob'>;
   beitragRenderer?: Pick<BeitragRenderer, 'renderJob'>;
-  heartbeat?: Pick<HeartbeatReporter, 'report'>;
+  heartbeat?: Pick<HeartbeatReporter, 'report'> & Partial<Pick<HeartbeatReporter, 'playbackChanged'>>;
+  liveVideos?: Pick<LiveVideoSync, 'tick'>;
   playlistSync: Pick<PlaylistSyncManager, 'syncFromServer' | 'enforceLocalExpiry'>;
   statusStore?: Pick<WorkerStatusStore, 'recordHeartbeatOk' | 'recordHeartbeatError' | 'recordJobStarted' | 'recordJobFinished'>;
   now?: () => Date;
@@ -41,6 +43,9 @@ export function isWithinRenderWindow(now: Date, startHHMM: string, endHHMM: stri
   if (start < end) return current >= start && current < end;
   return current >= start || current < end;
 }
+
+/** How often the local player status is checked for a switch that warrants an extra heartbeat. */
+const STATUS_CHECK_MS = 1_000;
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -62,6 +67,10 @@ export class WorkerLoop {
   private playlistBusy = false;
   private heartbeatBusy = false;
   private archiveBusy = false;
+  private readonly liveVideos?: WorkerLoopOptions['liveVideos'];
+  private rendering = false;
+  /** Set while a live copy is being made; aborting it hands the CPU to a render job. */
+  private liveAbort: AbortController | null = null;
   private timers: NodeJS.Timeout[] = [];
   private abort: AbortController | null = null;
 
@@ -71,6 +80,7 @@ export class WorkerLoop {
     this.renderer = options.renderer;
     this.beitragRenderer = options.beitragRenderer;
     this.heartbeat = options.heartbeat;
+    this.liveVideos = options.liveVideos;
     this.playlistSync = options.playlistSync;
     this.statusStore = options.statusStore;
     this.now = options.now ?? (() => new Date());
@@ -111,12 +121,16 @@ export class WorkerLoop {
 
   /** Mirrors a render's start/end into the status file; rethrows so `tickJob` error handling is unchanged. */
   private async trackJob(id: string, jobType: 'beitrag' | 'instagram_story', run: () => Promise<void>): Promise<void> {
+    this.rendering = true;
+    this.liveAbort?.abort();
     this.statusStore?.recordJobStarted(id, jobType);
     try {
       await run();
     } catch (error) {
       this.statusStore?.recordJobFinished(id, jobType, false, error);
       throw error;
+    } finally {
+      this.rendering = false;
     }
     this.statusStore?.recordJobFinished(id, jobType, true);
   }
@@ -153,6 +167,23 @@ export class WorkerLoop {
       this.log.warn(`Heartbeat fehlgeschlagen: ${errorMessage(error)}`);
     } finally {
       this.heartbeatBusy = false;
+    }
+  }
+
+  async tickStatus(): Promise<void> {
+    if (this.heartbeat?.playbackChanged?.()) await this.tickHeartbeat();
+  }
+
+  async tickLiveVideos(): Promise<void> {
+    if (!this.liveVideos || this.liveAbort || this.rendering) return;
+    const abort = new AbortController();
+    this.liveAbort = abort;
+    try {
+      await this.liveVideos.tick(abort.signal);
+    } catch (error) {
+      this.log.warn(`Live-Kopie fehlgeschlagen: ${errorMessage(error)}`);
+    } finally {
+      this.liveAbort = null;
     }
   }
 
@@ -197,6 +228,8 @@ export class WorkerLoop {
     schedule(() => this.tickJob(), this.config.jobPollMs);
     schedule(() => this.tickHeartbeat(), this.config.heartbeatIntervalMs);
     schedule(() => this.tickArchive(), this.config.archivePollMs);
+    schedule(() => this.tickStatus(), STATUS_CHECK_MS);
+    schedule(() => this.tickLiveVideos(), this.config.liveVideoPollMs);
   }
 
   stop(): void {
@@ -204,5 +237,6 @@ export class WorkerLoop {
     this.timers = [];
     this.abort?.abort();
     this.abort = null;
+    this.liveAbort?.abort();
   }
 }

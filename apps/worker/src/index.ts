@@ -2,6 +2,7 @@ import { BeitragRenderer } from './beitragRenderer.js';
 import { readWorkerConfig } from './config.js';
 import { DeviceClient } from './deviceClient.js';
 import { HeartbeatReporter } from './heartbeat.js';
+import { LiveVideoSync } from './liveVideoSync.js';
 import { PlaylistSyncManager } from './playlistSync.js';
 import { StoryExpiryStore } from './storyExpiryStore.js';
 import { StoryRenderer } from './storyRenderer.js';
@@ -20,7 +21,8 @@ function main(): void {
   const beitragRenderer = new BeitragRenderer({ config, client, playlistSync });
   const heartbeat = new HeartbeatReporter({ mediaDir: config.mediaDir, client, playlistSync });
   const statusStore = new WorkerStatusStore(config.mediaDir);
-  const loop = new WorkerLoop({ config, client, renderer, beitragRenderer, heartbeat, playlistSync, statusStore });
+  const liveVideos = new LiveVideoSync({ mediaDir: config.mediaDir, client, ffmpegBin: config.ffmpegBin, useTaskPolicy: config.useTaskPolicy });
+  const loop = new WorkerLoop({ config, client, renderer, beitragRenderer, heartbeat, liveVideos, playlistSync, statusStore });
 
   const shutdown = (signal: string): void => {
     console.log(`${signal} empfangen, beende wall-worker.`);
