@@ -2,7 +2,7 @@ import { act, createEvent, fireEvent, render, screen, within } from '@testing-li
 import userEvent from '@testing-library/user-event';
 import type { Asset, Timeline } from '@videowand/shared';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TimelineEditor, TIMELINE_LABEL_WIDTH_PX, timelineContentWidth } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 
@@ -797,6 +797,143 @@ describe('TimelineEditor', () => {
       );
       expect(screen.queryByRole('button', { name: 'Rückgängig' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Wiederholen' })).toBeNull();
+    });
+  });
+
+  describe('Magnetisches Einrasten', () => {
+    // Spurbreite 600 px = 60 s: 10 px = 1 s, Toleranz 8 px = 0,8 s.
+    const c = (id: string, bereich: 1 | 2 | 3, start: number, dauer: number, assetId = 'a1') => ({
+      id, assetId, bereich, projektion: 'monitor' as const, start, dauer, einpassung: 'füllen' as const,
+    });
+    const tl = (...clips: Timeline['clips']): Timeline => ({ version: 1, clips });
+
+    function pointer(type: 'pointerDown' | 'pointerMove' | 'pointerUp', el: Element | Window, clientX: number, altKey = false) {
+      const ev = createEvent[type](el);
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      // Zeile 1, damit horizontales Ziehen die Spur nicht wechselt.
+      Object.defineProperty(ev, 'clientY', { value: 20 });
+      Object.defineProperty(ev, 'altKey', { value: altKey });
+      Object.defineProperty(ev, 'button', { value: 0 });
+      fireEvent(el, ev);
+    }
+
+    let rectSpy: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        left: 0, top: 0, width: 600, height: 120, right: 600, bottom: 120, x: 0, y: 0, toJSON: () => ({}),
+      } as DOMRect);
+    });
+    afterEach(() => rectSpy.mockRestore());
+
+    function setup(initial: Timeline, assets: Asset[] = [asset('a1')]) {
+      const onChange = vi.fn();
+      const utils = render(<TimelineEditor timeline={initial} assets={assets} bezelPx={99} onChange={onChange} />);
+      const block = (id: string) => utils.container.querySelector(`[data-clip-id="${id}"]`)!;
+      const last = (id: string) =>
+        (onChange.mock.calls.at(-1)![0] as Timeline).clips.find((x) => x.id === id)!;
+      const drag = (el: Element, dx: number, altKey = false) => {
+        pointer('pointerDown', el, 100);
+        pointer('pointerMove', window, 100 + dx, altKey);
+        pointer('pointerUp', window, 100 + dx, altKey);
+      };
+      const trimLeft = (id: string) => block(id).querySelector('.cursor-ew-resize:not(.trim)')!;
+      const trimRight = (id: string) => block(id).querySelector('.trim')!;
+      return { ...utils, onChange, block, last, drag, trimLeft, trimRight };
+    }
+
+    const magnetButton = () => screen.getByRole('button', { name: 'Magnetisches Einrasten' });
+
+    it('rastet beim Verschieben an den Nachbarn an und zeigt nur währenddessen die Hilfslinie', () => {
+      const t = setup(tl(c('c1', 1, 0, 10), c('c2', 1, 20, 10)));
+      pointer('pointerDown', t.block('c2'), 200);
+      pointer('pointerMove', window, 105); // Start 10,5
+      expect(screen.getByTestId('timeline-snap-guide')).toBeInTheDocument();
+      pointer('pointerUp', window, 105);
+      expect(screen.queryByTestId('timeline-snap-guide')).toBeNull();
+      expect(t.last('c2').start).toBe(10);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('meldet bei krummen Nachbarkanten keinen Konflikt', () => {
+      const t = setup(tl(c('c1', 1, 0.1, 0.2), c('c2', 1, 20, 10)));
+      t.drag(t.block('c2'), -192); // Start 0,8 bei Nachbarende 0.30000000000000004
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(t.last('c2').start).toBeCloseTo(0.3, 2);
+    });
+
+    it('rastet mit dem Ende am Abspielkopf ein', () => {
+      const t = setup(tl(c('c1', 1, 0, 5), c('c2', 2, 0, 30)));
+      pointer('pointerDown', screen.getByRole('slider', { name: 'Abspielposition' }), 200); // 20 s
+      t.drag(t.block('c1'), 145); // Ende 19,5
+      expect(t.last('c1').start).toBe(15);
+    });
+
+    it('rastet beim Trimmen rechts an fremden Kanten ein, mit Alt nicht', () => {
+      const t = setup(tl(c('c1', 1, 0, 5), c('c2', 2, 10.5, 5)));
+      t.drag(t.trimRight('c1'), 50);
+      expect(t.last('c1').dauer).toBe(10.5);
+      t.drag(t.trimRight('c1'), 50, true);
+      expect(t.last('c1').dauer).toBe(10);
+    });
+
+    it('rastet beim Trimmen links an fremden Kanten ein, mit Alt nicht', () => {
+      const t = setup(tl(c('c1', 1, 20, 10), c('c2', 2, 0, 14.5)));
+      t.drag(t.trimLeft('c1'), -50);
+      expect(t.last('c1')).toMatchObject({ start: 14.5, dauer: 15.5 });
+      t.drag(t.trimLeft('c1'), -50, true);
+      expect(t.last('c1')).toMatchObject({ start: 15, dauer: 15 });
+    });
+
+    it('trimmt links an eine krumme Kante ohne Konfliktmeldung', () => {
+      const t = setup(tl(c('c1', 1, 0.1, 0.2), c('c2', 1, 20, 10)));
+      t.drag(t.trimLeft('c2'), -192);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(t.last('c2').start).toBeCloseTo(0.3, 2);
+    });
+
+    it('lässt die nähere von Loop-Grenze und fremder Kante gewinnen', () => {
+      const vid = asset('v', 'video', 10);
+      const t = setup(tl({ ...c('c1', 1, 0, 5, 'v'), inPunkt: 0 }, c('c2', 2, 10.5, 5, 'v')), [vid]);
+      t.drag(t.trimRight('c1'), 54); // 10,4
+      expect(t.last('c1').dauer).toBe(10.5);
+      t.drag(t.trimRight('c1'), 51); // 10,1
+      expect(t.last('c1').dauer).toBe(10);
+    });
+
+    it('ist standardmäßig an und folgt ausgeschaltet dem Zeiger, auch an der Loop-Grenze', async () => {
+      const user = userEvent.setup();
+      const vid = asset('v', 'video', 10);
+      const t = setup(tl(c('c1', 1, 0, 10), c('c2', 1, 20, 10), { ...c('c3', 2, 0, 5, 'v'), inPunkt: 0 }), [
+        asset('a1'),
+        vid,
+      ]);
+      expect(magnetButton()).toHaveAttribute('aria-pressed', 'true');
+      await user.click(magnetButton());
+      expect(magnetButton()).toHaveAttribute('aria-pressed', 'false');
+
+      pointer('pointerDown', t.block('c2'), 200);
+      pointer('pointerMove', window, 105);
+      expect(screen.queryByTestId('timeline-snap-guide')).toBeNull();
+      pointer('pointerUp', window, 105);
+      expect(t.last('c2').start).toBe(10.5);
+      t.drag(t.trimRight('c3'), 51);
+      expect(t.last('c3').dauer).toBe(10.1);
+    });
+
+    it.each([
+      ['an', false, 10],
+      ['aus', true, 10.5],
+    ])('legt Medien aus der Bibliothek ab (Magnet %s)', async (_label, off, start) => {
+      const user = userEvent.setup();
+      const t = setup(tl(c('c1', 1, 0, 10)));
+      if (off) await user.click(magnetButton());
+      const lane = screen.getByTestId('track-1');
+      const drop = createEvent.drop(lane, {
+        dataTransfer: { types: ['application/x-videowand-asset'], getData: () => 'a1' },
+      });
+      Object.defineProperty(drop, 'clientX', { value: 105 });
+      fireEvent(lane, drop);
+      expect((t.onChange.mock.calls[0][0] as Timeline).clips[1].start).toBe(start);
     });
   });
 });

@@ -32,6 +32,7 @@ import {
 import {
   ControlSlider,
   Crop,
+  Magnet,
   MediaImage,
   Movie,
   MultiplePages,
@@ -48,7 +49,14 @@ import {
   ViewColumns3,
   WarningTriangle,
 } from 'iconoir-react';
-import { buildDefaultClip, hasClipConflict, MIN_DAUER } from '../lib/timelineOps';
+import {
+  buildDefaultClip,
+  collectSnapPoints,
+  hasClipConflict,
+  MIN_DAUER,
+  moveClips,
+  snapDelta,
+} from '../lib/timelineOps';
 import { usePlayback } from '../hooks/usePlayback';
 import { ClipFilmstrip } from './ClipFilmstrip';
 import { cn, ui } from '../lib/ui';
@@ -93,11 +101,26 @@ export function timelineContentWidth(viewDuration: number): string {
 export const MAX_RECOMMENDED_DURATION = 60;
 export const DURATION_WARNING_TEXT =
   'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Wir bevorzugen 30–45 Sekunden.';
+/** Einrast-Abstand in Bildschirmpixeln. */
+const SNAP_PX = 8;
 const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
 
 export { buildDefaultClip, hasClipConflict };
 
 const round = (n: number) => Math.round(n * 100) / 100;
+const ms = (n: number) => Math.round(n * 1000) / 1000;
+
+/** Bündig anliegende Kanten dürfen nicht an Fließkomma-Rauschen scheitern: bis zu 1 ms nachgeben. */
+function nudgeTrim(clip: Clip, clips: Clip[], mode: 'trim-left' | 'trim-right'): Clip {
+  const shorter = { ...clip, dauer: ms(clip.dauer - 0.001) };
+  const tries = [clip, shorter];
+  if (mode === 'trim-left') {
+    const start = ms(clip.start + 0.001);
+    const inPunkt = clip.inPunkt === undefined ? undefined : ms(clip.inPunkt + 0.001);
+    tries.push({ ...shorter, start, inPunkt });
+  }
+  return tries.find((t) => !hasClipConflict(t, clips)) ?? clip;
+}
 
 interface DragState {
   clipId: string;
@@ -107,6 +130,8 @@ interface DragState {
   inPunkt: number;
   bereich: ClipBereich;
   conflict: boolean;
+  /** Zeitpunkt, an dem gerade eingerastet ist (Hilfslinie). */
+  guide: number | null;
   /** Ansichtsdauer bei Ziehbeginn; bis zum Loslassen schrumpft die Ansicht nicht darunter. */
   viewDuration: number;
 }
@@ -692,6 +717,7 @@ export function TimelineEditor({
   const [portraitHint, setPortraitHint] = useState<PortraitFallbackHint | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<ClipBereich | null>(null);
+  const [magnet, setMagnet] = useState(true);
 
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
@@ -907,7 +933,18 @@ export function TimelineEditor({
     if (!assetId) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0;
-    const startSec = Math.max(0, round(ratio * viewDuration));
+    const raw = Math.max(0, ratio * viewDuration);
+    let startSec = round(raw);
+    if (magnet && rect.width > 0) {
+      const points = collectSnapPoints(timelineRef.current.clips, null, playback.currentTime);
+      const snap = snapDelta([0], raw, points, (SNAP_PX * viewDuration) / rect.width);
+      // +1 ms, falls die Nachbarkante durch Rundung minimal hinter dem Einrastpunkt liegt.
+      if (snap.guide !== null) {
+        const asset = assetMap.get(assetId);
+        const fits = asset && !hasClipConflict(buildDefaultClip(asset, targetBereich, snap.guide), timelineRef.current.clips);
+        startSec = fits ? snap.guide : ms(snap.guide + 0.001);
+      }
+    }
     dropAssetAt(assetId, targetBereich, startSec);
   };
 
@@ -929,6 +966,15 @@ export function TimelineEditor({
     const startScroll = scrollRef.current?.scrollLeft ?? 0;
     const origIn = clip.inPunkt ?? 0;
     const asset = assetMap.get(clip.assetId);
+    const ids = [clip.id];
+    const end = clip.start + clip.dauer;
+    const tolerance = SNAP_PX * secPerPx;
+    const snapPoints = () =>
+      collectSnapPoints(
+        timelineRef.current.clips.filter((c) => !ids.includes(c.id)),
+        null,
+        playbackRef.current.currentTime,
+      );
 
     const initial: DragState = {
       clipId: clip.id,
@@ -938,6 +984,7 @@ export function TimelineEditor({
       inPunkt: origIn,
       bereich: clip.bereich,
       conflict: false,
+      guide: null,
       viewDuration,
     };
     dragRef.current = initial;
@@ -963,9 +1010,19 @@ export function TimelineEditor({
       let nextDauer = clip.dauer;
       let nextIn = origIn;
       let nextBereich: ClipBereich = clip.bereich;
+      let guide: number | null = null;
+      const snapping = magnet && moved;
 
       if (mode === 'move') {
-        nextStart = round(Math.max(0, clip.start + dx));
+        let delta = round(Math.max(0, clip.start + dx)) - clip.start;
+        if (snapping) {
+          const snap = snapDelta([clip.start, end], dx, snapPoints(), tolerance);
+          if (snap.guide !== null && clip.start + snap.delta >= -1e-6) {
+            delta = snap.delta;
+            guide = snap.guide;
+          }
+        }
+        nextStart = Math.max(0, ms(clip.start + delta));
         if (clip.bereich === 'alle') {
           // Alle-Clips bleiben horizontal gesperrt, ausser Alt wird gezielt gehalten
           nextBereich = ev.altKey ? monitorFromY(ev.clientY) : 'alle';
@@ -974,38 +1031,71 @@ export function TimelineEditor({
         }
       } else if (mode === 'trim-right') {
         const rawDauer = Math.max(MIN_DAUER, clip.dauer + dx);
-        const cycle = videoLoopCycleDuration({ inPunkt: origIn }, asset);
-        if (cycle !== null && !ev.altKey) {
-          const k = Math.max(1, Math.round(rawDauer / cycle));
-          const snapped = round(k * cycle);
-          const snapTol = Math.max(0.25, 8 * secPerPx);
-          nextDauer = Math.abs(rawDauer - snapped) <= snapTol && snapped >= MIN_DAUER ? snapped : round(rawDauer);
-        } else {
-          nextDauer = round(rawDauer);
+        nextDauer = round(rawDauer);
+        if (snapping && !ev.altKey) {
+          let bestDist = Infinity;
+          const cycle = videoLoopCycleDuration({ inPunkt: origIn }, asset);
+          if (cycle !== null) {
+            const loop = round(Math.max(1, Math.round(rawDauer / cycle)) * cycle);
+            const dist = Math.abs(rawDauer - loop);
+            if (dist <= Math.max(0.25, tolerance) && loop >= MIN_DAUER) {
+              nextDauer = loop;
+              bestDist = dist;
+            }
+          }
+          const points = snapPoints().filter((p) => p - clip.start >= MIN_DAUER - 1e-6);
+          const snap = snapDelta([clip.start + rawDauer], 0, points, tolerance);
+          if (snap.guide !== null && Math.abs(snap.delta) < bestDist) {
+            nextDauer = ms(snap.guide - clip.start);
+            guide = snap.guide;
+          }
         }
       } else {
         // Linker Trim verschiebt Start und In-Punkt gemeinsam, Ende bleibt fix
-        const end = clip.start + clip.dauer;
         const minDelta = Math.max(-clip.start, asset?.typ === 'video' ? -origIn : -Infinity);
         const maxInShift =
           asset?.typ === 'video' && typeof asset.dauer === 'number'
             ? Math.max(0, asset.dauer - MIN_DAUER - origIn)
             : Infinity;
         const maxDelta = Math.min(clip.dauer - MIN_DAUER, maxInShift);
-        const clampedDx = Math.max(minDelta, Math.min(maxDelta, dx));
-        nextStart = round(clip.start + clampedDx);
-        nextDauer = round(end - nextStart);
-        if (asset?.typ === 'video') nextIn = round(origIn + clampedDx);
+        let shift = Math.max(minDelta, Math.min(maxDelta, dx));
+        nextStart = round(clip.start + shift);
+        if (snapping && !ev.altKey) {
+          const points = snapPoints().filter(
+            (p) => p - clip.start >= minDelta - 1e-6 && p - clip.start <= maxDelta + 1e-6,
+          );
+          const snap = snapDelta([clip.start], shift, points, tolerance);
+          if (snap.guide !== null) {
+            shift = snap.delta;
+            nextStart = snap.guide;
+            guide = snap.guide;
+          }
+        }
+        nextDauer = ms(end - nextStart);
+        if (asset?.typ === 'video') nextIn = ms(origIn + (nextStart - clip.start));
       }
 
-      const candidate: Clip = {
+      let candidate: Clip = {
         ...clip,
         start: nextStart,
         dauer: nextDauer,
         inPunkt: asset?.typ === 'video' ? nextIn : undefined,
         bereich: nextBereich,
       };
-      const hasColl = hasConflict(candidate, timelineRef.current.clips);
+      const clips = timelineRef.current.clips;
+      if (mode === 'move') {
+        // moveClips rundet und löst Fließkomma-Rauschen an bündigen Kanten auf.
+        const rebased = clips.map((c) => (c.id === clip.id ? { ...c, bereich: nextBereich } : c));
+        const result = moveClips({ ...timelineRef.current, clips: rebased }, ids, nextStart - clip.start, 0);
+        candidate = result?.clips.find((c) => c.id === clip.id) ?? candidate;
+        nextStart = candidate.start;
+      } else {
+        candidate = nudgeTrim(candidate, clips, mode);
+        nextStart = candidate.start;
+        nextDauer = candidate.dauer;
+        nextIn = candidate.inPunkt ?? nextIn;
+      }
+      const hasColl = hasConflict(candidate, clips);
       const next: DragState = {
         clipId: clip.id,
         mode,
@@ -1014,6 +1104,7 @@ export function TimelineEditor({
         inPunkt: nextIn,
         bereich: nextBereich,
         conflict: hasColl,
+        guide: hasColl ? null : guide,
         viewDuration: cur.viewDuration,
       };
       dragRef.current = next;
@@ -1260,6 +1351,19 @@ export function TimelineEditor({
           </span>
 
           <div className="flex-1" />
+
+          {!readOnly && (
+            <button
+              type="button"
+              className={cn(ui.icon, magnet && 'bg-white/[0.08] text-white')}
+              aria-label="Magnetisches Einrasten"
+              aria-pressed={magnet}
+              title="Magnetisches Einrasten"
+              onClick={() => setMagnet((on) => !on)}
+            >
+              <Magnet className="size-4" aria-hidden="true" />
+            </button>
+          )}
 
           {onUndo && onRedo && !readOnly && (
             <>
@@ -1613,6 +1717,20 @@ export function TimelineEditor({
                     className="absolute inset-y-0 w-0 border-l-2 border-dashed border-amber-400/80"
                     style={{ left: `${(TIMELINE_BASE_DURATION / viewDuration) * 100}%` }}
                     title="1 Minute"
+                    aria-hidden="true"
+                  />
+                </div>
+              )}
+
+              {drag && drag.guide !== null && (
+                <div
+                  className="pointer-events-none relative z-[15]"
+                  style={{ gridColumn: 2, gridRow: '1 / 5' }}
+                >
+                  <div
+                    data-testid="timeline-snap-guide"
+                    className="absolute inset-y-0 w-px bg-sky-400"
+                    style={{ left: `${(drag.guide / viewDuration) * 100}%` }}
                     aria-hidden="true"
                   />
                 </div>
