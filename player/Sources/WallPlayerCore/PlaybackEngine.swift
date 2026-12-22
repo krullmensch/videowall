@@ -108,7 +108,7 @@ public final class PlaybackEngine {
         }
         // The first slice compiles the CoreImage/Metal pipeline (~100 ms). Do it now so it neither
         // stalls a tick nor shows up in maxSliceMillis.
-        _ = try? slicer.slice(PlaybackEngine.makeBlackFrame(width: 3240, height: 1920))
+        _ = try? slicer.slice(PlaybackEngine.makeBlackFrame(width: 3240, height: 1920), progress: 0.5)
 
         if let fallbackImage = config.fallbackImage, !fallbackImage.isEmpty {
             let imageURL: URL
@@ -342,7 +342,7 @@ public final class PlaybackEngine {
             currentStats.positionSeconds = (entry != nil && seconds.isFinite && seconds >= 0) ? seconds : 0
 
             if let entry {
-                if let newFrames = copyAndSlice(from: entry.output) {
+                if let newFrames = copyAndSlice(from: entry.output, duration: entry.item.duration) {
                     frames = newFrames
                     lastFrames = newFrames
                 } else if let lastFrames {
@@ -409,15 +409,22 @@ public final class PlaybackEngine {
         return queued.first { $0.item === current }
     }
 
-    private func copyAndSlice(from output: AVPlayerItemVideoOutput) -> [CVPixelBuffer]? {
+    private func copyAndSlice(from output: AVPlayerItemVideoOutput, duration: CMTime) -> [CVPixelBuffer]? {
         let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
         guard output.hasNewPixelBuffer(forItemTime: itemTime),
               let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil)
         else { return nil }
 
+        // Only with a known, positive duration and the switch on; the slicer clamps and ignores NaN.
+        var progress: Double?
+        let total = duration.seconds
+        if playlist.progressBarEnabled, total.isFinite, total > 0 {
+            progress = itemTime.seconds / total
+        }
+
         let started = DispatchTime.now().uptimeNanoseconds
         do {
-            let frames = try slicer.slice(pixelBuffer)
+            let frames = try slicer.slice(pixelBuffer, progress: progress)
             latestWallBuffer = pixelBuffer
             let millis = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
             currentStats.maxSliceMillis = max(currentStats.maxSliceMillis, millis)

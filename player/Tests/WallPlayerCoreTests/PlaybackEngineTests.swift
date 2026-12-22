@@ -38,6 +38,13 @@ private final class FakeSink: FrameSink {
 
     private let lock = NSLock()
     private var storage: [Sent] = []
+    private var latest: [CVPixelBuffer] = []
+
+    /// Frames of the most recent `send`.
+    var latestFrames: [CVPixelBuffer] {
+        lock.lock(); defer { lock.unlock() }
+        return latest
+    }
 
     var sent: [Sent] {
         lock.lock(); defer { lock.unlock() }
@@ -52,7 +59,7 @@ private final class FakeSink: FrameSink {
             width: first.map(CVPixelBufferGetWidth) ?? 0,
             height: first.map(CVPixelBufferGetHeight) ?? 0
         )
-        lock.lock(); storage.append(entry); lock.unlock()
+        lock.lock(); storage.append(entry); latest = frames; lock.unlock()
     }
 }
 
@@ -360,7 +367,144 @@ final class PlaybackEngineTests: XCTestCase {
         XCTAssertEqual(after.currentFile, "second.mp4")
     }
 
+    // MARK: - Progress bar
+
+    func testProgressBarShowsWhilePlayingAndFollowsSwitch() throws {
+        let mediaDirectory = try makeMediaDirectory(playing: "ok_3s.mp4", laufzeitbalken: nil)
+        let engine = makeEngine(mediaDirectory: mediaDirectory)
+
+        engine.start()
+        spin(seconds: 1.6)
+        let barShown = edgeIsWhite(sink.latestFrames)
+        let before = engine.stats.positionSeconds
+        XCTAssertGreaterThan(before, 1.0)
+
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: ["items": ["ok_3s.mp4"], "playNow": NSNull(), "revision": 2, "laufzeitbalken": false]
+        )
+        let deadline = Date().addingTimeInterval(1.2)
+        while edgeIsWhite(sink.latestFrames) && Date() < deadline {
+            spin(seconds: 0.05)
+        }
+        let barGone = !edgeIsWhite(sink.latestFrames)
+        let after = engine.stats.positionSeconds
+        engine.stop()
+
+        XCTAssertTrue(barShown, "monitor 1 edge is white after about half the first third of the video")
+        XCTAssertTrue(barGone, "bar disappears within 2 s of the switch")
+        XCTAssertGreaterThan(after, before, "position keeps running instead of jumping to 0")
+    }
+
+    func testProgressBarOffFromTheStartDrawsNothing() throws {
+        let mediaDirectory = try makeMediaDirectory(playing: "ok_3s.mp4", laufzeitbalken: false)
+        let engine = makeEngine(mediaDirectory: mediaDirectory)
+
+        engine.start()
+        spin(seconds: 1.6)
+        let white = edgeIsWhite(sink.latestFrames)
+        engine.stop()
+
+        XCTAssertFalse(white)
+    }
+
+    func testNoProgressBarOnFallbackImage() throws {
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        try writeSolidGreenPNG(to: mediaDirectory.appendingPathComponent("standby.png"), width: 1600, height: 900)
+        try writePlaylistJSON(to: mediaDirectory, document: ["items": [], "playNow": NSNull(), "revision": 1])
+        let config = PlayerConfig(mediaDir: mediaDirectory.path, fallbackImage: "standby.png")
+        let engine = PlaybackEngine(
+            config: config,
+            playlist: Playlist(config: config),
+            slicer: FrameSlicer(rotations: config.rotations),
+            sink: sink
+        )
+        self.engine = engine
+
+        engine.start()
+        spin(seconds: 0.4)
+        let frames = sink.latestFrames
+        engine.stop()
+
+        XCTAssertEqual(frames.count, 3)
+        XCTAssertFalse(edgeIsWhite(frames))
+        XCTAssertEqual(edgeSamples(frames), edgeSamples(try FrameSlicer(rotations: config.rotations).slice(
+            try XCTUnwrap(CalibrationPattern.loadFallbackImage(at: mediaDirectory.appendingPathComponent("standby.png")))
+        )))
+    }
+
+    func testNoProgressBarDuringCalibration() throws {
+        let mediaDirectory = try makeMediaDirectory(playing: "ok_3s.mp4", laufzeitbalken: nil)
+        try writePlaylistJSON(
+            to: mediaDirectory,
+            document: [
+                "items": ["ok_3s.mp4"], "playNow": NSNull(), "revision": 2,
+                "calibration": ["active": true, "bezelPx": 99]
+            ]
+        )
+        let engine = makeEngine(mediaDirectory: mediaDirectory)
+
+        engine.start()
+        spin(seconds: 1.0)
+        let frames = sink.latestFrames
+        engine.stop()
+
+        let rotations = PlayerConfig(mediaDir: mediaDirectory.path).rotations
+        let pattern = CalibrationPattern.makeBuffer(bezelPx: 99, rotations: rotations)
+        let expected = try FrameSlicer(rotations: rotations).slice(pattern)
+        XCTAssertEqual(frames.count, 3)
+        XCTAssertEqual(edgeSamples(frames), edgeSamples(expected))
+    }
+
     // MARK: - Helpers
+
+    private func makeMediaDirectory(playing name: String, laufzeitbalken: Bool?) throws -> URL {
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: Self.fixturesDirectory.appendingPathComponent(name),
+            to: mediaDirectory.appendingPathComponent(name)
+        )
+        var document: [String: Any] = ["items": [name], "playNow": NSNull(), "revision": 1]
+        if let laufzeitbalken { document["laufzeitbalken"] = laufzeitbalken }
+        try writePlaylistJSON(to: mediaDirectory, document: document)
+        return mediaDirectory
+    }
+
+    private func makeEngine(mediaDirectory: URL) -> PlaybackEngine {
+        let config = PlayerConfig(mediaDir: mediaDirectory.path)
+        let engine = PlaybackEngine(
+            config: config,
+            playlist: Playlist(config: config),
+            slicer: FrameSlicer(rotations: config.rotations),
+            sink: sink
+        )
+        self.engine = engine
+        return engine
+    }
+
+    /// Output rows sampled along the left edge column (default rotation is `.cw`: physical bottom is on the left).
+    private static let edgeRows = [100, 300, 540, 800, 1000]
+
+    private func edgeSamples(_ frames: [CVPixelBuffer]) -> [[UInt8]] {
+        frames.flatMap { frame -> [[UInt8]] in
+            CVPixelBufferLockBaseAddress(frame, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+            let base = CVPixelBufferGetBaseAddress(frame)!.assumingMemoryBound(to: UInt8.self)
+            let bytesPerRow = CVPixelBufferGetBytesPerRow(frame)
+            return Self.edgeRows.map { row in
+                let offset = row * bytesPerRow + 2 * 4
+                return [base[offset], base[offset + 1], base[offset + 2]]
+            }
+        }
+    }
+
+    /// True when monitor 1's physical bottom edge is white at every sampled row.
+    private func edgeIsWhite(_ frames: [CVPixelBuffer]) -> Bool {
+        guard let first = frames.first else { return false }
+        return edgeSamples([first]).allSatisfy { $0.allSatisfy { $0 > 245 } }
+    }
 
     private func makeEngine(playlist items: [String]) throws -> PlaybackEngine {
         let mediaDirectory = temporaryDirectory.appendingPathComponent("media", isDirectory: true)

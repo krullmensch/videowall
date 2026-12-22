@@ -164,6 +164,95 @@ final class FrameSlicerTests: XCTestCase {
         XCTAssertNil(CalibrationPattern.loadFallbackImage(at: tempDir.appendingPathComponent("missing.png")))
     }
 
+    // MARK: - Progress bar
+
+    func testProgressBarHalfway() throws {
+        for rotation in [Rotation.cw, .ccw] {
+            let outputs = try FrameSlicer(rotations: [rotation, rotation, rotation]).slice(makeWallFrame(), progress: 0.5)
+            // Physical bottom edge: left columns for .cw, right columns for .ccw.
+            let x = rotation == .cw ? 2 : 1917
+            // Wall x = 1620 is the middle of monitor 2; local x maps to output y (cw: 1080 - x, ccw: x).
+            let physicalLeft = rotation == .cw ? 640 : 440
+            let physicalRight = rotation == .cw ? 440 : 640
+
+            for y in [physicalLeft, physicalRight, 540] {
+                assertWhite(try readPixel(outputs[0], x: x, y: y), "\(rotation) monitor 1 y=\(y)")
+                assertDimmed(try readPixel(outputs[2], x: x, y: y), channel: \.blue, "\(rotation) monitor 3 y=\(y)")
+            }
+            assertWhite(try readPixel(outputs[1], x: x, y: physicalLeft), "\(rotation) monitor 2 left half")
+            assertDimmed(try readPixel(outputs[1], x: x, y: physicalRight), channel: \.green, "\(rotation) monitor 2 right half")
+        }
+    }
+
+    func testProgressBarIsExactlyFivePixels() throws {
+        let wall = try makeWallFrame()
+        let slicer = FrameSlicer(rotations: [.cw, .ccw, .cw])
+        let plain = try slicer.slice(wall)
+        let barred = try slicer.slice(wall, progress: 1)
+
+        for monitor in 0..<3 {
+            let columns = monitor == 1 ? [1919, 1918, 1917, 1916, 1915, 1914] : [0, 1, 2, 3, 4, 5]
+            for (index, x) in columns.enumerated() {
+                let expectChanged = index < 5
+                let changed = try readPixel(barred[monitor], x: x, y: 300) != readPixel(plain[monitor], x: x, y: 300)
+                XCTAssertEqual(changed, expectChanged, "monitor \(monitor + 1) column \(x)")
+            }
+        }
+    }
+
+    func testProgressBarClampsAndNilDrawsNothing() throws {
+        let wall = try makeWallFrame()
+        let slicer = FrameSlicer(rotations: [.cw, .cw, .cw])
+        let plain = try slicer.slice(wall)
+        // Sample monitor 2 and 3 along the bar: an empty and a full bar differ there.
+        let points = [(0, 300), (1, 300), (1, 800), (2, 300), (2, 800)]
+
+        func sample(_ frames: [CVPixelBuffer]) throws -> [[Int]] {
+            try points.map { monitor, y in
+                let pixel = try readPixel(frames[monitor], x: 2, y: y)
+                return [pixel.red, pixel.green, pixel.blue]
+            }
+        }
+
+        let zero = try sample(slicer.slice(wall, progress: 0))
+        let full = try sample(slicer.slice(wall, progress: 1))
+        XCTAssertNotEqual(zero, full)
+        XCTAssertEqual(try sample(slicer.slice(wall, progress: -1)), zero)
+        XCTAssertEqual(try sample(slicer.slice(wall, progress: 2)), full)
+
+        let untouched = try sample(plain)
+        XCTAssertEqual(try sample(slicer.slice(wall, progress: nil)), untouched)
+        XCTAssertEqual(try sample(slicer.slice(wall, progress: Double.nan)), untouched)
+        XCTAssertNotEqual(zero, untouched)
+    }
+
+    func testProgressBarDoesNotModifySourceBuffer() throws {
+        let wall = try makeWallFrame()
+        _ = try FrameSlicer(rotations: [.cw, .cw, .cw]).slice(wall, progress: 1)
+        let pixel = try readRawPixel(wall, x: 50, memoryRow: 1919)
+        XCTAssertEqual(pixel.red, 255)
+        XCTAssertEqual(pixel.green, 0)
+        XCTAssertEqual(pixel.blue, 0)
+    }
+
+    private func assertWhite(_ pixel: (red: Int, green: Int, blue: Int), _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertGreaterThan(pixel.red, 245, message, file: file, line: line)
+        XCTAssertGreaterThan(pixel.green, 245, message, file: file, line: line)
+        XCTAssertGreaterThan(pixel.blue, 245, message, file: file, line: line)
+    }
+
+    /// Source color of that monitor halved: the dominant channel is about 128, the others stay 0.
+    private func assertDimmed(
+        _ pixel: (red: Int, green: Int, blue: Int),
+        channel: KeyPath<(red: Int, green: Int, blue: Int), Int>,
+        _ message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(pixel[keyPath: channel], 128, accuracy: 6, message, file: file, line: line)
+        XCTAssertLessThan(pixel.red + pixel.green + pixel.blue, 140, message, file: file, line: line)
+    }
+
     private func makeWallFrame() throws -> CVPixelBuffer {
         let buffer = try makePixelBuffer(width: 3240, height: 1920)
         CVPixelBufferLockBaseAddress(buffer, [])

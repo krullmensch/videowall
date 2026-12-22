@@ -284,6 +284,27 @@ final class PlaylistTests: XCTestCase {
         XCTAssertEqual(playlist.calibration, CalibrationConfig(active: false, bezelPx: 99))
     }
 
+    func testProgressBarEnabledDefaultsToTrueAndFollowsReload() throws {
+        try createMediaFiles(["a.mp4"])
+        try writeRawPlaylist(["items": ["a.mp4"], "revision": 1])
+        let playlist = Playlist(config: config())
+        XCTAssertTrue(playlist.progressBarEnabled)
+
+        try writeRawPlaylist(["items": ["a.mp4"], "revision": 2, "laufzeitbalken": false])
+        XCTAssertTrue(playlist.reloadIfChanged())
+        XCTAssertFalse(playlist.progressBarEnabled)
+
+        try writeRawPlaylist(["items": ["a.mp4"], "revision": 3, "laufzeitbalken": true])
+        XCTAssertTrue(playlist.reloadIfChanged())
+        XCTAssertTrue(playlist.progressBarEnabled)
+
+        try writeRawPlaylist(["items": ["a.mp4"], "revision": 4, "laufzeitbalken": false])
+        XCTAssertTrue(playlist.reloadIfChanged())
+        try writeRawPlaylist(["items": ["a.mp4"], "revision": 5])
+        XCTAssertTrue(playlist.reloadIfChanged())
+        XCTAssertTrue(playlist.progressBarEnabled, "a playlist without the field means on")
+    }
+
     func testReloadIfChangedDetectsFileChanges() throws {
         try createMediaFiles(["a.mp4", "b.mp4"])
         try writePlaylist(items: ["a.mp4"], revision: 1)

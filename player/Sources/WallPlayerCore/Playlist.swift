@@ -15,6 +15,8 @@ public final class Playlist {
     public private(set) var dynamicRotations: [Rotation]?
     public private(set) var dynamicFps: Int?
     public private(set) var calibration = CalibrationConfig(active: false, bezelPx: 99)
+    /// Runtime progress bar on the wall (`laufzeitbalken`); on when the field is missing.
+    public private(set) var progressBarEnabled = true
 
     private struct PlaylistDocument: Decodable {
         let items: [String]
@@ -26,6 +28,7 @@ public final class Playlist {
         let rotations: [Rotation]?
         let fps: Int?
         let calibration: CalibrationConfig?
+        let progressBarEnabled: Bool?
 
         private enum CodingKeys: String, CodingKey {
             case items
@@ -36,6 +39,7 @@ public final class Playlist {
             case rotations
             case fps
             case calibration
+            case progressBarEnabled = "laufzeitbalken"
         }
 
         init(from decoder: Decoder) throws {
@@ -49,6 +53,7 @@ public final class Playlist {
             rotations = try container.decodeIfPresent([Rotation].self, forKey: .rotations)
             fps = try container.decodeIfPresent(Int.self, forKey: .fps)
             calibration = try container.decodeIfPresent(CalibrationConfig.self, forKey: .calibration)
+            progressBarEnabled = try container.decodeIfPresent(Bool.self, forKey: .progressBarEnabled)
         }
     }
 
@@ -142,6 +147,7 @@ public final class Playlist {
                 dynamicFps = nil
             }
             calibration = document.calibration ?? CalibrationConfig(active: false, bezelPx: 99)
+            progressBarEnabled = document.progressBarEnabled ?? true
             hasDynamicFallbackOverride = document.fallbackSpecified
             dynamicFallbackFile = document.fallback
             hasLoadedValidList = true
