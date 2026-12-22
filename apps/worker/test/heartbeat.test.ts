@@ -255,6 +255,14 @@ describe('HeartbeatReporter position age and playback changes', () => {
     expect(reporter.playbackChanged()).toBe(false);
   });
 
+  it('reports a repeat although its start position is a few ms later than the previous one', async () => {
+    const { reporter } = setup();
+    write('a.mp4', 0.0098, '2026-12-22T12:00:01Z');
+    await reporter.report();
+    write('a.mp4', 0.0101, '2026-12-22T12:00:13Z');
+    expect(reporter.playbackChanged()).toBe(true);
+  });
+
   it('does not repeat the extra heartbeat for one change while the server is unreachable', async () => {
     const { reporter, client } = setup();
     write('a.mp4', 3, '2026-12-22T12:00:01Z');

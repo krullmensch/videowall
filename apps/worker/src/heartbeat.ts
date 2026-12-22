@@ -96,8 +96,9 @@ export class HeartbeatReporter {
     if (next.file !== last.file || next.calibration !== last.calibration) return true;
     if (next.file === null) return false;
     if (next.position < last.position - 0.25) return true;
-    // A repeat whose previous report was also taken right at the start.
-    return next.updatedAt !== last.updatedAt && next.position <= last.position && next.position < 1;
+    // A repeat whose previous report was also taken right at the start. The two start
+    // positions differ by a few ms in either direction.
+    return next.updatedAt !== last.updatedAt && next.position < 1 && last.position < 1;
   }
 
   private readPlayback(): { status: LocalPlayerStatus | null; fresh: boolean; updatedAtMs: number; playback: Playback } {
