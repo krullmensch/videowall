@@ -37,6 +37,9 @@ export function domainsCollide(a: ClipBereich, b: ClipBereich): boolean {
   return a === 'alle' || b === 'alle' || a === b;
 }
 
+/** Clip edges closer than this count as touching: 0.1 + 1.1 is 1.2000000000000002. */
+const EDGE_TOLERANCE_SECONDS = 1e-6;
+
 export function clipsOverlap(
   a: Pick<Clip, 'bereich' | 'start' | 'dauer'>,
   b: Pick<Clip, 'bereich' | 'start' | 'dauer'>,
@@ -46,7 +49,7 @@ export function clipsOverlap(
   }
   const aEnd = a.start + a.dauer;
   const bEnd = b.start + b.dauer;
-  return a.start < bEnd && b.start < aEnd;
+  return a.start < bEnd - EDGE_TOLERANCE_SECONDS && b.start < aEnd - EDGE_TOLERANCE_SECONDS;
 }
 
 export function computeTimelineDuration(timeline: Timeline): number {

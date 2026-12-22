@@ -31,6 +31,15 @@ describe('clipsOverlap', () => {
     ).toBe(true);
   });
 
+  it('treats float noise at a shared edge as touching, but not a 1 ms overlap', () => {
+    // 0.1 + 1.1 === 1.2000000000000002
+    const a = { bereich: 1 as const, start: 0.1, dauer: 1.1 };
+    expect(clipsOverlap(a, { bereich: 1, start: 1.2, dauer: 1 })).toBe(false);
+    expect(clipsOverlap({ bereich: 1, start: 1.2, dauer: 1 }, a)).toBe(false);
+    expect(clipsOverlap(a, { bereich: 1, start: 1.199, dauer: 1 })).toBe(true);
+    expect(clipsOverlap({ bereich: 1, start: 1.199, dauer: 1 }, a)).toBe(true);
+  });
+
   it('allows back-to-back clips and different individual monitors simultaneously', () => {
     expect(
       clipsOverlap({ bereich: 1, start: 0, dauer: 10 }, { bereich: 1, start: 10, dauer: 5 }),

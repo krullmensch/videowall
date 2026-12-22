@@ -209,7 +209,7 @@ export function trimImageClip(timeline: Timeline, clipId: string, edge: 'start' 
     const limit = Math.min(Infinity, ...others.filter((c) => c.start >= end - EPS).map((c) => c.start));
     const newEnd = Math.min(Math.max(t, clip.start + MIN_DAUER), Math.max(limit, clip.start + MIN_DAUER));
     let dauer = Math.max(MIN_DAUER, floorMs(newEnd - clip.start));
-    // Rounded values must never overlap the neighbour (strict float comparison in clipsOverlap).
+    // Rounded values must never overlap the neighbour.
     while (dauer > MIN_DAUER && !fits({ ...clip, dauer })) dauer = ms(dauer - 0.001);
     return replaceClip(timeline, clipId, { ...clip, dauer });
   }

@@ -56,6 +56,9 @@ describe('timelineOps', () => {
   it('findInsertStart skips consecutive clips on the track', () => {
     expect(findInsertStart([clip('1', 1, 0, 5), clip('2', 1, 5, 3)], 1, 2, 2)).toBe(8);
   });
+  it('findInsertStart leaves no 1 ms gap behind a float end (0.1 + 1.1)', () => {
+    expect(findInsertStart([clip('a', 1, 0.1, 1.1)], 1, 1, 0.5)).toBe(1.2);
+  });
   it('findInsertStart returns +0 (not -0) at the timeline start', () => {
     expect(Object.is(findInsertStart([], 1, 2, 0), 0)).toBe(true);
   });
