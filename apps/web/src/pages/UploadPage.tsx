@@ -9,6 +9,7 @@ import { MobileStudio } from '../components/mobile/MobileStudio';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
+  MultiClipInspector,
   LayoutTemplates,
   TimelineEditor,
   applyFullWallTemplate,
@@ -29,8 +30,10 @@ import {
 } from '../tutorial/demo';
 import { TutorialTour } from '../tutorial/TutorialTour';
 import { useTutorial } from '../tutorial/useTutorial';
+import { deleteClips } from '../lib/timelineOps';
 
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
+const NO_CLIP_IDS: string[] = [];
 const SETTINGS_FALLBACK_MS = 1500;
 
 export function UploadPage() {
@@ -65,6 +68,8 @@ export function UploadPage() {
     setTimeline,
     selectedClipId,
     setSelectedClipId,
+    selectedClipIds,
+    setSelectedClipIds,
     inspectorConflict,
     setInspectorConflict,
     busy,
@@ -127,10 +132,6 @@ export function UploadPage() {
     );
   }
 
-  const handleSelectClip = (clipId: string | null) => {
-    setSelectedClipId(clipId);
-  };
-
   const ensureBeitrag = async (): Promise<string> => {
     if (tourActive) throw new Error('Tutorial aktiv');
     return controller.ensureBeitrag();
@@ -168,6 +169,7 @@ export function UploadPage() {
   const shownTimeline = demo ? (effectiveStepIndex >= 1 ? demo.timeline : EMPTY_TIMELINE) : timeline;
   const shownSelectedAssetIds = demo ? [] : selectedAssetIds;
   const shownSelectedClipId = demo ? null : selectedClipId;
+  const shownSelectedClipIds = demo ? NO_CLIP_IDS : selectedClipIds;
   const shownTitel = demo ? TUTORIAL_DEMO_FORM.titel : titel;
   const shownName = demo ? TUTORIAL_DEMO_FORM.einreicherName : einreicherName;
   const shownKontakt = demo ? TUTORIAL_DEMO_FORM.kontakt : kontakt;
@@ -194,7 +196,14 @@ export function UploadPage() {
     if (!selectedClip) return;
     setInspectorConflict(null);
     setTimeline((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== selectedClip.id) }));
-    handleSelectClip(null);
+    setSelectedClipId(null);
+  };
+
+  const removeInspectorClips = () => {
+    if (tourActive) return;
+    setInspectorConflict(null);
+    setTimeline((prev) => deleteClips(prev, selectedClipIds));
+    setSelectedClipIds([]);
   };
 
   const applyTemplateResult = (result: TemplateResult) => {
@@ -316,8 +325,8 @@ export function UploadPage() {
             readOnly={tourActive}
             playbackCommand={playbackCommand}
             selectedAssetIds={shownSelectedAssetIds}
-            selectedClipId={shownSelectedClipId}
-            onSelectClip={tourActive ? undefined : handleSelectClip}
+            selectedClipIds={shownSelectedClipIds}
+            onSelectClips={tourActive ? undefined : setSelectedClipIds}
             renderInspectorExternally
             externalConflict={inspectorConflict}
             onClearExternalConflict={() => setInspectorConflict(null)}
@@ -395,13 +404,17 @@ export function UploadPage() {
               <div className="px-4 pt-3">
                 <span className={ui.label}>Clip-Parameter</span>
               </div>
-              <ClipInspector
-                clip={selectedClip}
-                asset={selectedAsset}
-                bezelPx={bezelPx}
-                onUpdate={updateInspectorClip}
-                onRemove={removeInspectorClip}
-              />
+              {shownSelectedClipIds.length > 1 ? (
+                <MultiClipInspector count={shownSelectedClipIds.length} onRemove={removeInspectorClips} />
+              ) : (
+                <ClipInspector
+                  clip={selectedClip}
+                  asset={selectedAsset}
+                  bezelPx={bezelPx}
+                  onUpdate={updateInspectorClip}
+                  onRemove={removeInspectorClip}
+                />
+              )}
             </section>
 
             <div className="p-4">

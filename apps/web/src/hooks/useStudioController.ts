@@ -114,7 +114,9 @@ export function useStudioController({
   const [assets, setAssets] = useState<Asset[]>([]);
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [timeline, setTimelineRaw] = useState<Timeline>(EMPTY_TIMELINE);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const selectedClipId = selectedClipIds.length === 1 ? selectedClipIds[0]! : null;
+  const setSelectedClipId = useCallback((id: string | null) => setSelectedClipIds(id === null ? [] : [id]), []);
   const [inspectorConflict, setInspectorConflict] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
@@ -141,8 +143,8 @@ export function useStudioController({
   assetsRef.current = assets;
   const selectedAssetIdsRef = useRef(selectedAssetIds);
   selectedAssetIdsRef.current = selectedAssetIds;
-  const selectedClipIdRef = useRef(selectedClipId);
-  selectedClipIdRef.current = selectedClipId;
+  const selectedClipIdsRef = useRef(selectedClipIds);
+  selectedClipIdsRef.current = selectedClipIds;
   const hasActiveUploadsRef = useRef(false);
 
   const payload = useMemo(
@@ -549,30 +551,28 @@ export function useStudioController({
         timeline: timelineRef.current,
         assets: assetsRef.current,
         selectedAssetIds: selectedAssetIdsRef.current,
-        selectedClipId: selectedClipIdRef.current,
+        selectedClipIds: selectedClipIdsRef.current,
       };
       const pruned: Timeline = {
         ...snapshot.timeline,
         clips: snapshot.timeline.clips.filter((c) => c.assetId !== assetId),
       };
       const changed = pruned.clips.length !== snapshot.timeline.clips.length;
-      const prunedSelected = snapshot.selectedClipId
-        ? !pruned.clips.some((c) => c.id === snapshot.selectedClipId)
-        : false;
+      const keptSelected = snapshot.selectedClipIds.filter((id) => pruned.clips.some((c) => c.id === id));
 
       setError(null);
       cancelAutosaveTimer();
       if (changed) setTimelineRaw(pruned);
       // Auch ohne Prune: bereits gelöschte Clips stehen in der History, Undo würde sie auf das gelöschte Asset zurückholen.
       clearTimelineHistory();
-      if (prunedSelected) setSelectedClipId(null);
+      if (keptSelected.length !== snapshot.selectedClipIds.length) setSelectedClipIds(keptSelected);
 
       const restore = (message: string) => {
         setTimelineRaw(snapshot.timeline);
         clearTimelineHistory();
         setAssets(snapshot.assets);
         setSelectedAssetIds(snapshot.selectedAssetIds);
-        setSelectedClipId(snapshot.selectedClipId);
+        setSelectedClipIds(snapshot.selectedClipIds);
         setError(message);
       };
 
@@ -801,6 +801,8 @@ export function useStudioController({
     canRedo,
     selectedClipId,
     setSelectedClipId,
+    selectedClipIds,
+    setSelectedClipIds,
     inspectorConflict,
     setInspectorConflict,
 

@@ -463,7 +463,7 @@ describe('TimelineEditor', () => {
       ],
     };
     render(
-      <TimelineEditor timeline={timeline} assets={[asset('vid', 'video', 30)]} bezelPx={99} selectedClipId="c1" />,
+      <TimelineEditor timeline={timeline} assets={[asset('vid', 'video', 30)]} bezelPx={99} selectedClipIds={['c1']} />,
     );
     expect(screen.queryByLabelText(/In-Punkt/)).toBeNull();
     expect(screen.queryByLabelText(/Start im Video/)).toBeNull();
@@ -480,7 +480,7 @@ describe('TimelineEditor', () => {
     };
     const onChange = vi.fn();
     const { container, rerender } = render(
-      <TimelineEditor timeline={initial} assets={[vid]} bezelPx={99} selectedClipId="c1" onChange={onChange} />,
+      <TimelineEditor timeline={initial} assets={[vid]} bezelPx={99} selectedClipIds={['c1']} onChange={onChange} />,
     );
 
     // Noch nicht geloopt -> keine Loop-Segmente und kein Badge
@@ -493,7 +493,7 @@ describe('TimelineEditor', () => {
     const stretched: Timeline = onChange.mock.calls[0][0];
     expect(stretched.clips[0].dauer).toBe(25);
 
-    rerender(<TimelineEditor timeline={stretched} assets={[vid]} bezelPx={99} selectedClipId="c1" onChange={onChange} />);
+    rerender(<TimelineEditor timeline={stretched} assets={[vid]} bezelPx={99} selectedClipIds={['c1']} onChange={onChange} />);
     const segments = screen.getAllByTestId('clip-loop-segment');
     expect(segments).toHaveLength(3);
     expect(segments[0]).toHaveAttribute('data-is-loop', 'false');
@@ -509,7 +509,7 @@ describe('TimelineEditor', () => {
         timeline={{ ...stretched, clips: [{ ...stretched.clips[0], dauer: 8 }] }}
         assets={[vid]}
         bezelPx={99}
-        selectedClipId="c1"
+        selectedClipIds={['c1']}
         onChange={onChange}
       />,
     );
@@ -517,7 +517,7 @@ describe('TimelineEditor', () => {
 
     // Drag am rechten Trim-Griff: 600px Lane => 10px = 1s; +98px (~19.8s) rastet auf exakt 20.0s ein, mit Alt ungerastert
     onChange.mockClear();
-    rerender(<TimelineEditor timeline={initial} assets={[vid]} bezelPx={99} selectedClipId="c1" onChange={onChange} />);
+    rerender(<TimelineEditor timeline={initial} assets={[vid]} bezelPx={99} selectedClipIds={['c1']} onChange={onChange} />);
     const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       left: 0, top: 0, width: 600, height: 120, right: 600, bottom: 120, x: 0, y: 0, toJSON: () => ({}),
     } as DOMRect);
@@ -677,7 +677,7 @@ describe('TimelineEditor', () => {
     function UndoHarness({
       initial = empty,
       assets = [],
-      selectedClipId,
+      selectedClipIds,
       onUndo,
       onRedo,
       canUndo = false,
@@ -685,7 +685,7 @@ describe('TimelineEditor', () => {
     }: {
       initial?: Timeline;
       assets?: Asset[];
-      selectedClipId?: string | null;
+      selectedClipIds?: string[];
       onUndo: () => void;
       onRedo: () => void;
       canUndo?: boolean;
@@ -697,7 +697,7 @@ describe('TimelineEditor', () => {
           timeline={timeline}
           assets={assets}
           bezelPx={99}
-          selectedClipId={selectedClipId}
+          selectedClipIds={selectedClipIds}
           onChange={setTimeline}
           onUndo={onUndo}
           onRedo={onRedo}
@@ -768,7 +768,7 @@ describe('TimelineEditor', () => {
         <UndoHarness
           initial={oneClip}
           assets={[asset('a1')]}
-          selectedClipId="c1"
+          selectedClipIds={['c1']}
           onUndo={onUndo}
           onRedo={onRedo}
           canUndo
@@ -934,6 +934,203 @@ describe('TimelineEditor', () => {
       Object.defineProperty(drop, 'clientX', { value: 105 });
       fireEvent(lane, drop);
       expect((t.onChange.mock.calls[0][0] as Timeline).clips[1].start).toBe(start);
+    });
+  });
+
+  describe('Mehrfachauswahl', () => {
+    // Spur 600 × 120 px: 10 px = 1 s, Monitorzeilen bei y = 20 / 60 / 100.
+    const c = (id: string, bereich: 1 | 2 | 3 | 'alle', start: number, dauer = 5) => ({
+      id, assetId: 'a1', bereich, start, dauer, einpassung: 'füllen' as const,
+      ...(bereich === 'alle' ? {} : { projektion: 'monitor' as const }),
+    });
+    const three = [c('c1', 1, 0), c('c2', 2, 10), c('c3', 3, 20)];
+
+    type Mods = { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean };
+    function pointer(
+      type: 'pointerDown' | 'pointerMove' | 'pointerUp',
+      el: Element | Window,
+      x: number,
+      y: number,
+      mods: Mods = {},
+    ) {
+      const ev = createEvent[type](el);
+      const props = { clientX: x, clientY: y, button: 0, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...mods };
+      for (const [key, value] of Object.entries(props)) Object.defineProperty(ev, key, { value });
+      fireEvent(el, ev);
+    }
+
+    let rectSpy: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        left: 0, top: 0, width: 600, height: 120, right: 600, bottom: 120, x: 0, y: 0, toJSON: () => ({}),
+      } as DOMRect);
+    });
+    afterEach(() => rectSpy.mockRestore());
+
+    function setup(clips: Timeline['clips'] = three) {
+      const onChange = vi.fn();
+      function Spy() {
+        const [timeline, setTimeline] = useState<Timeline>({ version: 1, clips });
+        return (
+          <>
+            <input aria-label="feld" />
+            <TimelineEditor
+              timeline={timeline}
+              assets={[asset('a1')]}
+              bezelPx={99}
+              onChange={(next) => {
+                onChange(next);
+                setTimeline(next);
+              }}
+            />
+          </>
+        );
+      }
+      const { container } = render(<Spy />);
+      const block = (id: string) => container.querySelector(`[data-clip-id="${id}"]`)!;
+      const selected = () =>
+        [...container.querySelectorAll('[data-clip-id][aria-pressed="true"]')].map((el) => el.getAttribute('data-clip-id'));
+      const click = (el: Element, mods: Mods = {}) => {
+        pointer('pointerDown', el, 100, 20, mods);
+        pointer('pointerUp', window, 100, 20, mods);
+        fireEvent.click(el, { detail: 1, ...mods });
+      };
+      const drag = (el: Element, from: [number, number], to: [number, number], mods: Mods = {}) => {
+        pointer('pointerDown', el, ...from, mods);
+        pointer('pointerMove', window, ...to, mods);
+        pointer('pointerUp', window, ...to, mods);
+      };
+      const last = () => (onChange.mock.calls.at(-1)![0] as Timeline).clips;
+      const all = () => fireEvent.keyDown(window, { key: 'a', metaKey: true });
+      return { container, onChange, block, selected, click, drag, last, all };
+    }
+
+    it.each([['shiftKey'], ['metaKey'], ['ctrlKey']] as const)('fügt mit %s hinzu und entfernt wieder', (key) => {
+      const t = setup();
+      t.click(t.block('c1'));
+      t.click(t.block('c2'), { [key]: true });
+      expect(t.selected()).toEqual(['c1', 'c2']);
+      t.click(t.block('c1'), { [key]: true });
+      expect(t.selected()).toEqual(['c2']);
+      t.click(t.block('c3'));
+      expect(t.selected()).toEqual(['c3']);
+    });
+
+    it('wählt mit Cmd/Ctrl+A alle, nicht im Eingabefeld, und hebt mit Escape auf', () => {
+      const t = setup();
+      screen.getByRole('textbox', { name: 'feld' }).focus();
+      t.all();
+      expect(t.selected()).toEqual([]);
+      (document.activeElement as HTMLElement).blur();
+      expect(fireEvent.keyDown(window, { key: 'a', ctrlKey: true })).toBe(false);
+      expect(t.selected()).toEqual(['c1', 'c2', 'c3']);
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(t.selected()).toEqual([]);
+    });
+
+    it('wählt per Rahmen alle berührten Clips, mit Shift zusätzlich', () => {
+      const t = setup();
+      const lane = screen.getByTestId('track-1');
+      pointer('pointerDown', lane, 70, 10);
+      pointer('pointerMove', window, 120, 70); // 7–12 s, Zeilen 1–2
+      expect(screen.getByTestId('timeline-marquee')).toBeInTheDocument();
+      pointer('pointerUp', window, 120, 70);
+      // Das Klick-Ereignis nach dem Loslassen hebt nicht auf.
+      fireEvent.click(lane, { detail: 1 });
+      expect(screen.queryByTestId('timeline-marquee')).toBeNull();
+      expect(t.selected()).toEqual(['c2']);
+      t.drag(screen.getByTestId('track-3'), [260, 110], [190, 90], { shiftKey: true });
+      expect(t.selected()).toEqual(['c2', 'c3']);
+      expect(t.onChange).not.toHaveBeenCalled();
+
+      pointer('pointerDown', lane, 400, 20);
+      pointer('pointerUp', window, 400, 20);
+      fireEvent.click(lane, { detail: 1 });
+      expect(t.selected()).toEqual([]);
+    });
+
+    it('verschiebt die Gruppe mit genau einem onChange', () => {
+      const t = setup();
+      t.all();
+      t.drag(t.block('c2'), [120, 60], [150, 60]);
+      expect(t.onChange).toHaveBeenCalledTimes(1);
+      expect(t.last().map((x) => [x.start, x.bereich])).toEqual([[3, 1], [13, 2], [23, 3]]);
+      expect(t.selected()).toEqual(['c1', 'c2', 'c3']);
+    });
+
+    it('wandert vertikal gemeinsam, Wand-Clips bleiben Wand-Clips, Shift wandelt nicht um', () => {
+      const t = setup([c('c1', 1, 0), c('c2', 2, 10), c('w', 'alle', 30)]);
+      t.all();
+      t.drag(t.block('c1'), [20, 20], [20, 60], { shiftKey: true });
+      expect(t.last().map((x) => x.bereich)).toEqual([2, 3, 'alle']);
+    });
+
+    it('rastet mit Anfang und Ende aller bewegten Clips ein', () => {
+      const t = setup([c('c1', 1, 0), c('c2', 2, 10), c('x', 3, 30)]);
+      t.click(t.block('c1'));
+      t.click(t.block('c2'), { shiftKey: true });
+      t.drag(t.block('c1'), [20, 20], [165, 20]); // Ende von c2 bei 29,5 → 30
+      expect(t.last().map((x) => x.start)).toEqual([15, 25, 30]);
+    });
+
+    it('verschiebt bei Kollision nichts und meldet den Konflikt', () => {
+      const t = setup([c('c1', 1, 0), c('c2', 2, 10), c('x', 2, 20)]);
+      t.click(t.block('c1'));
+      t.click(t.block('c2'), { shiftKey: true });
+      t.drag(t.block('c1'), [20, 20], [130, 20]); // c2 auf 21 s
+      expect(t.onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent('Konflikt');
+    });
+
+    it('wählt beim Klick ohne Bewegung auf ein Gruppenmitglied nur dieses', () => {
+      const t = setup();
+      t.all();
+      t.click(t.block('c2'));
+      expect(t.selected()).toEqual(['c2']);
+      expect(t.onChange).not.toHaveBeenCalled();
+    });
+
+    it('löscht mit Entf alle ausgewählten Clips in einem Schritt', () => {
+      const t = setup();
+      t.all();
+      fireEvent.keyDown(window, { key: 'Delete' });
+      expect(t.onChange).toHaveBeenCalledTimes(1);
+      expect(t.last()).toEqual([]);
+    });
+
+    it('trimmt nur den gegriffenen Clip', () => {
+      const t = setup();
+      t.all();
+      t.drag(t.block('c2').querySelector('.trim')!, [150, 60], [170, 60]);
+      expect(t.last().map((x) => x.dauer)).toEqual([5, 7, 5]);
+      expect(t.selected()).toEqual(['c1', 'c2', 'c3']);
+    });
+
+    it('macht einen einzelnen Monitor-Clip mit Shift beim Ziehen weiterhin zum Wand-Clip', () => {
+      const t = setup([c('c1', 1, 0)]);
+      t.drag(t.block('c1'), [20, 20], [120, 20], { shiftKey: true });
+      expect(t.last()[0]).toMatchObject({ bereich: 'alle', start: 10 });
+      expect(t.selected()).toEqual(['c1']);
+    });
+
+    it('zeigt bei mehreren Clips nur Anzahl und Entfernen, ohne Rahmen auf der Canvas', () => {
+      const t = setup();
+      t.click(t.block('c1'));
+      expect(screen.getByTestId('wall-selection')).toBeInTheDocument();
+      t.all();
+      expect(screen.getByText('3 Clips ausgewählt')).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Startzeit/)).toBeNull();
+      expect(screen.queryByTestId('wall-selection')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Clips entfernen' }));
+      expect(t.onChange).toHaveBeenCalledTimes(1);
+      expect(t.last()).toEqual([]);
+    });
+
+    it('wählt in der Nur-Lesen-Ansicht weiterhin per Klick aus', () => {
+      render(<TimelineEditor timeline={{ version: 1, clips: three }} assets={[asset('a1')]} bezelPx={99} readOnly />);
+      const block = document.querySelector('[data-clip-id="c2"]')!;
+      fireEvent.click(block, { detail: 1 });
+      expect(block).toHaveAttribute('aria-pressed', 'true');
     });
   });
 });

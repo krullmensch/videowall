@@ -29,6 +29,7 @@ import { MobileStudio } from '../components/mobile/MobileStudio';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
+  MultiClipInspector,
   LayoutTemplates,
   TimelineEditor,
   applyFullWallTemplate,
@@ -45,6 +46,7 @@ import { usePlayback } from '../hooks/usePlayback';
 import { useStudioController } from '../hooks/useStudioController';
 import { useUploadQueue } from '../hooks/useUploadQueue';
 import { cn, ui } from '../lib/ui';
+import { deleteClips } from '../lib/timelineOps';
 
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
 const LOCKED_TEXT = 'Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.';
@@ -148,6 +150,8 @@ export function StatusPage() {
     toggleSelectAsset,
     selectedClipId,
     setSelectedClipId,
+    selectedClipIds,
+    setSelectedClipIds,
     inspectorConflict,
     setInspectorConflict,
     titel,
@@ -221,10 +225,6 @@ export function StatusPage() {
     isDraft ? 0 : computeTimelineDuration(beitrag?.timeline ?? EMPTY_TIMELINE),
     { loop: true },
   );
-
-  const handleSelectClip = (clipId: string | null) => {
-    setSelectedClipId(clipId);
-  };
 
   if (!id) {
     return (
@@ -377,7 +377,13 @@ export function StatusPage() {
     if (!selectedClip) return;
     setInspectorConflict(null);
     setTimeline((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== selectedClip.id) }));
-    handleSelectClip(null);
+    setSelectedClipId(null);
+  };
+
+  const removeInspectorClips = () => {
+    setInspectorConflict(null);
+    setTimeline((prev) => deleteClips(prev, selectedClipIds));
+    setSelectedClipIds([]);
   };
 
   const applyTemplateResult = (result: TemplateResult) => {
@@ -538,8 +544,8 @@ export function StatusPage() {
               assets={assets}
               bezelPx={bezelPx}
               selectedAssetIds={selectedAssetIds}
-              selectedClipId={selectedClipId}
-              onSelectClip={handleSelectClip}
+              selectedClipIds={selectedClipIds}
+              onSelectClips={setSelectedClipIds}
               renderInspectorExternally
               externalConflict={inspectorConflict}
               onClearExternalConflict={() => setInspectorConflict(null)}
@@ -605,13 +611,17 @@ export function StatusPage() {
                 <div className="px-4 pt-3">
                   <span className={ui.label}>Clip-Parameter</span>
                 </div>
-                <ClipInspector
-                  clip={selectedClip}
-                  asset={selectedAsset}
-                  bezelPx={bezelPx}
-                  onUpdate={updateInspectorClip}
-                  onRemove={removeInspectorClip}
-                />
+                {selectedClipIds.length > 1 ? (
+                  <MultiClipInspector count={selectedClipIds.length} onRemove={removeInspectorClips} />
+                ) : (
+                  <ClipInspector
+                    clip={selectedClip}
+                    asset={selectedAsset}
+                    bezelPx={bezelPx}
+                    onUpdate={updateInspectorClip}
+                    onRemove={removeInspectorClip}
+                  />
+                )}
               </section>
 
               <div className="p-4">

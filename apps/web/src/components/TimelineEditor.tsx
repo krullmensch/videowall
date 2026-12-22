@@ -52,6 +52,7 @@ import {
 import {
   buildDefaultClip,
   collectSnapPoints,
+  deleteClips,
   hasClipConflict,
   MIN_DAUER,
   moveClips,
@@ -69,8 +70,8 @@ export interface TimelineEditorProps {
   bezelPx: number;
   readOnly?: boolean;
   selectedAssetIds?: string[];
-  selectedClipId?: string | null;
-  onSelectClip?: (clipId: string | null) => void;
+  selectedClipIds?: string[];
+  onSelectClips?: (ids: string[]) => void;
   renderInspectorExternally?: boolean;
   externalConflict?: string | null;
   onClearExternalConflict?: () => void;
@@ -134,6 +135,16 @@ interface DragState {
   guide: number | null;
   /** Ansichtsdauer bei Ziehbeginn; bis zum Loslassen schrumpft die Ansicht nicht darunter. */
   viewDuration: number;
+  /** Gruppenverschieben: Vorschau aller bewegten Clips samt Versatz für das Loslassen. */
+  group?: { clips: Clip[]; delta: number; trackDelta: number };
+}
+
+/** Aufgezogener Auswahlrahmen: Sekunden und Höhenanteil der drei Spuren (0–1). */
+interface Marquee {
+  from: number;
+  to: number;
+  top: number;
+  bottom: number;
 }
 
 interface PortraitFallbackHint {
@@ -661,6 +672,19 @@ export function ClipInspector({
   );
 }
 
+/** Inspektor bei Mehrfachauswahl: nur Anzahl und Entfernen, keine Einzelwerte. */
+export function MultiClipInspector({ count, onRemove }: { count: number; onRemove: () => void }) {
+  return (
+    <div className="flex flex-col gap-2 p-3" aria-label="Clip-Einstellungen">
+      <p className="text-[13px] font-medium text-zinc-100">{count} Clips ausgewählt</p>
+      <button type="button" onClick={onRemove} className={cn(ui.dangerGhost, 'w-full justify-start')}>
+        <Trash className="size-3.5" aria-hidden="true" />
+        Clips entfernen
+      </button>
+    </div>
+  );
+}
+
 /** Measures its box and renders the filmstrip as the clip block background. */
 const ClipFilmstripFill = memo(function ClipFilmstripFill({ asset, clip }: { asset: Asset | undefined; clip: Clip }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -688,8 +712,8 @@ export function TimelineEditor({
   bezelPx,
   readOnly = false,
   selectedAssetIds = [],
-  selectedClipId: controlledSelectedId,
-  onSelectClip,
+  selectedClipIds: controlledSelectedIds,
+  onSelectClips,
   renderInspectorExternally = false,
   externalConflict = null,
   onClearExternalConflict,
@@ -701,15 +725,25 @@ export function TimelineEditor({
   canRedo = false,
   playbackCommand,
 }: TimelineEditorProps) {
-  const [uncontrolledSelectedId, setUncontrolledSelectedId] = useState<string | null>(null);
-  const selectedClipId = controlledSelectedId !== undefined ? controlledSelectedId : uncontrolledSelectedId;
-  const setSelectedClipId = useCallback(
-    (id: string | null) => {
-      if (controlledSelectedId === undefined) setUncontrolledSelectedId(id);
-      onSelectClip?.(id);
+  const [uncontrolledSelectedIds, setUncontrolledSelectedIds] = useState<string[]>([]);
+  const selectedIds = controlledSelectedIds ?? uncontrolledSelectedIds;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const isControlled = controlledSelectedIds !== undefined;
+  const setSelectedIds = useCallback(
+    (ids: string[]) => {
+      selectedIdsRef.current = ids;
+      if (!isControlled) setUncontrolledSelectedIds(ids);
+      onSelectClips?.(ids);
     },
-    [controlledSelectedId, onSelectClip],
+    [isControlled, onSelectClips],
   );
+  const setSelectedClipId = useCallback(
+    (id: string | null) => setSelectedIds(id === null ? [] : [id]),
+    [setSelectedIds],
+  );
+  /** Einzelauswahl: nur sie bekommt Inspektor, Canvas-Rahmen und Tastenkürzel. */
+  const selectedClipId = selectedIds.length === 1 ? selectedIds[0]! : null;
 
   const [collapsed, setCollapsed] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
@@ -718,6 +752,9 @@ export function TimelineEditor({
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<ClipBereich | null>(null);
   const [magnet, setMagnet] = useState(true);
+  const [marquee, setMarquee] = useState<Marquee | null>(null);
+  /** Unterdrückt das Klick-Ereignis, das nach dem Aufziehen eines Rahmens folgt. */
+  const marqueeDraggedRef = useRef(false);
 
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
@@ -733,7 +770,9 @@ export function TimelineEditor({
   const displayedClips = useMemo(
     () =>
       timeline.clips.map((c) =>
-        drag && drag.clipId === c.id
+        drag?.group
+          ? (drag.group.clips.find((m) => m.id === c.id) ?? c)
+          : drag && drag.clipId === c.id
           ? {
               ...c,
               start: drag.start,
@@ -771,10 +810,9 @@ export function TimelineEditor({
   const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
 
   useEffect(() => {
-    if (selectedClipId && !timeline.clips.some((c) => c.id === selectedClipId)) {
-      setSelectedClipId(null);
-    }
-  }, [timeline, selectedClipId, setSelectedClipId]);
+    const present = selectedIds.filter((id) => timeline.clips.some((c) => c.id === id));
+    if (present.length !== selectedIds.length) setSelectedIds(present);
+  }, [timeline, selectedIds, setSelectedIds]);
 
   const hasConflict = useCallback(
     (candidate: Clip, clips: Clip[]) => hasClipConflict(candidate, clips),
@@ -873,12 +911,58 @@ export function TimelineEditor({
   };
 
   const removeSelected = useCallback(() => {
-    if (!selectedClip) return;
+    if (selectedIdsRef.current.length === 0) return;
     setConflict(null);
     setPortraitHint(null);
-    emit(timelineRef.current.clips.filter((c) => c.id !== selectedClip.id));
-    setSelectedClipId(null);
-  }, [emit, selectedClip, setSelectedClipId]);
+    emit(deleteClips(timelineRef.current, selectedIdsRef.current).clips);
+    setSelectedIds([]);
+  }, [emit, setSelectedIds]);
+
+  const toggleSelected = (id: string) => {
+    const ids = selectedIdsRef.current;
+    setSelectedIds(ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
+  };
+
+  // --- Auswahlrahmen auf leerer Spurfläche ---
+  const startMarquee = (e: ReactPointerEvent) => {
+    marqueeDraggedRef.current = false;
+    if (readOnly || e.button > 0) return;
+    const rect = () => tracksColRef.current?.getBoundingClientRect();
+    const first = rect();
+    if (!first || first.width <= 0 || first.height <= 0) return;
+    const base = e.shiftKey || e.metaKey || e.ctrlKey ? selectedIdsRef.current : [];
+    const startX = e.clientX;
+    const startY = e.clientY;
+    // Relativ zur Spur gemerkt, damit Scrollen während des Ziehens den Anfang nicht verschiebt.
+    const originX = startX - first.left;
+    const originY = startY - first.top;
+
+    const onMove = (ev: PointerEvent) => {
+      if (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - startY) > 4) marqueeDraggedRef.current = true;
+      const r = rect();
+      if (!marqueeDraggedRef.current || !r) return;
+      const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+      const xs = [originX, ev.clientX - r.left].map((x) => clamp01(x / r.width) * viewDuration);
+      const ys = [originY, ev.clientY - r.top].map((y) => clamp01(y / r.height));
+      const next = { from: Math.min(...xs), to: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+      setMarquee(next);
+      const touched = timelineRef.current.clips.filter((c) => {
+        const top = c.bereich === 'alle' ? 0 : (c.bereich - 1) / 3;
+        const bottom = c.bereich === 'alle' ? 1 : c.bereich / 3;
+        return c.start < next.to && c.start + c.dauer > next.from && top < next.bottom && bottom > next.top;
+      });
+      setSelectedIds([...base, ...touched.map((c) => c.id).filter((id) => !base.includes(id))]);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setMarquee(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   // --- Ruler scrubbing ---
   const scrubbingRef = useRef(false);
@@ -954,19 +1038,27 @@ export function TimelineEditor({
     clip: Clip,
     mode: 'move' | 'trim-left' | 'trim-right',
   ) => {
-    if (readOnly) return;
+    if (readOnly || e.button > 0) return;
     e.stopPropagation();
-    setSelectedClipId(clip.id);
-    const container = tracksColRef.current;
-    const laneWidth = container?.getBoundingClientRect().width ?? 0;
-    if (laneWidth <= 0) return;
+    // Auswahl mit Zusatztaste erst beim Loslassen umschalten, sonst verlöre Shift-Ziehen die Gruppe.
+    const modifier = e.shiftKey || e.metaKey || e.ctrlKey;
+    const wasSelected = selectedIdsRef.current.includes(clip.id);
+    if (!modifier && !wasSelected) setSelectedClipId(clip.id);
+    const laneWidth = tracksColRef.current?.getBoundingClientRect().width ?? 0;
 
-    const secPerPx = viewDuration / laneWidth;
+    const secPerPx = laneWidth > 0 ? viewDuration / laneWidth : 0;
     const startX = e.clientX;
     const startScroll = scrollRef.current?.scrollLeft ?? 0;
     const origIn = clip.inPunkt ?? 0;
     const asset = assetMap.get(clip.assetId);
-    const ids = [clip.id];
+    const members =
+      mode === 'move' && wasSelected
+        ? timelineRef.current.clips.filter((c) => selectedIdsRef.current.includes(c.id))
+        : [clip];
+    const ids = members.map((c) => c.id);
+    const isGroup = ids.length > 1;
+    const edges = members.flatMap((c) => [c.start, c.start + c.dauer]);
+    const minStart = Math.min(...members.map((c) => c.start));
     const end = clip.start + clip.dauer;
     const tolerance = SNAP_PX * secPerPx;
     const snapPoints = () =>
@@ -1004,7 +1096,12 @@ export function TimelineEditor({
       const dx = dxPx * secPerPx;
       const cur = dragRef.current;
       if (!cur) return;
-      if (Math.abs(dxPx) > 2 || Math.abs(ev.clientY - e.clientY) > 4) moved = true;
+      if (Math.abs(dxPx) > 2 || Math.abs(ev.clientY - e.clientY) > 4) {
+        // Ziehen eines noch nicht ausgewählten Clips mit Zusatztaste wählt nur ihn.
+        if (!moved && !wasSelected && modifier) setSelectedClipId(clip.id);
+        moved = true;
+      }
+      if (laneWidth <= 0) return;
 
       let nextStart = clip.start;
       let nextDauer = clip.dauer;
@@ -1016,11 +1113,37 @@ export function TimelineEditor({
       if (mode === 'move') {
         let delta = round(Math.max(0, clip.start + dx)) - clip.start;
         if (snapping) {
-          const snap = snapDelta([clip.start, end], dx, snapPoints(), tolerance);
-          if (snap.guide !== null && clip.start + snap.delta >= -1e-6) {
+          const snap = snapDelta(edges, dx, snapPoints(), tolerance);
+          if (snap.guide !== null && minStart + snap.delta >= -1e-6) {
             delta = snap.delta;
             guide = snap.guide;
           }
+        }
+        if (isGroup) {
+          delta = Math.max(delta, -minStart);
+          const trackDelta = monitorFromY(ev.clientY) - monitorFromY(e.clientY);
+          const result = moveClips(timelineRef.current, ids, delta, trackDelta);
+          const tracks = members.flatMap((c) => (c.bereich === 'alle' ? [] : [c.bereich]));
+          const shift = tracks.length
+            ? Math.max(1 - Math.min(...tracks), Math.min(3 - Math.max(...tracks), trackDelta))
+            : 0;
+          // Bei Kollision liefert moveClips nichts: die Vorschau zeigt trotzdem die gezogene Lage.
+          const preview = result
+            ? result.clips.filter((c) => ids.includes(c.id))
+            : members.map((c) => ({
+                ...c,
+                start: ms(c.start + delta),
+                bereich: c.bereich === 'alle' ? c.bereich : ((c.bereich + shift) as 1 | 2 | 3),
+              }));
+          const next: DragState = {
+            ...cur,
+            conflict: !result,
+            guide: result ? guide : null,
+            group: { clips: preview, delta, trackDelta },
+          };
+          dragRef.current = next;
+          setDrag(next);
+          return;
         }
         nextStart = Math.max(0, ms(clip.start + delta));
         if (clip.bereich === 'alle') {
@@ -1111,16 +1234,40 @@ export function TimelineEditor({
       setDrag(next);
     };
 
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       const fin = dragRef.current;
       dragRef.current = null;
       setDrag(null);
-      if (!fin || !moved) return;
+      if (!moved) {
+        if (ev.type === 'pointercancel') return;
+        if (modifier) toggleSelected(clip.id);
+        else setSelectedClipId(clip.id);
+        return;
+      }
+      if (!fin) return;
       if (fin.conflict) {
         setConflict(CONFLICT_MESSAGE);
+        return;
+      }
+      if (fin.group) {
+        const { delta, trackDelta } = fin.group;
+        const before = timelineRef.current;
+        const result = moveClips(before, ids, delta, trackDelta);
+        if (!result) {
+          setConflict(CONFLICT_MESSAGE);
+          return;
+        }
+        const changed = result.clips.some((c, i) => {
+          const old = before.clips[i]!;
+          return c.start !== old.start || c.bereich !== old.bereich;
+        });
+        if (!changed) return;
+        setConflict(null);
+        onClearExternalConflict?.();
+        emit(result.clips);
         return;
       }
       const projektion: ClipProjektion | undefined =
@@ -1163,6 +1310,15 @@ export function TimelineEditor({
         }
         return;
       }
+      if (!readOnly && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === 'a' || e.key === 'A')) {
+        const active = document.activeElement as HTMLElement | null;
+        const typing = Boolean(active && (active.isContentEditable || active.matches('input, textarea, select')));
+        if (!typing && !document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu']")) {
+          e.preventDefault();
+          setSelectedIds(timelineRef.current.clips.map((c) => c.id));
+        }
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const active = document.activeElement as HTMLElement | null;
       if (
@@ -1197,7 +1353,7 @@ export function TimelineEditor({
           break;
         case 'Delete':
         case 'Backspace':
-          if (!readOnly && selectedClip) {
+          if (!readOnly && selectedIds.length > 0) {
             e.preventDefault();
             removeSelected();
           }
@@ -1224,13 +1380,13 @@ export function TimelineEditor({
           }
           break;
         case 'Escape':
-          setSelectedClipId(null);
+          setSelectedIds([]);
           break;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [assetMap, onRedo, onUndo, playback, readOnly, removeSelected, selectedClip, setSelectedClipId, total, updateClip]);
+  }, [assetMap, onRedo, onUndo, playback, readOnly, removeSelected, selectedClip, selectedIds, setSelectedIds, total, updateClip]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1513,9 +1669,13 @@ export function TimelineEditor({
                     onDragOver={(e) => onTargetDragOver(e, m)}
                     onDragLeave={() => setDropTarget(null)}
                     onDrop={(e) => onTargetDrop(e, m)}
-                    onClick={() => setSelectedClipId(null)}
+                    onPointerDown={startMarquee}
+                    onClick={() => {
+                      if (marqueeDraggedRef.current) marqueeDraggedRef.current = false;
+                      else setSelectedClipId(null);
+                    }}
                     className={cn(
-                      'relative bg-black/40',
+                      'relative select-none bg-black/40',
                       idx < 2 && 'border-b border-white/[0.06]',
                       (dropTarget === m || dropTarget === 'alle') && 'bg-white/[0.06]',
                     )}
@@ -1532,9 +1692,11 @@ export function TimelineEditor({
               >
                 {displayedClips.map((c) => {
                   const asset = assetMap.get(c.assetId);
-                  const selected = c.id === selectedClipId;
-                  const isDraggingThis = drag?.clipId === c.id;
-                  const isConflict = isDraggingThis && drag.conflict;
+                  const selected = selectedIds.includes(c.id);
+                  const isDraggingThis = drag?.group
+                    ? drag.group.clips.some((m) => m.id === c.id)
+                    : drag?.clipId === c.id;
+                  const isConflict = isDraggingThis && Boolean(drag?.conflict);
                   const isAll = c.bereich === 'alle';
                   const layout = resolveClipLayout(
                     c,
@@ -1571,12 +1733,20 @@ export function TimelineEditor({
                       title={`${asset?.originalName ?? 'Unbekanntes Medium'} · ${c.start.toFixed(1)} s – ${(c.start + c.dauer).toFixed(1)} s${isLooped ? ` (${loopSegments.length}× Loop)` : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedClipId(c.id);
+                        // Zeiger-Klicks wertet pointerup aus (außer nur lesend); detail 0 = Tastatur bzw. Hilfstechnik.
+                        if (e.detail !== 0 && !readOnly) return;
+                        if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelected(c.id);
+                        else setSelectedClipId(c.id);
+                      }}
+                      // macOS: Ctrl-Klick soll auswählen statt das Kontextmenü zu öffnen.
+                      onContextMenu={(e) => {
+                        if (e.ctrlKey) e.preventDefault();
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          setSelectedClipId(c.id);
+                          if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelected(c.id);
+                          else setSelectedClipId(c.id);
                         }
                       }}
                       onPointerDown={(e) => {
@@ -1704,6 +1874,19 @@ export function TimelineEditor({
                     </div>
                   );
                 })}
+                {marquee && (
+                  <div
+                    data-testid="timeline-marquee"
+                    className="pointer-events-none absolute z-20 border border-sky-400 bg-sky-400/15"
+                    style={{
+                      left: `${(marquee.from / viewDuration) * 100}%`,
+                      width: `${((marquee.to - marquee.from) / viewDuration) * 100}%`,
+                      top: `${marquee.top * 100}%`,
+                      height: `${(marquee.bottom - marquee.top) * 100}%`,
+                    }}
+                    aria-hidden="true"
+                  />
+                )}
               </div>
 
               {/* 1-Minuten-Grenze, sobald der Beitrag länger als 60 s ist */}
@@ -1769,6 +1952,11 @@ export function TimelineEditor({
           <div className="p-4">
             <LayoutTemplates onFullWall={quickFullWall} onThreeMonitors={quickThree} hint={null} />
           </div>
+          {selectedIds.length > 1 && (
+            <div className="border-t border-white/10">
+              <MultiClipInspector count={selectedIds.length} onRemove={removeSelected} />
+            </div>
+          )}
           {selectedClip && (
             <div className="border-t border-white/10">
               <ClipInspector

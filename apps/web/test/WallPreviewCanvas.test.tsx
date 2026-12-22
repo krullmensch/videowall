@@ -289,7 +289,7 @@ describe('WallPreviewCanvas interactions', () => {
         timeline={{ version: 1, clips: [clip] }}
         assets={[asset('a1')]}
         bezelPx={99}
-        selectedClipId="c1"
+        selectedClipIds={['c1']}
         onChange={onChange}
       />,
     );

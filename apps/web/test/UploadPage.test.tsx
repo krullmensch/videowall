@@ -140,6 +140,41 @@ describe('UploadPage & StatusPage', () => {
     expect(screen.getByText(/\/beitrag\/b-1$/)).toBeInTheDocument();
   });
 
+  it('löscht alle ausgewählten Clips und stellt sie mit einem Undo wieder her', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    vi.mocked(api.uploadAssetWithTus).mockReturnValue({ promise: Promise.resolve(SAMPLE_ASSET.id), abort: vi.fn() });
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [SAMPLE_ASSET] });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await user.upload(
+      document.querySelector('input[type="file"]') as HTMLInputElement,
+      new File(['pngdata'], 'plakat.png', { type: 'image/png' }),
+    );
+    await screen.findByText('plakat.png');
+    for (const m of [1, 2, 3]) {
+      await user.click(screen.getByRole('button', { name: `Clip zu „Monitor ${m}“ hinzufügen` }));
+    }
+    const clips = () => document.querySelectorAll('[data-clip-id]');
+    expect(clips()).toHaveLength(3);
+    // Außerhalb des Zusammenführungsfensters der Undo-Historie.
+    await new Promise((resolve) => setTimeout(resolve, 450));
+
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(window, { key: 'a', metaKey: true });
+    expect(screen.getByText('3 Clips ausgewählt')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Startzeit/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Clips entfernen' }));
+    expect(clips()).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    expect(clips()).toHaveLength(3);
+  });
+
   it('shows read-only notice and hides edit/withdraw buttons on StatusPage when approved', async () => {
     const approvedBeitrag: Beitrag = {
       ...DRAFT_BEITRAG,
