@@ -65,6 +65,8 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
       diskUsedBytes: 2_000_000_000,
       diskFreeBytes: 50_000_000_000,
       hasPreviewImage: true,
+      positionAgeMs: 0,
+      liveVideoVersion: null,
       updatedAt: '2026-12-09T10:05:00.000Z',
     },
     aktuellerBeitrag: makeBeitrag({
