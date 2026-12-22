@@ -310,34 +310,44 @@ public final class InstallerPipeline: @unchecked Sendable {
                               fix: "Im Terminal „xcode-select --install“ ausführen, Installation abschließen und erneut prüfen.")
         }
         note(ctx, "Xcode Command Line Tools vorhanden")
-        guard let brew = report.homebrewPath else {
-            withLock { homebrewMissing = true }
-            throw StepFailure(title: "Homebrew fehlt",
-                              reason: "Homebrew installiert Node.js, pnpm und ffmpeg. Die Homebrew-Installation fragt ggf. nach dem Admin-Passwort und muss deshalb im Terminal laufen.",
-                              fix: "Im Terminal ausführen: \(Self.homebrewInstallCommand) – danach „Erneut prüfen“.",
-                              lines: [Self.homebrewInstallCommand])
+        // Homebrew is only needed to install missing tools; its installer rejects Intel Macs.
+        if let brew = report.homebrewPath {
+            note(ctx, "Homebrew: \(brew)")
         }
-        note(ctx, "Homebrew: \(brew)")
+        if !report.brewMissingTools.isEmpty {
+            guard let brew = report.homebrewPath else {
+                if report.architecture == "x86_64" {
+                    throw StepFailure(title: "Werkzeuge fehlen",
+                                      reason: "Homebrew lässt sich auf Intel-Macs nicht mehr installieren.",
+                                      fix: "Von Hand installieren: \(report.brewMissingTools.joined(separator: ", ")) (ffmpeg samt ffprobe nach /usr/local/bin) – danach „Erneut prüfen“.")
+                }
+                withLock { homebrewMissing = true }
+                throw StepFailure(title: "Homebrew fehlt",
+                                  reason: "Homebrew installiert Node.js, pnpm und ffmpeg. Die Homebrew-Installation fragt ggf. nach dem Admin-Passwort und muss deshalb im Terminal laufen.",
+                                  fix: "Im Terminal ausführen: \(Self.homebrewInstallCommand) – danach „Erneut prüfen“.",
+                                  lines: [Self.homebrewInstallCommand])
+            }
 
-        var missing = report.brewMissingTools
-        if report.nodeVersion != nil && !report.nodeSupported && missing.contains("node") {
-            note(ctx, "Aktualisiere Node.js (\(report.nodeVersion ?? "")) per Homebrew: brew upgrade node")
-            try await command(ctx, brew, ["upgrade", "node"], check: false)
-            report = await checker.checkAll()
-            try Task.checkCancellation()
-            missing = report.brewMissingTools
-        }
-        if !missing.isEmpty {
-            note(ctx, "Installiere per Homebrew: \(missing.joined(separator: ", "))")
-            try await command(ctx, brew, ["install"] + missing)
-            report = await checker.checkAll()
-            try Task.checkCancellation()
-            if report.pnpmVersion == nil, report.nodeSupported {
-                note(ctx, "pnpm fehlt weiterhin – aktiviere es über corepack")
-                // A missing corepack is reported by the re-check below as "pnpm fehlt".
-                try await command(ctx, "corepack", ["enable"], check: false)
+            var missing = report.brewMissingTools
+            if report.nodeVersion != nil && !report.nodeSupported && missing.contains("node") {
+                note(ctx, "Aktualisiere Node.js (\(report.nodeVersion ?? "")) per Homebrew: brew upgrade node")
+                try await command(ctx, brew, ["upgrade", "node"], check: false)
                 report = await checker.checkAll()
                 try Task.checkCancellation()
+                missing = report.brewMissingTools
+            }
+            if !missing.isEmpty {
+                note(ctx, "Installiere per Homebrew: \(missing.joined(separator: ", "))")
+                try await command(ctx, brew, ["install"] + missing)
+                report = await checker.checkAll()
+                try Task.checkCancellation()
+                if report.pnpmVersion == nil, report.nodeSupported {
+                    note(ctx, "pnpm fehlt weiterhin – aktiviere es über corepack")
+                    // A missing corepack is reported by the re-check below as "pnpm fehlt".
+                    try await command(ctx, "corepack", ["enable"], check: false)
+                    report = await checker.checkAll()
+                    try Task.checkCancellation()
+                }
             }
         }
         guard let nodeVersion = report.nodeVersion else {

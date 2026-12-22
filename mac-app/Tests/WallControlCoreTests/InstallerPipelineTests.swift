@@ -400,8 +400,17 @@ final class InstallerPipelineTests: XCTestCase {
         XCTAssertFalse(InstallerPipeline.isAbsoluteMediaDirInput("~other/WallMedia"))
     }
 
+    func testInstallsWithoutHomebrewWhenAllToolsArePresent() async {
+        mac.knobs.brewPresent = false
+        let outcome = await makePipeline().run(request: request())
+
+        XCTAssertTrue(outcome.overallSuccess)
+        XCTAssertNil(outcome.homebrewInstallCommand)
+    }
+
     func testMissingHomebrewFailsStep1WithActionableCommand() async {
         mac.knobs.brewPresent = false
+        mac.knobs.nodeVersion = "v18.0.0"
         let pipeline = makePipeline()
         let outcome = await pipeline.run(request: request())
 

@@ -164,6 +164,7 @@ final class CLIRunnerTests: XCTestCase {
 
     func testReturnsExit2WhenHomebrewIsMissing() async {
         mac.knobs.brewPresent = false
+        mac.knobs.nodeVersion = "v18.0.0"
         let console = FakeConsole(interactive: true, answers: [serverURL, token])
         let code = await makeRunner(console: console).run(options: options())
 

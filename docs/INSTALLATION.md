@@ -38,7 +38,7 @@ Das Image basiert auf `node:20-bookworm-slim` und bringt `ffmpeg`/`ffprobe` bere
 
 - **Mac mini 2018 (Intel)** oder **Apple Silicon**, **macOS 14 oder neuer**
 - **Xcode Command Line Tools** (ein vollständiges Xcode ist nicht nötig)
-- **Homebrew**: Die App installiert Homebrew nicht selbst, sondern zeigt bei Fehlen den offiziellen Installationsbefehl an. Node.js (≥ 20), `pnpm`, `ffmpeg` und `ffprobe` installiert bzw. aktualisiert der Installer anschließend selbst über Homebrew.
+- **Node.js (≥ 20), `pnpm`, `ffmpeg`, `ffprobe`**: Auf Apple Silicon installiert bzw. aktualisiert der Installer diese über **Homebrew** (Homebrew selbst installiert die App nicht, sie zeigt bei Fehlen den Befehl an). Auf **Intel-Macs** lässt sich Homebrew nicht mehr installieren: die vier Werkzeuge vorher von Hand installieren (Node.js als `.pkg` von nodejs.org, `sudo npm install -g pnpm`, statisches Intel-`ffmpeg` und `ffprobe` nach `/usr/local/bin`). Sind sie vorhanden, verlangt der Installer kein Homebrew.
 - Optional, aber für den Echtbetrieb nötig: **NDI SDK for Apple** (siehe [Abschnitt 4](#4-ndi-sdk-kiosk-dauerbetrieb--kalibrierung))
 - Ein Benutzerkonto mit **automatischer Anmeldung**, denn Player und Worker laufen als LaunchAgents in der Benutzersitzung
 
