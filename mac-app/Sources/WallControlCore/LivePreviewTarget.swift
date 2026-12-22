@@ -30,3 +30,51 @@ public enum LivePreviewTarget: Equatable, Sendable {
         return abs(target - current) < seekThresholdSeconds ? nil : target
     }
 }
+
+/// Decides when the preview loads a video: at once for another file, and again after a pause for one that failed.
+public struct LivePreviewLoader {
+    public enum State: Sendable { case loading, ready, failed }
+
+    public struct Step: Equatable, Sendable {
+        public let load: Bool
+        /// The video cannot be shown (yet): the still image takes its place.
+        public let showsStill: Bool
+
+        public init(load: Bool, showsStill: Bool) {
+            self.load = load
+            self.showsStill = showsStill
+        }
+    }
+
+    public static let retryDelaySeconds: TimeInterval = 5
+
+    private var url: URL?
+    private var failedAt: Date?
+    private var hasFailed = false
+
+    public init() {}
+
+    /// `state` is that of the loaded item; it is ignored when `newURL` differs from the loaded file.
+    public mutating func step(url newURL: URL, state: State, now: Date) -> Step {
+        guard newURL == url else {
+            url = newURL
+            failedAt = nil
+            hasFailed = false
+            return Step(load: true, showsStill: false)
+        }
+        var load = false
+        switch state {
+        case .loading:
+            break
+        case .ready:
+            failedAt = nil
+            hasFailed = false
+        case .failed:
+            hasFailed = true
+            let since = failedAt ?? now
+            load = now.timeIntervalSince(since) >= Self.retryDelaySeconds
+            failedAt = load ? nil : since
+        }
+        return Step(load: load, showsStill: hasFailed)
+    }
+}

@@ -58,4 +58,40 @@ final class LivePreviewTargetTests: XCTestCase {
                            c.result, "current \(c.current), expected \(c.expected), duration \(c.duration)")
         }
     }
+
+    // MARK: - Loading
+
+    private let clipA = URL(fileURLWithPath: "/tmp/WallMedia/a.mp4")
+    private let clipB = URL(fileURLWithPath: "/tmp/WallMedia/b.mp4")
+
+    func testLoadsOncePerFile() {
+        var loader = LivePreviewLoader()
+        XCTAssertEqual(loader.step(url: clipA, state: .loading, now: now), .init(load: true, showsStill: false))
+        XCTAssertEqual(loader.step(url: clipA, state: .loading, now: now), .init(load: false, showsStill: false))
+        XCTAssertEqual(loader.step(url: clipA, state: .ready, now: now + 60), .init(load: false, showsStill: false))
+        XCTAssertEqual(loader.step(url: clipB, state: .ready, now: now + 61), .init(load: true, showsStill: false))
+    }
+
+    func testRetriesAFailedVideoAfterADelayAndKeepsTheStillImageMeanwhile() {
+        var loader = LivePreviewLoader()
+        let delay = LivePreviewLoader.retryDelaySeconds
+        XCTAssertGreaterThanOrEqual(delay, 5)
+        _ = loader.step(url: clipA, state: .loading, now: now)
+        XCTAssertEqual(loader.step(url: clipA, state: .failed, now: now), .init(load: false, showsStill: true))
+        XCTAssertEqual(loader.step(url: clipA, state: .failed, now: now + delay - 1), .init(load: false, showsStill: true))
+        XCTAssertEqual(loader.step(url: clipA, state: .failed, now: now + delay), .init(load: true, showsStill: true))
+        // The new attempt shows nothing until it works, and waits the full delay again if it does not.
+        XCTAssertEqual(loader.step(url: clipA, state: .loading, now: now + delay), .init(load: false, showsStill: true))
+        XCTAssertEqual(loader.step(url: clipA, state: .failed, now: now + delay + 1), .init(load: false, showsStill: true))
+        XCTAssertEqual(loader.step(url: clipA, state: .failed, now: now + 2 * delay), .init(load: false, showsStill: true))
+        XCTAssertEqual(loader.step(url: clipA, state: .failed, now: now + 2 * delay + 1), .init(load: true, showsStill: true))
+        XCTAssertEqual(loader.step(url: clipA, state: .ready, now: now + 2 * delay + 2), .init(load: false, showsStill: false))
+    }
+
+    func testAnotherFileIsLoadedAtOnceAfterAFailure() {
+        var loader = LivePreviewLoader()
+        _ = loader.step(url: clipA, state: .loading, now: now)
+        _ = loader.step(url: clipA, state: .failed, now: now)
+        XCTAssertEqual(loader.step(url: clipB, state: .failed, now: now + 1), .init(load: true, showsStill: false))
+    }
 }

@@ -34,6 +34,7 @@ final class LivePreviewSurface: NSView {
     private let barTrack = CALayer()
     private let barFill = CALayer()
     private var url: URL?
+    private var loader = LivePreviewLoader()
     private var reported: LivePreviewTarget?
     private var statusTimer: Timer?
     private var timeObserver: Any?
@@ -119,8 +120,9 @@ final class LivePreviewSurface: NSView {
             fileExists: { FileManager.default.fileExists(atPath: $0.path) })
 
         if case let .video(newURL, position) = target {
-            if newURL != url { load(newURL) }
-            if player.currentItem?.status == .failed {
+            let step = loader.step(url: newURL, state: itemState, now: now)
+            if step.load { load(newURL) }
+            if step.showsStill {
                 target = .still(isStale: false)
             } else {
                 sync(to: position)
@@ -136,6 +138,14 @@ final class LivePreviewSurface: NSView {
             onChange?(target)
         }
         layoutBar()
+    }
+
+    private var itemState: LivePreviewLoader.State {
+        switch player.currentItem?.status {
+        case .readyToPlay: .ready
+        case .failed: .failed
+        default: .loading
+        }
     }
 
     private func isVideo(_ target: LivePreviewTarget) -> Bool {
