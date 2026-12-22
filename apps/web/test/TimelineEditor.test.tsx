@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { Asset, Timeline } from '@videowand/shared';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { TimelineEditor } from '../src/components/TimelineEditor';
+import { TimelineEditor, TIMELINE_LABEL_WIDTH_PX, timelineContentWidth } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 
 function asset(
@@ -28,6 +28,13 @@ function asset(
 }
 
 const empty: Timeline = { version: 1, clips: [] };
+
+/** jsdom ordnet calc()-Ausdrücke um; die Erwartung durchläuft dieselbe Normalisierung. */
+function gridWidth(viewDuration: number): string {
+  const el = document.createElement('div');
+  el.style.width = timelineContentWidth(viewDuration);
+  return el.style.width;
+}
 
 function Harness({ initial = empty, assets }: { initial?: Timeline; assets: Asset[] }) {
   const [timeline, setTimeline] = useState<Timeline>(initial);
@@ -176,7 +183,7 @@ describe('TimelineEditor', () => {
       .map((el) => el.textContent)
       .filter((t): t is string => Boolean(t));
     expect(labels).toEqual(Array.from({ length: 13 }, (_, i) => `${i * 5}s`));
-    expect(ruler.parentElement).toHaveStyle({ width: '100%' });
+    expect(ruler.parentElement!.style.width).toBe(gridWidth(60));
     expect(screen.queryByTestId('duration-warning')).toBeNull();
     expect(screen.queryByTestId('timeline-one-minute-marker')).toBeNull();
   });
@@ -206,7 +213,7 @@ describe('TimelineEditor', () => {
     // 90 s → Ansicht 95 s, 1-Minuten-Grenze bei 60/95
     expect(marker).toHaveStyle({ left: `${(60 / 95) * 100}%` });
     const ruler = screen.getByRole('slider', { name: 'Abspielposition' });
-    expect(ruler.parentElement).toHaveStyle({ width: `${(95 / 60) * 100}%` });
+    expect(ruler.parentElement!.style.width).toBe(gridWidth(95));
     expect(screen.getByTestId('timeline-total')).toHaveClass('text-amber-300');
   });
 
@@ -556,6 +563,80 @@ describe('TimelineEditor', () => {
     expect(screen.getAllByTestId('clip-loop-segment')).toHaveLength(4);
     expect(screen.getByTestId('duration-warning')).toBeInTheDocument();
   });
+  describe('fester Zeitleisten-Maßstab', () => {
+    const clip = (dauer: number): Timeline => ({
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer, einpassung: 'füllen' }],
+    });
+
+    function pointer(type: 'pointerDown' | 'pointerMove' | 'pointerUp', el: Element | Window, clientX: number) {
+      const ev = createEvent[type](el);
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      Object.defineProperty(ev, 'clientY', { value: 20 });
+      fireEvent(el, ev);
+    }
+
+    const mockLane = () =>
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        left: 0, top: 0, width: 600, height: 120, right: 600, bottom: 120, x: 0, y: 0, toJSON: () => ({}),
+      } as DOMRect);
+
+    it('rechnet die Beschriftungsspalte aus dem Maßstab heraus', () => {
+      expect(TIMELINE_LABEL_WIDTH_PX).toBe(136);
+      expect(timelineContentWidth(60)).toBe('calc(136px + (100% - 136px) * 1)');
+      expect(timelineContentWidth(120)).toBe('calc(136px + (100% - 136px) * 2)');
+    });
+
+    it.each([
+      [60, 60],
+      [65, 70],
+      [120, 125],
+    ])('gibt dem Raster bei %i s Gesamtlänge die Breite für %i s Ansicht', (dauer, view) => {
+      render(<TimelineEditor timeline={clip(dauer)} assets={[asset('a1')]} bezelPx={99} />);
+      const grid = screen.getByTestId('timeline-grid');
+      expect(grid.style.width).toBe(gridWidth(view));
+      expect(grid.style.gridTemplateColumns).toBe('136px 1fr');
+      expect(grid.parentElement).toHaveClass('overflow-x-scroll');
+    });
+
+    it('verkleinert die Ansicht beim Zurückziehen erst nach pointerup', () => {
+      const rectSpy = mockLane();
+      try {
+        const { container } = render(<Harness initial={clip(70)} assets={[asset('a1')]} />);
+        const grid = screen.getByTestId('timeline-grid');
+        const handle = container.querySelector('.trim')!;
+        pointer('pointerDown', handle, 500);
+        pointer('pointerMove', window, 100); // 600 px = 75 s => -400 px = -50 s
+        expect(screen.getByTestId('timeline-total')).toHaveTextContent('00:20');
+        expect(grid.style.width).toBe(gridWidth(75));
+        pointer('pointerUp', window, 100);
+        expect(grid.style.width).toBe(gridWidth(60));
+      } finally {
+        rectSpy.mockRestore();
+      }
+    });
+
+    it('rechnet Scrollen während des Ziehens in die Verschiebung ein', () => {
+      const rectSpy = mockLane();
+      const onChange = vi.fn();
+      try {
+        const { container } = render(
+          <TimelineEditor timeline={clip(10)} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />,
+        );
+        const scroller = screen.getByTestId('timeline-grid').parentElement!;
+        Object.defineProperty(scroller, 'scrollLeft', { value: 20, writable: true });
+        const block = container.querySelector('[data-clip-id="c1"]')!;
+        pointer('pointerDown', block, 100);
+        scroller.scrollLeft = 70;
+        pointer('pointerMove', window, 130); // (30 px + 50 px) * 0,1 s/px
+        pointer('pointerUp', window, 130);
+        expect(onChange.mock.calls[0][0].clips[0].start).toBe(8);
+      } finally {
+        rectSpy.mockRestore();
+      }
+    });
+  });
+
   describe('externe Wiedergabe-Steuerung', () => {
     const demo: Timeline = {
       version: 1,

@@ -81,6 +81,14 @@ export const CONFLICT_MESSAGE =
   'Konflikt: Clips dürfen sich auf demselben Monitor oder mit „Ganze Wand“ nicht überschneiden.';
 /** Sichtbare Basisbreite der Zeitleiste: 1 Minute füllt den Viewport. */
 export const TIMELINE_BASE_DURATION = 60;
+/** Feste Breite der Monitor-Beschriftungsspalte. */
+export const TIMELINE_LABEL_WIDTH_PX = 136;
+
+/** Rasterbreite: nur die Spuren skalieren mit der Ansicht, damit Pixel pro Sekunde konstant bleiben. */
+export function timelineContentWidth(viewDuration: number): string {
+  const label = `${TIMELINE_LABEL_WIDTH_PX}px`;
+  return `calc(${label} + (100% - ${label}) * ${viewDuration / TIMELINE_BASE_DURATION})`;
+}
 /** Empfohlene Maximaldauer eines Beitrags; darüber erscheint ein Hinweis. */
 export const MAX_RECOMMENDED_DURATION = 60;
 export const DURATION_WARNING_TEXT =
@@ -99,6 +107,8 @@ interface DragState {
   inPunkt: number;
   bereich: ClipBereich;
   conflict: boolean;
+  /** Ansichtsdauer bei Ziehbeginn; bis zum Loslassen schrumpft die Ansicht nicht darunter. */
+  viewDuration: number;
 }
 
 interface PortraitFallbackHint {
@@ -690,6 +700,7 @@ export function TimelineEditor({
   const dragRef = useRef<DragState | null>(null);
   const tracksColRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
   const total = computeTimelineDuration(timeline);
@@ -711,8 +722,10 @@ export function TimelineEditor({
   // Live-Gesamtdauer inkl. laufendem Ziehen/Trimmen, damit Hinweis & Ansicht sofort reagieren
   const effectiveTotal = Math.max(0, ...displayedClips.map((c) => c.start + c.dauer));
   const isOverRecommended = effectiveTotal > MAX_RECOMMENDED_DURATION;
-  const viewDuration =
-    effectiveTotal > TIMELINE_BASE_DURATION ? Math.ceil((effectiveTotal + 5) / 5) * 5 : TIMELINE_BASE_DURATION;
+  const viewDuration = Math.max(
+    drag?.viewDuration ?? 0,
+    effectiveTotal > TIMELINE_BASE_DURATION ? Math.ceil((effectiveTotal + 5) / 5) * 5 : TIMELINE_BASE_DURATION,
+  );
   const playback = usePlayback(total);
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
@@ -913,6 +926,7 @@ export function TimelineEditor({
 
     const secPerPx = viewDuration / laneWidth;
     const startX = e.clientX;
+    const startScroll = scrollRef.current?.scrollLeft ?? 0;
     const origIn = clip.inPunkt ?? 0;
     const asset = assetMap.get(clip.assetId);
 
@@ -924,6 +938,7 @@ export function TimelineEditor({
       inPunkt: origIn,
       bereich: clip.bereich,
       conflict: false,
+      viewDuration,
     };
     dragRef.current = initial;
     let moved = false;
@@ -938,10 +953,11 @@ export function TimelineEditor({
     };
 
     const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) * secPerPx;
+      const dxPx = ev.clientX - startX + ((scrollRef.current?.scrollLeft ?? 0) - startScroll);
+      const dx = dxPx * secPerPx;
       const cur = dragRef.current;
       if (!cur) return;
-      if (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - e.clientY) > 4) moved = true;
+      if (Math.abs(dxPx) > 2 || Math.abs(ev.clientY - e.clientY) > 4) moved = true;
 
       let nextStart = clip.start;
       let nextDauer = clip.dauer;
@@ -998,6 +1014,7 @@ export function TimelineEditor({
         inPunkt: nextIn,
         bereich: nextBereich,
         conflict: hasColl,
+        viewDuration: cur.viewDuration,
       };
       dragRef.current = next;
       setDrag(next);
@@ -1288,12 +1305,16 @@ export function TimelineEditor({
 
         {/* Scrollbares 3-Monitor-Spann-Raster */}
         {!collapsed && (
-          <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden border-t border-white/10">
+          <div
+            ref={scrollRef}
+            className="min-h-0 flex-1 overflow-x-scroll overflow-y-hidden border-t border-white/10"
+          >
             <div
+              data-testid="timeline-grid"
               className="relative grid h-full min-w-full"
               style={{
-                width: `${(viewDuration / TIMELINE_BASE_DURATION) * 100}%`,
-                gridTemplateColumns: '136px 1fr',
+                width: timelineContentWidth(viewDuration),
+                gridTemplateColumns: `${TIMELINE_LABEL_WIDTH_PX}px 1fr`,
                 gridTemplateRows: '30px repeat(3, minmax(0, 1fr))',
               }}
             >
