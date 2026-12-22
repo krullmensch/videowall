@@ -230,7 +230,8 @@ it('enables the runtime progress bar on new databases and on ones without the co
 
   it('stores and reads the singleton player heartbeat', () => {
     db = openDatabase(':memory:', 'secret');
-    const repo = new PlayerStatusRepo(db);
+    const at = new Date();
+    const repo = new PlayerStatusRepo(db, () => at);
     expect(repo.get()).toBeNull();
     const saved = repo.saveHeartbeat({
       currentBeitragId: 'contribution-1', positionSeconds: 42.25, ndiActive: true,

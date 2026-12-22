@@ -16,6 +16,7 @@ import {
 import type { AppContext } from '../app.js';
 import { ADMIN_COOKIE_NAME, requireAdmin } from '../auth/guards.js';
 import type { UpdateChannelPatch } from '../db/instagramRepo.js';
+import { pruneLiveVideos } from '../media/liveVideos.js';
 
 const OAUTH_STATE_TTL_MS = 10 * 60_000;
 const OAUTH_STATE_MAX_ENTRIES = 100;
@@ -140,6 +141,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     const updated = instagram.updateChannel(id, patch)!;
     if (patch.presetId !== undefined) replanChannel(id);
     if (visibilityChanged) instagram.bumpPlaylistRevision();
+    pruneLiveVideos(ctx);
     return { channel: updated };
   });
 
@@ -154,6 +156,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     for (const story of stories) removePreviews(story);
     quietly(() => storage.removeChannelInstagramDir(id));
     if (visible) instagram.bumpPlaylistRevision();
+    pruneLiveVideos(ctx);
     return { ok: true };
   });
 
@@ -166,6 +169,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     const updated = instagram.updateChannel(id, { enabled: false })!;
     dropPendingStates(id);
     if (visible) instagram.bumpPlaylistRevision();
+    pruneLiveVideos(ctx);
     return { channel: updated };
   });
 
@@ -291,7 +295,9 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     const story = instagram.getStoryById(id);
     if (!story) return reply.code(404).send({ error: 'Story nicht gefunden.' });
     if (story.status === 'expired') return reply.code(409).send({ error: 'Die Story ist bereits abgelaufen.' });
-    return { story: instagram.blockStory(id) };
+    const blocked = instagram.blockStory(id);
+    pruneLiveVideos(ctx);
+    return { story: blocked };
   });
 
   app.post('/api/admin/instagram/stories/:id/unblock', { preHandler }, async (request, reply) => {

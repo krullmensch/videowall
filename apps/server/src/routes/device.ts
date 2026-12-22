@@ -11,6 +11,7 @@ import {
   type DeviceHeartbeatRequest,
   type DeviceInstagramRenderStatusRequest,
   type DeviceInstagramStoryRenderJob,
+  type DeviceLiveVideosResponse,
   type DevicePlaylistResponse,
   type DeviceRenderJobResponse,
   type DeviceRenderStatusRequest,
@@ -20,6 +21,7 @@ import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
 import type { InstagramStoryRenderJob } from '../db/instagramRepo.js';
 import { requireDevice } from '../auth/guards.js';
 import { exportBeitragToArchive } from '../media/archiveExport.js';
+import { LIVE_ID, LIVE_VERSION, LiveUploadTooLargeError, isLiveEligible, listLiveVideos, playerStatusForClient, pruneLiveVideos, storeLiveVideo } from '../media/liveVideos.js';
 import { decodePreview, isWithinRenderWindow, parseRange, streamAsset } from './mediaUtil.js';
 
 class PayloadTooLargeError extends Error {
@@ -54,6 +56,7 @@ function expireElapsedStories(ctx: AppContext): void {
     }
   }
   if (expired.some((info) => info.hadActiveRender)) ctx.instagram.bumpPlaylistRevision();
+  pruneLiveVideos(ctx);
 }
 
 function toStoryJob(job: InstagramStoryRenderJob, bezelPx: number, fps: number, minVideoDurationSec: number, imageDurationSec: number): DeviceInstagramStoryRenderJob {
@@ -116,6 +119,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     if (typeof body.ndiActive !== 'boolean') return reply.code(400).send({ error: 'ndiActive ungültig.' });
     if (!isNum(body.diskUsedBytes) || body.diskUsedBytes < 0) return reply.code(400).send({ error: 'diskUsedBytes ungültig.' });
     if (!isNum(body.diskFreeBytes) || body.diskFreeBytes < 0) return reply.code(400).send({ error: 'diskFreeBytes ungültig.' });
+    if (body.positionAgeMs !== undefined && (!isNum(body.positionAgeMs) || body.positionAgeMs < 0)) return reply.code(400).send({ error: 'positionAgeMs ungültig.' });
     let hasPreviewImage: boolean;
     if (body.previewImageBase64 !== undefined) {
       const decoded = decodePreview(body.previewImageBase64);
@@ -125,11 +129,11 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     } else {
       hasPreviewImage = Boolean(ctx.storage.findPreview(LIVE));
     }
-    const status = ctx.playerStatus.saveHeartbeat({
+    ctx.playerStatus.saveHeartbeat({
       currentBeitragId: body.currentBeitragId ?? null, positionSeconds: body.positionSeconds, ndiActive: body.ndiActive,
-      diskUsedBytes: body.diskUsedBytes, diskFreeBytes: body.diskFreeBytes, hasPreviewImage,
+      diskUsedBytes: body.diskUsedBytes, diskFreeBytes: body.diskFreeBytes, hasPreviewImage, positionAgeMs: body.positionAgeMs ?? 0,
     });
-    return { status };
+    return { status: playerStatusForClient(ctx) };
   });
 
   app.get('/api/device/render-jobs/next', { preHandler }, async (_request, reply) => {
@@ -266,6 +270,12 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     return response;
   });
 
+  app.get('/api/device/live-videos', { preHandler }, async (): Promise<DeviceLiveVideosResponse> => {
+    expireElapsedStories(ctx);
+    pruneLiveVideos(ctx);
+    return { items: listLiveVideos(ctx) };
+  });
+
   app.register(async (scope) => {
     scope.addContentTypeParser(['video/mp4', 'application/octet-stream'], (_req, payload, done) => done(null, payload));
 
@@ -328,6 +338,35 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
         await exportBeitragToArchive(ctx, beitragId);
       }
       return { ok: true, beitrag: strip(ctx.beitraege.findById(beitragId)!) };
+    });
+
+    scope.put('/api/device/live-videos/:id', { preHandler }, async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const { version } = request.query as { version?: unknown };
+      const payload = request.body as Readable | undefined;
+      const reject = (code: number, error: string) => {
+        payload?.destroy?.();
+        return reply.code(code).send({ error });
+      };
+      if (!LIVE_ID.test(id)) return reject(400, 'id ungültig.');
+      if (typeof version !== 'string' || !LIVE_VERSION.test(version)) return reject(400, 'version ungültig.');
+      if (!isLiveEligible(ctx, id)) return reject(404, 'Beitrag nicht gefunden.');
+      if (!payload || typeof payload.pipe !== 'function') return reply.code(400).send({ error: 'Video-Stream fehlt.' });
+      if (Number(request.headers['content-length']) > MAX_UPLOAD_BYTES) return reject(413, 'Datei überschreitet das Upload-Limit.');
+      try {
+        if (!await storeLiveVideo(ctx, id, version, payload, MAX_UPLOAD_BYTES)) {
+          return reply.code(400).send({ error: 'Leeres Video nicht zulässig.' });
+        }
+      } catch (error) {
+        if (error instanceof LiveUploadTooLargeError) return reply.code(413).send({ error: error.message });
+        throw error;
+      }
+      // The item may have been removed or blocked while the upload was running.
+      if (!isLiveEligible(ctx, id)) {
+        pruneLiveVideos(ctx);
+        return reply.code(404).send({ error: 'Beitrag nicht gefunden.' });
+      }
+      return { ok: true };
     });
   });
 

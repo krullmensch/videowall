@@ -140,6 +140,18 @@ export interface DeviceHeartbeatRequest {
   diskUsedBytes: number;
   diskFreeBytes: number;
   previewImageBase64?: string;
+  /** Age of `positionSeconds` when sent; older workers omit it. */
+  positionAgeMs?: number;
+}
+
+export interface DeviceLiveVideosResponse {
+  items: { id: string; version: string }[];
+}
+
+export interface AdminPlayerStatusResponse {
+  status: PlayerStatus | null;
+  online: boolean;
+  laufzeitbalken: boolean;
 }
 
 export interface DeviceBeitragRenderJob {

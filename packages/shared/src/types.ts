@@ -115,4 +115,8 @@ export interface PlayerStatus {
   diskFreeBytes: number;
   hasPreviewImage: boolean;
   updatedAt: string;
+  /** Age of `positionSeconds` at the time of the response: reported age plus server time since receipt. */
+  positionAgeMs: number;
+  /** Version of the live preview copy of `currentBeitragId`; `null` without a copy. */
+  liveVideoVersion: string | null;
 }

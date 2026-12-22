@@ -8,9 +8,10 @@ export class MediaStorage {
   readonly videoPreviewsDir: string;
   readonly instagramDir: string;
   readonly renderedDir: string;
+  readonly liveVideosDir: string;
 
   constructor(readonly dataDir: string) {
-    for (const name of ['uploads', 'assets', 'previews', 'video-previews', 'instagram', 'rendered']) {
+    for (const name of ['uploads', 'assets', 'previews', 'video-previews', 'instagram', 'rendered', 'live-videos']) {
       mkdirSync(resolve(dataDir, name), { recursive: true });
     }
     this.uploadsDir = realpathSync(resolve(dataDir, 'uploads'));
@@ -19,6 +20,7 @@ export class MediaStorage {
     this.videoPreviewsDir = realpathSync(resolve(dataDir, 'video-previews'));
     this.instagramDir = realpathSync(resolve(dataDir, 'instagram'));
     this.renderedDir = realpathSync(resolve(dataDir, 'rendered'));
+    this.liveVideosDir = realpathSync(resolve(dataDir, 'live-videos'));
   }
 
   private safeName(name: string): string {
@@ -34,6 +36,7 @@ export class MediaStorage {
   videoPosterPath(assetId: string): string { return join(this.videoPreviewsDir, `${this.safeName(assetId)}.jpg`); }
   videoFilmstripPath(assetId: string): string { return join(this.videoPreviewsDir, `${this.safeName(assetId)}.filmstrip.jpg`); }
   renderedPath(beitragId: string): string { return join(this.renderedDir, `${this.safeName(beitragId)}.mp4`); }
+  liveVideoPath(id: string, version: string): string { return join(this.liveVideosDir, `${this.safeName(id)}~${this.safeName(version)}.mp4`); }
   previewPath(id: string, mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'): string {
     return join(this.previewsDir, `${this.safeName(id)}.${mimeType === 'image/png' ? 'png' : 'jpg'}`);
   }
@@ -84,6 +87,7 @@ export class MediaStorage {
       this.videoPreviewsDir,
       this.instagramDir,
       this.renderedDir,
+      this.liveVideosDir,
     ]);
     if (existsSync(target)) {
       if (!lstatSync(target).isFile()) throw new Error('Ungültiger Medienpfad.');
@@ -131,6 +135,7 @@ export class MediaStorage {
       this.videoPreviewsDir,
       this.instagramDir,
       this.renderedDir,
+      this.liveVideosDir,
     ].reduce((total, dir) => total + measure(dir), 0);
   }
 }

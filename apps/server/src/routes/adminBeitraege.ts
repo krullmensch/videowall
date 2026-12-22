@@ -5,6 +5,7 @@ import {
   validateAbspielzeitraum,
   type AdminArchiveCleanupResult,
   type AdminDashboardResponse,
+  type AdminPlayerStatusResponse,
   type Beitrag,
 } from '@videowand/shared';
 import type { AppContext } from '../app.js';
@@ -12,6 +13,8 @@ import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
 import { requireAdmin } from '../auth/guards.js';
 import { exportBeitragToArchive } from '../media/archiveExport.js';
 import { purgeArchivedAndRejected } from '../media/cleanupService.js';
+import { LIVE_ID, findLiveVideo, isLiveEligible, isPlayerOnline, playerStatusForClient, pruneLiveVideos } from '../media/liveVideos.js';
+import { streamFileWithRange } from './mediaUtil.js';
 
 const strip = ({ assets: _assets, ...beitrag }: BeitragMitAssets): Beitrag => beitrag;
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
@@ -29,8 +32,8 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
   };
 
   app.get('/api/admin/dashboard', { preHandler }, async (): Promise<AdminDashboardResponse> => {
-    const playerStatus = ctx.playerStatus.get();
-    const online = Boolean(playerStatus && (ctx.now().getTime() - new Date(playerStatus.updatedAt).getTime()) <= 90_000);
+    const playerStatus = playerStatusForClient(ctx);
+    const online = isPlayerOnline(ctx, playerStatus);
     const currentId = playerStatus?.currentBeitragId ?? null;
     const current = currentId ? ctx.beitraege.findById(currentId) : null;
     const currentStory = currentId && isStoryRenderId(currentId) ? ctx.instagram.findByActiveRenderId(currentId) : null;
@@ -70,6 +73,20 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     return reply.code(200).header('Content-Type', preview.mimeType).header('Cache-Control', 'no-store').send(preview.data);
   });
 
+  app.get('/api/admin/player/status', { preHandler }, async (): Promise<AdminPlayerStatusResponse> => {
+    const status = playerStatusForClient(ctx);
+    return { status, online: isPlayerOnline(ctx, status), laufzeitbalken: ctx.einstellungen.get().laufzeitbalken };
+  });
+
+  app.get('/api/admin/live-videos/:id', { preHandler }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!LIVE_ID.test(id)) return reply.code(400).send({ error: 'id ungültig.' });
+    // Checked on every request: a removed or blocked item is never served, whichever path removed it.
+    const video = isLiveEligible(ctx, id) ? findLiveVideo(ctx, id) : null;
+    if (!video) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
+    return streamFileWithRange(video.path, 'video/mp4', request, reply, { cacheControl: 'private' });
+  });
+
   app.patch('/api/admin/beitraege/:id', { preHandler }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const existing = ctx.beitraege.findById(id);
@@ -107,7 +124,9 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     const { id } = request.params as { id: string };
     if (!ctx.beitraege.findById(id)) return reply.code(404).send(NOT_FOUND);
     detach(id);
-    return { beitrag: strip(ctx.beitraege.setStatus(id, 'abgelehnt')!) };
+    const beitrag = strip(ctx.beitraege.setStatus(id, 'abgelehnt')!);
+    pruneLiveVideos(ctx);
+    return { beitrag };
   });
 
   app.post('/api/admin/beitraege/neu-rendern', { preHandler }, async () => {
@@ -139,6 +158,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     const hatRender = existing.renderStatus === 'fertig' || ctx.queue.list().includes(id);
     detach(id);
     ctx.beitraege.setStatus(id, 'archiviert');
+    pruneLiveVideos(ctx);
     if (ctx.archiveRoot) {
       if (hatRender && !ohneVideo && !ctx.beitraege.getRenderedPath(id)) {
         ctx.beitraege.setArchiveState(id, { archivStatus: 'warte_auf_video', archivFehler: null });
@@ -183,6 +203,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     const renderedPath = ctx.beitraege.getRenderedPath(id);
     if (renderedPath) removeFile(ctx, renderedPath);
     ctx.beitraege.deleteById(id);
+    pruneLiveVideos(ctx);
     return { ok: true };
   });
 }

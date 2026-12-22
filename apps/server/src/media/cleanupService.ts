@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { AdminArchiveCleanupResult, AdminCleanupResult } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
+import { pruneLiveVideos } from './liveVideos.js';
 
 export const DRAFT_RETENTION_MS = 7 * 86_400_000;
 export const REJECTED_RETENTION_MS = 14 * 86_400_000;
@@ -81,6 +82,8 @@ export function runCleanup(ctx: AppContext): AdminCleanupResult {
     }
   }
 
+  pruneLiveVideos(ctx);
+
   return {
     deletedDrafts,
     cleanedRejectedAssets,
@@ -133,6 +136,8 @@ export function purgeArchivedAndRejected(ctx: AppContext): AdminArchiveCleanupRe
   const rejected = ctx.beitraege.listByStatus('abgelehnt');
   for (const item of archived) if (purge(item)) deletedArchived += 1;
   for (const item of rejected) if (purge(item)) deletedRejected += 1;
+
+  pruneLiveVideos(ctx);
 
   return { deletedArchived, deletedRejected, deletedFiles, freedBytes };
 }
