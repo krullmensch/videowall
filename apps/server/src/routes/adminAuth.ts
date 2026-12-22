@@ -21,7 +21,10 @@ export function registerAdminAuth(app: FastifyInstance, ctx: AppContext): void {
 
   app.post('/api/admin/logout', async (request, reply) => {
     const token = request.cookies[ADMIN_COOKIE_NAME];
-    if (token) ctx.sessions.delete(token);
+    if (token) {
+      ctx.sessions.delete(token);
+      ctx.events.closeAdminSession(token);
+    }
     reply.clearCookie(ADMIN_COOKIE_NAME, { path: '/' });
     return { ok: true };
   });

@@ -27,7 +27,7 @@ export interface BeitragRendererOptions {
   fertigRetryDelaysMs?: number[];
 }
 
-const PROGRESS_REPORT_INTERVAL_MS = 5000;
+const PROGRESS_REPORT_INTERVAL_MS = 1500;
 
 /**
  * Renders one contribution (`Beitrag`) timeline into `<mediaDir>/<beitragId>.mp4` and reports
@@ -54,7 +54,8 @@ export class BeitragRenderer {
     this.fertigRetryDelaysMs = options.fertigRetryDelaysMs ?? [1000, 3000];
   }
 
-  async renderJob(job: DeviceBeitragRenderJob, signal?: AbortSignal): Promise<void> {
+  /** `onProgress` receives every ffmpeg progress (0..99), unthrottled, for local telemetry. */
+  async renderJob(job: DeviceBeitragRenderJob, signal?: AbortSignal, onProgress?: (percent: number) => void): Promise<void> {
     const outputPath = join(this.config.mediaDir, `${job.beitragId}.mp4`);
     const workDir = join(this.config.mediaDir, '.render-work', job.beitragId);
 
@@ -117,10 +118,13 @@ export class BeitragRenderer {
         signal,
         timeoutMs: this.renderTimeoutMs,
         onProgress: (fraction) => {
+          if (!progressOpen) return;
+          const percent = Math.min(99, Math.round(fraction * 100));
+          onProgress?.(percent);
           const nowMs = this.now().getTime();
-          if (!progressOpen || nowMs - lastProgressAt < PROGRESS_REPORT_INTERVAL_MS) return;
+          if (nowMs - lastProgressAt < PROGRESS_REPORT_INTERVAL_MS) return;
           lastProgressAt = nowMs;
-          sendProgress(Math.min(99, Math.round(fraction * 100)));
+          sendProgress(percent);
         },
       }).finally(() => progressSending);
 

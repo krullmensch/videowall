@@ -163,8 +163,9 @@ export const adminUpdateBeitrag = (id: string, body: AdminUpdateBeitragRequest) 
   request<{ beitrag: Beitrag }>('PATCH', `/api/admin/beitraege/${enc(id)}`, body);
 export const runAdminArchiveCleanup = () =>
   request<AdminArchiveCleanupResult>('POST', '/api/admin/archiv/cleanup');
-export const putQueue = (beitragIds: string[]) =>
-  request<unknown>('PUT', '/api/admin/queue', { beitragIds });
+/** `knownIds`: the queue the new order is based on; omitted, the order replaces it outright. */
+export const putQueue = (beitragIds: string[], knownIds?: string[]) =>
+  request<unknown>('PUT', '/api/admin/queue', { beitragIds, ...(knownIds ? { knownIds } : {}) });
 export const playNow = (beitragId: string) =>
   request<unknown>('POST', '/api/admin/queue/play-now', { beitragId });
 export const removeFromQueue = (beitragId: string) =>

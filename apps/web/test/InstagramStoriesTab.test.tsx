@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   DEFAULT_CENTER_BLUR_QR_CONFIG,
@@ -578,5 +578,55 @@ describe('InstagramStoriesTab', () => {
     const props = { busy: false, onBusy: vi.fn(), onError: vi.fn(), onNotice: vi.fn() };
     render(<InstagramStoriesTab {...props} />);
     await waitFor(() => expect(props.onError).toHaveBeenCalledWith('Serverfehler.'));
+  });
+});
+
+describe('InstagramStoriesTab stille Aktualisierung', () => {
+  const props = { busy: false, onBusy: vi.fn(), onError: vi.fn(), onNotice: vi.fn() };
+  const rendered = makeOverview({ stories: [makeStory({})] });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('überschreibt ungespeicherte Einstellungen nicht', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getInstagramOverview).mockResolvedValue(rendered);
+    const view = render(<InstagramStoriesTab {...props} refreshToken={0} />);
+    const field = await screen.findByLabelText('Abruf-Intervall (Minuten)');
+    await user.clear(field);
+    await user.type(field, '42');
+
+    view.rerender(<InstagramStoriesTab {...props} refreshToken={1} />);
+    await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(field).toHaveValue(42);
+  });
+
+  it.each([
+    ['pollt alle 5 s, solange eine Story gerendert wird', 'laeuft' as const, 2],
+    ['pollt nicht, wenn alle Stories fertig sind', 'fertig' as const, 1],
+  ])('%s', async (_, renderStatus, calls) => {
+    vi.useFakeTimers();
+    vi.mocked(api.getInstagramOverview).mockResolvedValue(
+      makeOverview({ stories: [makeStory({ renderStatus })] }),
+    );
+    render(<InstagramStoriesTab {...props} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(api.getInstagramOverview).toHaveBeenCalledTimes(calls);
+  });
+
+  it('pollt ohne Ereignisstrom auch ohne laufendes Rendern', async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.getInstagramOverview).mockResolvedValue(rendered);
+    render(<InstagramStoriesTab {...props} sseConnected={false} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(api.getInstagramOverview).toHaveBeenCalledTimes(2);
   });
 });

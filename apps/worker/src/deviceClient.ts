@@ -9,6 +9,7 @@ import type {
   DeviceLiveVideosResponse,
   DevicePlaylistResponse,
   DeviceRenderJobResponse,
+  DeviceRenderJobsSummaryResponse,
   DeviceRenderStatusRequest,
 } from '@videowand/shared';
 
@@ -60,6 +61,11 @@ export class DeviceClient {
     const res = await this.request('GET', '/api/device/render-jobs/next');
     if (res.status === 204) return null;
     return (await res.json()) as DeviceRenderJobResponse;
+  }
+
+  async getRenderJobsSummary(): Promise<DeviceRenderJobsSummaryResponse> {
+    const res = await this.request('GET', '/api/device/render-jobs/summary');
+    return (await res.json()) as DeviceRenderJobsSummaryResponse;
   }
 
   async sendHeartbeat(body: DeviceHeartbeatRequest): Promise<unknown> {

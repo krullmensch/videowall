@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateTimeline, type Asset, type Clip, type Timeline } from '@videowand/shared';
-import {
+import { collectSnapPoints, FIXED_SNAP_POINTS,
   deleteClip,
   findInsertStart,
   hasClipConflict,
@@ -467,5 +467,18 @@ describe('timelineOps: insert and templates', () => {
     const r = arrangeOnMonitors(t, ['a', 'b', 'c']);
     expect(r.start).toBe(7);
     expect(r.clipIds.map((id) => byId(r.timeline, id).start)).toEqual([7, 7, 7]);
+  });
+});
+
+describe('60-s-Einrastpunkt', () => {
+  it('ist immer dabei, auch ohne Clips', () => {
+    expect(FIXED_SNAP_POINTS).toEqual([0, 60]);
+    expect(collectSnapPoints([], null, 12)).toEqual([0, 12, 60]);
+  });
+
+  it('rastet Anfang und Ende auf genau 60 s ein', () => {
+    const points = collectSnapPoints([], null, 0);
+    expect(snapTime(59.8, points, 0.3)).toBe(60);
+    expect(snapDelta([59.8], 0, points, 0.3)).toEqual({ delta: 60 - 59.8, guide: 60 });
   });
 });

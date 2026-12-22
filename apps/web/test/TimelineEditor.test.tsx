@@ -552,6 +552,51 @@ describe('TimelineEditor', () => {
     }
   });
 
+  it('rastet beim Trimmen auf genau 60 s ein, ohne Längenwarnung oder Konflikt', () => {
+    const onChange = vi.fn();
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, width: 600, height: 120, right: 600, bottom: 120, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      const timeline: Timeline = {
+        version: 1,
+        clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0.1, dauer: 50.2, einpassung: 'füllen' }],
+      };
+      const { container } = render(
+        <TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />,
+      );
+      const handle = container.querySelector('.trim')!;
+      for (const [type, target, x] of [
+        ['pointerDown', handle, 100],
+        ['pointerMove', window, 196],
+        ['pointerUp', window, 196],
+      ] as const) {
+        const event = createEvent[type](target);
+        Object.defineProperty(event, 'clientX', { value: x });
+        Object.defineProperty(event, 'clientY', { value: 20 });
+        fireEvent(target, event);
+      }
+      const clip = onChange.mock.calls[0][0].clips[0];
+      expect(clip.start + clip.dauer).toBeCloseTo(60, 6);
+      expect(screen.queryByTestId('duration-warning')).toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('zeigt Dateiname und Dauer in einer Leiste unter den Vorschaubildern', () => {
+    const timeline: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 30, einpassung: 'füllen' }],
+    };
+    render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} selectedClipIds={['c1']} />);
+    const bar = screen.getByTestId('clip-label-bar');
+    expect(bar).toHaveTextContent('a1.png');
+    expect(bar).toHaveTextContent('30.0s');
+    expect(bar).toHaveClass('h-[20px]', 'bg-[#27272f]');
+    expect(bar.closest('[data-clip-id]')!.querySelector('.opacity-95')).not.toBeNull();
+  });
+
   it('löst beim Strecken eines Videos über 60 Sekunden sowohl Loop-Segmente als auch die Längenwarnung aus', () => {
     const vid = asset('v20', 'video', 20);
     const timeline: Timeline = {

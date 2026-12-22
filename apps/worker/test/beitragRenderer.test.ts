@@ -100,7 +100,7 @@ describe('BeitragRenderer', () => {
     expect(order).toEqual(['laeuft:0', 'laeuft:50', 'fertig:']);
   });
 
-  it('downloads unique assets once, throttles progress every 5s, reports fertig and syncs playlist', async () => {
+  it('downloads unique assets once, throttles progress every 1.5s, reports fertig and syncs playlist', async () => {
     let nowMs = 10_000;
     const reports: Array<{ id: string; body: DeviceRenderStatusRequest }> = [];
     const downloaded: Array<{ assetId: string; targetPath: string }> = [];
@@ -127,17 +127,19 @@ describe('BeitragRenderer', () => {
         expect(args.outputPath).toBe(join(mediaDir, 'b1.mp4'));
         expect(args.durationSec).toBe(4);
         args.onProgress?.(0.2);
-        nowMs += 2_000;
-        args.onProgress?.(0.4); // throttled (< 5 s)
-        nowMs += 3_500;
+        nowMs += 1_000;
+        args.onProgress?.(0.4); // throttled (< 1.5 s)
+        nowMs += 600;
         args.onProgress?.(0.75); // sent
         writeFileSync(args.outputPath, 'rendered-mp4');
         return { durationSec: 4.0, previewBase64: 'previewb64' };
       },
     });
 
-    await renderer.renderJob(makeJob());
+    const local: number[] = [];
+    await renderer.renderJob(makeJob(), undefined, (percent) => local.push(percent));
 
+    expect(local).toEqual([20, 40, 75]);
     expect(downloaded.map((d) => d.assetId)).toEqual(['a1', 'a2']);
     expect(downloaded[0]!.targetPath).toBe(join(mediaDir, '.render-work', 'b1', 'a1'));
     expect(existsSync(join(mediaDir, '.render-work', 'b1'))).toBe(false);

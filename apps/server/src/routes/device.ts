@@ -14,6 +14,8 @@ import {
   type DeviceLiveVideosResponse,
   type DevicePlaylistResponse,
   type DeviceRenderJobResponse,
+  type DeviceRenderJobSummaryItem,
+  type DeviceRenderJobsSummaryResponse,
   type DeviceRenderStatusRequest,
 } from '@videowand/shared';
 import type { AppContext } from '../app.js';
@@ -38,10 +40,11 @@ const STALE_RENDER_TIMEOUT_MS = 5 * 60_000;
 /**
  * Expire stories whose 24 h lifetime has elapsed, delete their files and bump the playlist revision
  * when one of them was visible on the wall. Called before every read that depends on story state.
+ * Returns whether any story expired.
  */
-function expireElapsedStories(ctx: AppContext): void {
+function expireElapsedStories(ctx: AppContext): boolean {
   const expired = ctx.instagram.expireElapsedStories(ctx.now().toISOString());
-  if (expired.length === 0) return;
+  if (expired.length === 0) return false;
   const remove = (path: string): void => {
     try { ctx.storage.deleteFile(path); } catch { /* already missing or not removable: best effort */ }
   };
@@ -57,6 +60,54 @@ function expireElapsedStories(ctx: AppContext): void {
   }
   if (expired.some((info) => info.hadActiveRender)) ctx.instagram.bumpPlaylistRevision();
   pruneLiveVideos(ctx);
+  return true;
+}
+
+function expireAndNotify(ctx: AppContext): void {
+  if (expireElapsedStories(ctx)) ctx.events.emitAdmin('all');
+}
+
+/** Expire elapsed stories and re-queue renders of a worker that died or shut down mid-render. */
+function refreshRenderState(ctx: AppContext): void {
+  const expired = expireElapsedStories(ctx);
+  // Such a worker leaves `laeuft` behind; hand those jobs out again after the timeout.
+  const staleCutoff = new Date(ctx.now().getTime() - STALE_RENDER_TIMEOUT_MS).toISOString();
+  const stories = ctx.instagram.requeueStaleRunningStories(staleCutoff);
+  const beitraege = ctx.beitraege.requeueStaleRunningBeitraege(staleCutoff);
+  if (expired || stories > 0 || beitraege > 0) ctx.events.emitAdmin('all');
+  if (beitraege > 0) ctx.events.emitAllBeitraege();
+}
+
+/** Running first, then stories before contributions, urgent ones first, then oldest. */
+function compareQueued(a: DeviceRenderJobSummaryItem, b: DeviceRenderJobSummaryItem): number {
+  return Number(b.status === 'laeuft') - Number(a.status === 'laeuft')
+    || Number(b.jobType === 'instagram_story') - Number(a.jobType === 'instagram_story')
+    || Number(b.sofortRendern ?? false) - Number(a.sofortRendern ?? false)
+    || (a.erstelltAm ?? '').localeCompare(b.erstelltAm ?? '');
+}
+
+function summarizeRenderJobs(ctx: AppContext): Pick<DeviceRenderJobsSummaryResponse, 'queued' | 'failed'> {
+  const queued: DeviceRenderJobSummaryItem[] = [];
+  const failed: DeviceRenderJobSummaryItem[] = [];
+  const add = (item: DeviceRenderJobSummaryItem): void => { (item.status === 'fehler' ? failed : queued).push(item); };
+  for (const b of ctx.beitraege.listByStatus('freigegeben')) {
+    const status = b.renderStatus;
+    if (status !== 'geplant' && status !== 'laeuft' && status !== 'fehler') continue;
+    add({
+      id: b.id, jobType: 'beitrag', title: b.titel || b.id, status, sofortRendern: Boolean(b.sofortRendern),
+      fortschritt: b.renderFortschritt ?? 0, fehler: b.renderFehler ?? null, erstelltAm: b.erstelltAm,
+    });
+  }
+  for (const s of ctx.instagram.listStories(false)) {
+    const status = s.renderStatus;
+    if (s.status !== 'active' || (status !== 'geplant' && status !== 'laeuft' && status !== 'fehler')) continue;
+    add({
+      id: s.id, jobType: 'instagram_story', title: `@${s.channelHandle}`, status,
+      fortschritt: s.renderFortschritt ?? 0, fehler: s.renderFehler ?? null, erstelltAm: s.createdAt,
+    });
+  }
+  queued.sort(compareQueued);
+  return { queued, failed };
 }
 
 function toStoryJob(job: InstagramStoryRenderJob, bezelPx: number, fps: number, minVideoDurationSec: number, imageDurationSec: number): DeviceInstagramStoryRenderJob {
@@ -83,7 +134,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
   const preHandler = requireDevice(deviceToken);
 
   app.get('/api/device/playlist', { preHandler }, async (): Promise<DevicePlaylistResponse> => {
-    expireElapsedStories(ctx);
+    expireAndNotify(ctx);
     const e = ctx.einstellungen.get();
     const p = ctx.queue.getPlaylistState();
     const ig = ctx.instagram.getSettings();
@@ -109,7 +160,9 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     if (typeof body.aktiv !== 'boolean' || Object.keys(body).length !== 1) {
       return reply.code(400).send({ error: 'Erwartet wird genau { aktiv: boolean }.' });
     }
-    return { aktiv: ctx.einstellungen.update({ laufzeitbalken: body.aktiv }).laufzeitbalken };
+    const aktiv = ctx.einstellungen.update({ laufzeitbalken: body.aktiv }).laufzeitbalken;
+    ctx.events.emitAdmin('dashboard');
+    return { aktiv };
   });
 
   app.post('/api/device/heartbeat', { preHandler, bodyLimit: BODY_LIMIT }, async (request, reply) => {
@@ -130,21 +183,22 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     } else {
       hasPreviewImage = Boolean(ctx.storage.findPreview(LIVE));
     }
-    ctx.playerStatus.saveHeartbeat({
+    const previous = ctx.playerStatus.get();
+    const next = ctx.playerStatus.saveHeartbeat({
       currentBeitragId: body.currentBeitragId ?? null, positionSeconds: body.positionSeconds, ndiActive: body.ndiActive,
       diskUsedBytes: body.diskUsedBytes, diskFreeBytes: body.diskFreeBytes, hasPreviewImage, positionAgeMs: body.positionAgeMs ?? 0, simulation: body.simulation ?? false,
     });
+    // Heartbeats arrive every few seconds; only a visible change is worth a dashboard refresh.
+    if (!previous || previous.currentBeitragId !== next.currentBeitragId || previous.ndiActive !== next.ndiActive || previous.simulation !== next.simulation) {
+      ctx.events.emitAdmin('dashboard');
+    }
     return { status: playerStatusForClient(ctx) };
   });
 
   app.get('/api/device/render-jobs/next', { preHandler }, async (_request, reply) => {
     const e = ctx.einstellungen.get();
+    refreshRenderState(ctx);
     // Fresh stories always go first and ignore the night render window: they expire after 24 h.
-    expireElapsedStories(ctx);
-    // A worker that died/shut down mid-render leaves `laeuft` behind; hand such jobs out again after the timeout.
-    const staleCutoff = new Date(ctx.now().getTime() - STALE_RENDER_TIMEOUT_MS).toISOString();
-    ctx.instagram.requeueStaleRunningStories(staleCutoff);
-    ctx.beitraege.requeueStaleRunningBeitraege(staleCutoff);
     const storyJob = ctx.instagram.listPendingStoryRenderJobs()[0];
     if (storyJob) {
       const ig = ctx.instagram.getSettings();
@@ -162,6 +216,17 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     };
     return response;
   });
+
+  app.get('/api/device/render-jobs/summary', { preHandler }, async (): Promise<DeviceRenderJobsSummaryResponse> => {
+    refreshRenderState(ctx);
+    const e = ctx.einstellungen.get();
+    return { renderFensterStart: e.renderFensterStart, renderFensterEnde: e.renderFensterEnde, ...summarizeRenderJobs(ctx) };
+  });
+
+  const notifyBeitrag = (beitragId: string): void => {
+    ctx.events.emitAdmin('dashboard');
+    ctx.events.emitBeitrag(beitragId);
+  };
 
   app.post('/api/device/render-jobs/:beitragId/status', { preHandler, bodyLimit: BODY_LIMIT }, async (request, reply) => {
     const { beitragId } = request.params as { beitragId: string };
@@ -191,6 +256,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
       ctx.beitraege.markSofortRendern(beitragId, false);
       if (existing.status === 'freigegeben') ctx.queue.appendIfAbsent(beitragId);
     }
+    notifyBeitrag(beitragId);
     return { beitrag: strip(ctx.beitraege.findById(beitragId)!) };
   });
 
@@ -218,7 +284,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
 
   app.post('/api/device/instagram/render-jobs/:storyId/status', { preHandler, bodyLimit: BODY_LIMIT }, async (request, reply) => {
     const { storyId } = request.params as { storyId: string };
-    expireElapsedStories(ctx);
+    expireAndNotify(ctx);
     const story = ctx.instagram.getStoryRecord(storyId);
     if (!story) return reply.code(404).send({ error: 'Story nicht gefunden.' });
     const body = (request.body ?? {}) as Partial<DeviceInstagramRenderStatusRequest>;
@@ -248,7 +314,9 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
         outputId: body.outputId, configHash, dauer: body.dauer,
         vorschauBild: hasPreview ? `/api/admin/instagram/stories/${storyId}/preview` : '',
       });
-      return result.promoted ? { story: result.story } : ignored();
+      if (!result.promoted) return ignored();
+      ctx.events.emitAdmin('all');
+      return { story: result.story };
     }
 
     // A late duplicate progress/error message must not turn a finished render of the same config back into `laeuft`.
@@ -256,7 +324,9 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     const result = body.status === 'laeuft'
       ? ctx.instagram.setStoryRenderState(storyId, { renderStatus: 'laeuft', renderFortschritt: body.fortschritt ?? 0, renderFehler: null, expectedConfigHash: configHash })
       : ctx.instagram.setStoryRenderState(storyId, { renderStatus: 'fehler', renderFortschritt: null, renderFehler: body.fehler ?? 'Unbekannter Renderfehler', expectedConfigHash: configHash });
-    return result.updated ? { story: result.story } : ignored();
+    if (!result.updated) return ignored();
+    ctx.events.emitAdmin('instagram');
+    return { story: result.story };
   });
 
   app.get('/api/device/assets/:assetId', { preHandler }, async (request, reply) => {
@@ -272,7 +342,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
   });
 
   app.get('/api/device/live-videos', { preHandler }, async (): Promise<DeviceLiveVideosResponse> => {
-    expireElapsedStories(ctx);
+    expireAndNotify(ctx);
     pruneLiveVideos(ctx);
     return { items: listLiveVideos(ctx) };
   });
@@ -338,6 +408,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
         ctx.beitraege.setArchiveState(beitragId, { renderedPfad: targetPath });
         await exportBeitragToArchive(ctx, beitragId);
       }
+      notifyBeitrag(beitragId);
       return { ok: true, beitrag: strip(ctx.beitraege.findById(beitragId)!) };
     });
 
@@ -377,6 +448,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     if (!existing) return reply.code(404).send({ error: 'Beitrag nicht gefunden.' });
     if (existing.status !== 'archiviert') return reply.code(409).send({ error: 'Beitrag ist nicht archiviert.' });
     await exportBeitragToArchive(ctx, beitragId, { allowWithoutVideo: true });
+    notifyBeitrag(beitragId);
     return { ok: true, beitrag: strip(ctx.beitraege.findById(beitragId)!) };
   });
 }

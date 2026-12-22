@@ -45,6 +45,7 @@ export interface InstagramStoriesTabProps {
   onError: (message: string | null) => void;
   onNotice: (message: string | null) => void;
   refreshToken?: number;
+  sseConnected?: boolean;
 }
 
 function qrMonitors(config: CenterBlurQrConfig): Set<'left' | 'right'> {
@@ -364,6 +365,7 @@ export function InstagramStoriesTab({
   onError,
   onNotice,
   refreshToken,
+  sseConnected,
 }: InstagramStoriesTabProps) {
   const {
     overview,
@@ -390,6 +392,7 @@ export function InstagramStoriesTab({
     onError,
     onNotice,
     refreshToken,
+    sseConnected,
   });
 
   if (!overview || !draft) {

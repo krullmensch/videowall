@@ -1,10 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { INVALID_ABSPIELZEITRAUM_ERROR, type Asset, type Beitrag } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
+import { FakeEventSource } from './fakeEventSource';
 
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
@@ -490,5 +491,71 @@ describe('UploadPage & StatusPage', () => {
     const card = await screen.findByTestId('submitted-status-card');
     expect(screen.getByText('Vorschau nicht verfügbar')).toBeInTheDocument();
     expect(card).toHaveTextContent('Dieser Beitrag wurde abgelehnt.');
+  });
+
+  it('updates the status page on server events and keeps polling while the review is pending', async () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    vi.useFakeTimers();
+    const pending: Beitrag = { ...DRAFT_BEITRAG, titel: 'Wartet', einreicherName: 'Mara', status: 'eingereicht' };
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: pending, assets: [] });
+    try {
+      const view = render(
+        <MemoryRouter initialEntries={['/beitrag/b-1']}>
+          <App />
+        </MemoryRouter>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(api.getBeitrag).toHaveBeenCalledTimes(1);
+      const source = FakeEventSource.for('/api/beitraege/b-1/events');
+
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(api.getBeitrag).toHaveBeenCalledTimes(2);
+
+      vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: { ...pending, status: 'abgelehnt' }, assets: [] });
+      await act(async () => source.update({ beitragId: 'b-1' }));
+      expect(screen.getAllByText('Abgelehnt').length).toBeGreaterThan(0);
+
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(api.getBeitrag).toHaveBeenCalledTimes(3);
+      view.unmount();
+      expect(source.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reconnects after a fatal stream close, catches up and keeps polling while disconnected', async () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    vi.useFakeTimers();
+    const pending: Beitrag = { ...DRAFT_BEITRAG, titel: 'Wartet', einreicherName: 'Mara', status: 'eingereicht' };
+    vi.mocked(api.getBeitrag).mockClear();
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: pending, assets: [] });
+    try {
+      const view = render(
+        <MemoryRouter initialEntries={['/beitrag/b-1']}>
+          <App />
+        </MemoryRouter>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      act(() => FakeEventSource.for('/api/beitraege/b-1/events').failFatally());
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      vi.mocked(api.getBeitrag).mockClear();
+      const next = FakeEventSource.for('/api/beitraege/b-1/events');
+      await act(async () => next.open());
+      expect(api.getBeitrag).toHaveBeenCalledTimes(1);
+
+      act(() => next.fail());
+      await act(() => vi.advanceTimersByTimeAsync(11 * 60_000));
+      vi.mocked(api.getBeitrag).mockClear();
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(api.getBeitrag).toHaveBeenCalledTimes(2);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -101,6 +101,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     if (!config.ok) return bad(config.error);
     if (instagram.findChannelByHandle(handle)) return reply.code(409).send({ error: `Der Kanal @${handle} existiert bereits.` });
     const channel = instagram.createChannel({ handle, presetId: presetId as StoryPresetId, presetConfig: config.value, enabled: body.enabled === true });
+    ctx.events.emitAdmin('instagram');
     return reply.code(201).send({ channel });
   });
 
@@ -142,6 +143,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     if (patch.presetId !== undefined) replanChannel(id);
     if (visibilityChanged) instagram.bumpPlaylistRevision();
     pruneLiveVideos(ctx);
+    ctx.events.emitAdmin('instagram');
     return { channel: updated };
   });
 
@@ -157,6 +159,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     quietly(() => storage.removeChannelInstagramDir(id));
     if (visible) instagram.bumpPlaylistRevision();
     pruneLiveVideos(ctx);
+    ctx.events.emitAdmin('instagram');
     return { ok: true };
   });
 
@@ -170,6 +173,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     dropPendingStates(id);
     if (visible) instagram.bumpPlaylistRevision();
     pruneLiveVideos(ctx);
+    ctx.events.emitAdmin('instagram');
     return { channel: updated };
   });
 
@@ -241,7 +245,13 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
       app.log.warn(`Instagram-OAuth fehlgeschlagen (${error instanceof Error ? error.name : 'Fehler'}).`);
       return finish('oauth_failed');
     }
-    if (channel.enabled) void ctx.instagramSync.syncChannel(channel.id, { force: true }).catch(() => undefined);
+    if (channel.enabled) {
+      // The first sync outlives this redirect; notify again once its stories are there.
+      void ctx.instagramSync.syncChannel(channel.id, { force: true })
+        .then(() => ctx.events.emitAdmin('instagram'))
+        .catch(() => undefined);
+    }
+    ctx.events.emitAdmin('instagram');
     return finish('ok');
   });
 
@@ -250,7 +260,9 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/admin/instagram/sync', { preHandler }, async (_request, reply) => {
     // Without a real key the sync service only holds a throw-away key and would misreport stored tokens.
     if (!ctx.instagramConfig || !ctx.instagramTokenCrypto) return notConfigured(reply);
-    return ctx.instagramSync.syncAll({ force: true });
+    const summary = await ctx.instagramSync.syncAll({ force: true });
+    ctx.events.emitAdmin('instagram');
+    return summary;
   });
 
   // ------------------------------------------------------------------ settings
@@ -285,6 +297,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     if (settings.insertEveryNBeitraege !== before.insertEveryNBeitraege || settings.storiesPerSlot !== before.storiesPerSlot) {
       instagram.bumpPlaylistRevision();
     }
+    ctx.events.emitAdmin('instagram');
     return { settings };
   });
 
@@ -297,6 +310,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     if (story.status === 'expired') return reply.code(409).send({ error: 'Die Story ist bereits abgelaufen.' });
     const blocked = instagram.blockStory(id);
     pruneLiveVideos(ctx);
+    ctx.events.emitAdmin('instagram');
     return { story: blocked };
   });
 
@@ -307,7 +321,9 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     if (story.status === 'expired' || Date.parse(story.expiresAt) <= ctx.now().getTime()) {
       return reply.code(409).send({ error: 'Die Story ist abgelaufen und kann nicht wieder eingeblendet werden.' });
     }
-    return { story: instagram.unblockStory(id) };
+    const unblocked = instagram.unblockStory(id);
+    ctx.events.emitAdmin('instagram');
+    return { story: unblocked };
   });
 
   app.get('/api/admin/instagram/stories/:id/preview', { preHandler }, async (request, reply) => {

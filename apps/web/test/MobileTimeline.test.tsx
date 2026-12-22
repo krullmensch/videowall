@@ -81,6 +81,10 @@ describe('MobileTimeline', () => {
     expect(clipEl('b').style.top).toBe('44px');
     expect(clipEl('c').dataset.span).toBe('3');
     expect(clipEl('c').style.height).toBe('132px');
+    const bar = clipEl('a').querySelector<HTMLElement>('[data-testid="clip-label-bar"]')!;
+    expect(bar.style.height).toBe('14px');
+    expect(bar.textContent).not.toBe('');
+    expect(clipEl('a').querySelector<HTMLElement>('[data-testid="clip-filmstrip"]')!.style.height).toBe('30px');
     expect(clipEl('a').dataset.span).toBe('1');
   });
 

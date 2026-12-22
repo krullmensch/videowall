@@ -10,6 +10,7 @@ import {
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import {
   clipsOverlap,
@@ -613,11 +614,52 @@ const ClipFilmstripFill = memo(function ClipFilmstripFill({ asset, clip }: { ass
     return () => ro.disconnect();
   }, []);
   return (
-    <div ref={ref} className="pointer-events-none absolute inset-0 opacity-70" aria-hidden="true">
+    <div ref={ref} className="pointer-events-none absolute inset-0 opacity-95" aria-hidden="true">
       {size.w > 0 && size.h > 0 && <ClipFilmstrip asset={asset} clip={clip} widthPx={size.w} heightPx={size.h} />}
     </div>
   );
 });
+
+/** Einfarbige Beschriftungsleiste unter den Vorschaubildern eines Clips. */
+function ClipLabelBar({
+  icon,
+  name,
+  meta,
+  loop = false,
+  selected,
+  conflict,
+  invisible,
+}: {
+  icon: ReactNode;
+  name: string;
+  meta: string;
+  loop?: boolean;
+  selected: boolean;
+  conflict: boolean;
+  invisible: boolean;
+}) {
+  return (
+    <div
+      data-testid="clip-label-bar"
+      className={cn(
+        'relative z-[2] flex h-[20px] shrink-0 items-center gap-1.5 border-t px-2 text-[11px] leading-none transition-colors',
+        conflict
+          ? 'border-t-red-400/50 bg-red-950/95 text-red-100'
+          : selected
+            ? 'border-t-white/30 bg-[#27272f] text-white'
+            : cn('border-t-white/15 text-zinc-200 group-hover:bg-[#1e1e24]', loop ? 'bg-[#121216]' : 'bg-[#16161a]'),
+        loop && 'border-dashed',
+      )}
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+      <span className="hidden shrink-0 font-mono text-[10px] text-zinc-400 tabular-nums sm:inline">{meta}</span>
+      {invisible && (
+        <span className="size-1.5 shrink-0 rounded-full bg-amber-400" title="Im gewählten Monitor ist nichts sichtbar" />
+      )}
+    </div>
+  );
+}
 
 export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorProps>(function TimelineEditor(
   {
@@ -1680,6 +1722,11 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                   }, ${c.start.toFixed(1)}–${(c.start + c.dauer).toFixed(1)} s${
                     isLooped ? `, ${loopSegments.length} Loops` : ''
                   }`;
+                  const scopeIcon = isAll ? (
+                    <ViewColumns3 className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                  ) : layout.effectiveProjektion === 'wand' ? (
+                    <Crop className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                  ) : null;
 
                   return (
                     <div
@@ -1722,19 +1769,26 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                       }}
                       className={cn(
                         'group pointer-events-auto absolute min-w-[20px] cursor-grab select-none overflow-hidden rounded-[4px] active:cursor-grabbing outline-none focus-visible:ring-2 focus-visible:ring-white/40',
-                        isLooped
-                          ? 'flex items-stretch gap-[2px]'
-                          : cn(
-                              'flex items-center gap-1.5 border px-2.5 text-[13px] transition-colors',
-                              isConflict
-                                ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
-                                : selected
-                                  ? 'border-white bg-white/[0.08] text-white ring-1 ring-white/40'
-                                  : 'border-white/15 bg-[#111114]/45 text-zinc-100 hover:border-white/30',
-                            ),
+                        !isLooped &&
+                          cn(
+                            'flex flex-col border bg-black transition-colors',
+                            isConflict
+                              ? 'border-dashed border-red-400'
+                              : selected
+                                ? 'border-white ring-1 ring-white/40'
+                                : 'border-white/15 hover:border-white/30',
+                          ),
                       )}
                     >
-                      <ClipFilmstripFill asset={asset} clip={c} />
+                      {isLooped ? (
+                        <div className="absolute inset-x-0 top-0 bottom-[20px] bg-black">
+                          <ClipFilmstripFill asset={asset} clip={c} />
+                        </div>
+                      ) : (
+                        <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
+                          <ClipFilmstripFill asset={asset} clip={c} />
+                        </div>
+                      )}
 
                       {!readOnly && (
                         <span
@@ -1748,83 +1802,55 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                       )}
 
                       {isLooped ? (
-                        loopSegments.map((seg) => (
-                          <div
-                            key={seg.index}
-                            data-testid="clip-loop-segment"
-                            data-loop-index={String(seg.index)}
-                            data-is-loop={seg.isLoop ? 'true' : 'false'}
-                            style={{ width: `${(seg.durationSec / c.dauer) * 100}%` }}
-                            className={cn(
-                              'relative flex min-w-0 items-center gap-1.5 overflow-hidden rounded-[4px] border transition-colors',
-                              seg.isLoop
-                                ? cn(
-                                    'border-dashed px-2 text-[12px]',
-                                    isConflict
-                                      ? 'border-red-400 bg-red-500/15 text-red-100'
-                                      : selected
-                                        ? 'border-white/75 bg-white/[0.06] text-white/90'
-                                        : 'border-white/20 bg-[#111114]/60 text-zinc-300 group-hover:border-white/35',
+                        <div className="relative flex h-full items-stretch gap-[2px]">
+                          {loopSegments.map((seg) => (
+                            <div
+                              key={seg.index}
+                              data-testid="clip-loop-segment"
+                              data-loop-index={String(seg.index)}
+                              data-is-loop={seg.isLoop ? 'true' : 'false'}
+                              style={{ width: `${(seg.durationSec / c.dauer) * 100}%` }}
+                              className={cn(
+                                'relative flex min-w-0 flex-col justify-end overflow-hidden rounded-[4px] border transition-colors',
+                                seg.isLoop && 'border-dashed',
+                                isConflict
+                                  ? 'border-dashed border-red-400'
+                                  : selected
+                                    ? seg.isLoop
+                                      ? 'border-white/75'
+                                      : 'border-white ring-1 ring-white/40'
+                                    : seg.isLoop
+                                      ? 'border-white/20 group-hover:border-white/35'
+                                      : 'border-white/15 group-hover:border-white/30',
+                              )}
+                            >
+                              <ClipLabelBar
+                                icon={
+                                  seg.isLoop ? (
+                                    <Repeat className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                                  ) : (
+                                    scopeIcon
                                   )
-                                : cn(
-                                    'px-2.5 text-[13px]',
-                                    isConflict
-                                      ? 'border-dashed border-red-400 bg-red-500/20 text-red-100'
-                                      : selected
-                                        ? 'border-white bg-white/[0.08] text-white ring-1 ring-white/40'
-                                        : 'border-white/15 bg-[#111114]/45 text-zinc-200 group-hover:border-white/30',
-                                  ),
-                            )}
-                          >
-                            {!seg.isLoop ? (
-                              isAll ? (
-                                <ViewColumns3 className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                              ) : layout.effectiveProjektion === 'wand' ? (
-                                <Crop className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                              ) : null
-                            ) : (
-                              <Repeat className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
-                            )}
-
-                            <span className="min-w-0 flex-1 truncate font-medium [text-shadow:0_1px_3px_rgb(0_0_0/0.9)]">
-                              {asset?.originalName ?? 'Unbekanntes Medium'}
-                            </span>
-
-                            <span className="hidden shrink-0 font-mono text-[10px] text-zinc-400 tabular-nums sm:inline">
-                              {seg.isLoop ? `×${seg.index + 1}` : `${seg.durationSec.toFixed(1)}s`}
-                            </span>
-
-                            {!seg.isLoop && isInvisible && (
-                              <span
-                                className="size-1.5 shrink-0 rounded-full bg-amber-400"
-                                title="Im gewählten Monitor ist nichts sichtbar"
+                                }
+                                name={asset?.originalName ?? 'Unbekanntes Medium'}
+                                meta={seg.isLoop ? `×${seg.index + 1}` : `${seg.durationSec.toFixed(1)}s`}
+                                loop={seg.isLoop}
+                                selected={selected}
+                                conflict={isConflict}
+                                invisible={!seg.isLoop && isInvisible}
                               />
-                            )}
-                          </div>
-                        ))
+                            </div>
+                          ))}
+                        </div>
                       ) : (
-                        <>
-                          {isAll ? (
-                            <ViewColumns3 className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                          ) : layout.effectiveProjektion === 'wand' ? (
-                            <Crop className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-                          ) : null}
-
-                          <span className="min-w-0 flex-1 truncate font-medium [text-shadow:0_1px_3px_rgb(0_0_0/0.9)]">
-                            {asset?.originalName ?? 'Unbekanntes Medium'}
-                          </span>
-
-                          <span className="hidden font-mono text-[11px] text-zinc-400 tabular-nums sm:inline">
-                            {c.dauer.toFixed(1)}s
-                          </span>
-
-                          {isInvisible && (
-                            <span
-                              className="size-1.5 shrink-0 rounded-full bg-amber-400"
-                              title="Im gewählten Monitor ist nichts sichtbar"
-                            />
-                          )}
-                        </>
+                        <ClipLabelBar
+                          icon={scopeIcon}
+                          name={asset?.originalName ?? 'Unbekanntes Medium'}
+                          meta={`${c.dauer.toFixed(1)}s`}
+                          selected={selected}
+                          conflict={isConflict}
+                          invisible={isInvisible}
+                        />
                       )}
 
                       {!readOnly && (

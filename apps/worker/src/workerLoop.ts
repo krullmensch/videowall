@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import type { DeviceInstagramStoryRenderJob } from '@videowand/shared';
 import type { BeitragRenderer } from './beitragRenderer.js';
 import type { WorkerConfig } from './config.js';
-import type { DeviceClient } from './deviceClient.js';
+import { DeviceApiError, type DeviceClient } from './deviceClient.js';
 import type { HeartbeatReporter } from './heartbeat.js';
 import type { LiveVideoSync } from './liveVideoSync.js';
 import type { PlaylistSyncManager } from './playlistSync.js';
@@ -19,13 +19,14 @@ export interface WorkerLoopLogger {
 export interface WorkerLoopOptions {
   config: WorkerConfig;
   client: Pick<DeviceClient, 'getNextRenderJob' | 'getPlaylist'> &
-    Partial<Pick<DeviceClient, 'getNextArchiveUpload' | 'uploadRenderedVideo' | 'reportRenderedVideoMissing'>>;
+    Partial<Pick<DeviceClient, 'getNextArchiveUpload' | 'uploadRenderedVideo' | 'reportRenderedVideoMissing' | 'getRenderJobsSummary'>>;
   renderer: Pick<StoryRenderer, 'renderJob'>;
   beitragRenderer?: Pick<BeitragRenderer, 'renderJob'>;
   heartbeat?: Pick<HeartbeatReporter, 'report'> & Partial<Pick<HeartbeatReporter, 'playbackChanged'>>;
   liveVideos?: Pick<LiveVideoSync, 'tick'>;
   playlistSync: Pick<PlaylistSyncManager, 'syncFromServer' | 'enforceLocalExpiry'>;
-  statusStore?: Pick<WorkerStatusStore, 'recordHeartbeatOk' | 'recordHeartbeatError' | 'recordJobStarted' | 'recordJobFinished'>;
+  statusStore?: Pick<WorkerStatusStore, 'recordHeartbeatOk' | 'recordHeartbeatError' | 'recordJobStarted' | 'recordJobFinished'>
+    & Partial<Pick<WorkerStatusStore, 'recordJobProgress' | 'recordJobSummary'>>;
   now?: () => Date;
   log?: WorkerLoopLogger;
 }
@@ -67,6 +68,9 @@ export class WorkerLoop {
   private playlistBusy = false;
   private heartbeatBusy = false;
   private archiveBusy = false;
+  private summaryBusy = false;
+  /** A refresh was requested while one was in flight (its answer may predate a finished job). */
+  private summaryAgain = false;
   private readonly liveVideos?: WorkerLoopOptions['liveVideos'];
   private rendering = false;
   /** Set while a live copy is being made; aborting it hands the CPU to a render job. */
@@ -101,8 +105,8 @@ export class WorkerLoop {
         ) {
           return;
         }
-        await this.trackJob(job.storyId, 'instagram_story', () =>
-          this.renderer.renderJob(job as DeviceInstagramStoryRenderJob, this.abort?.signal),
+        await this.trackJob(job.storyId, 'instagram_story', `@${job.channelHandle}`, (onProgress) =>
+          this.renderer.renderJob(job as DeviceInstagramStoryRenderJob, this.abort?.signal, onProgress),
         );
         return;
       }
@@ -111,7 +115,9 @@ export class WorkerLoop {
         return;
       }
       const beitragRenderer = this.beitragRenderer;
-      await this.trackJob(job.beitragId, 'beitrag', () => beitragRenderer.renderJob(job, this.abort?.signal));
+      await this.trackJob(job.beitragId, 'beitrag', job.titel || job.beitragId, (onProgress) =>
+        beitragRenderer.renderJob(job, this.abort?.signal, onProgress),
+      );
     } catch (error) {
       this.log.error(`Render-Tick fehlgeschlagen: ${errorMessage(error)}`);
     } finally {
@@ -120,19 +126,47 @@ export class WorkerLoop {
   }
 
   /** Mirrors a render's start/end into the status file; rethrows so `tickJob` error handling is unchanged. */
-  private async trackJob(id: string, jobType: 'beitrag' | 'instagram_story', run: () => Promise<void>): Promise<void> {
+  private async trackJob(
+    id: string,
+    jobType: 'beitrag' | 'instagram_story',
+    title: string,
+    run: (onProgress: (percent: number) => void) => Promise<void>,
+  ): Promise<void> {
     this.rendering = true;
     this.liveAbort?.abort();
-    this.statusStore?.recordJobStarted(id, jobType);
+    this.statusStore?.recordJobStarted(id, jobType, title);
     try {
-      await run();
+      await run((percent) => this.statusStore?.recordJobProgress?.(id, percent));
     } catch (error) {
       this.statusStore?.recordJobFinished(id, jobType, false, error);
+      await this.refreshJobSummary();
       throw error;
     } finally {
       this.rendering = false;
     }
     this.statusStore?.recordJobFinished(id, jobType, true);
+    await this.refreshJobSummary();
+  }
+
+  /** Mirrors the server's open and failed jobs into the status file; never blocks rendering on errors. */
+  private async refreshJobSummary(): Promise<void> {
+    if (!this.client.getRenderJobsSummary || !this.statusStore?.recordJobSummary) return;
+    if (this.summaryBusy) {
+      this.summaryAgain = true;
+      return;
+    }
+    this.summaryBusy = true;
+    try {
+      do {
+        this.summaryAgain = false;
+        this.statusStore.recordJobSummary(await this.client.getRenderJobsSummary());
+      } while (this.summaryAgain);
+    } catch (error) {
+      if (error instanceof DeviceApiError && error.status === 404) return; // older server
+      this.log.warn(`Job-Übersicht nicht abrufbar: ${errorMessage(error)}`);
+    } finally {
+      this.summaryBusy = false;
+    }
   }
 
   async tickPlaylist(): Promise<void> {
@@ -226,6 +260,8 @@ export class WorkerLoop {
     schedule(() => this.tickPlaylist(), this.config.playlistPollMs);
     schedule(() => this.tickExpiry(), this.config.expiryCheckMs);
     schedule(() => this.tickJob(), this.config.jobPollMs);
+    // Own tick: a long render must not freeze the job overview.
+    schedule(() => this.refreshJobSummary(), this.config.jobPollMs);
     schedule(() => this.tickHeartbeat(), this.config.heartbeatIntervalMs);
     schedule(() => this.tickArchive(), this.config.archivePollMs);
     schedule(() => this.tickStatus(), STATUS_CHECK_MS);

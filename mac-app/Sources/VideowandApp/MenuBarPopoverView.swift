@@ -210,7 +210,7 @@ struct MenuBarPopoverView: View {
 
     private var footer: some View {
         VStack(spacing: 6) {
-            actionButton("Kontroll-Fenster öffnen", systemImage: "macwindow") { menuBar.openMainWindow() }
+            actionButton("Kontroll-Fenster öffnen", systemImage: "macwindow") { menuBar.openMainWindow(tab: .overview) }
             Button {
                 menuBar.quitApp()
             } label: {

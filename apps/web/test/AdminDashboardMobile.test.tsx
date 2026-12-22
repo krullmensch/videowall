@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -12,6 +12,8 @@ import {
 } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
+import { FakeEventSource } from './fakeEventSource';
+import { keyboardDragDown } from './sortableKeyboard';
 import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobile';
 
 vi.mock('../src/api/client', async (importOriginal) => {
@@ -322,7 +324,50 @@ describe('AdminDashboardPage (mobile)', () => {
     expect(api.putQueue).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Fertig' }));
     await waitFor(() => expect(api.putQueue).toHaveBeenCalledTimes(1));
-    expect(api.putQueue).toHaveBeenCalledWith(['b-q2', 'b-q1']);
+    expect(api.putQueue).toHaveBeenCalledWith(['b-q2', 'b-q1'], ['b-q1', 'b-q2']);
+  });
+
+  it('Queue: server events during sort mode are flushed exactly once afterwards', async () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const pause = () => act(() => new Promise<void>((r) => setTimeout(r, 200)));
+    try {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Queue' }));
+      await user.click(await screen.findByRole('button', { name: 'Sortieren' }));
+      vi.mocked(api.getDashboard).mockClear();
+      act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
+      await pause();
+      expect(api.getDashboard).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Abbrechen' }));
+      await pause();
+      expect(api.getDashboard).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Queue: dragging the grip reorders the draft, saved on „Fertig“ and rolled back on error', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.putQueue).mockRejectedValue(new api.ApiError(500, 'Speichern ging schief.'));
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+    await user.click(await screen.findByRole('button', { name: 'Sortieren' }));
+    const grips = screen.getAllByRole('button', { name: / verschieben$/ });
+    const before = grips.map((g) => g.getAttribute('aria-label'));
+    await keyboardDragDown(grips[0]!);
+    expect(api.putQueue).not.toHaveBeenCalled();
+    expect(
+      screen.getAllByRole('button', { name: / verschieben$/ }).map((g) => g.getAttribute('aria-label')),
+    ).toEqual([before[1], before[0]]);
+
+    await user.click(screen.getByRole('button', { name: 'Fertig' }));
+    await waitFor(() => expect(api.putQueue).toHaveBeenCalledWith(['b-q2', 'b-q1'], ['b-q1', 'b-q2']));
+    // Sortiermodus bleibt offen, die gespeicherte Reihenfolge unverändert.
+    await user.click(await screen.findByRole('button', { name: 'Abbrechen' }));
+    expect(screen.getByText('#1').closest('li')).not.toHaveTextContent('Queue-Zwei');
   });
 
   it('keeps the Testbild banner across tabs and ends calibration from it', async () => {

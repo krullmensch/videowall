@@ -154,6 +154,26 @@ export interface AdminPlayerStatusResponse {
   status: PlayerStatus | null;
   online: boolean;
   laufzeitbalken: boolean;
+  /** Missing on older servers. */
+  bezelPx?: number;
+}
+
+export interface DeviceRenderJobSummaryItem {
+  id: string;
+  jobType: 'beitrag' | 'instagram_story';
+  title: string;
+  status: 'geplant' | 'laeuft' | 'fehler';
+  sofortRendern?: boolean;
+  fortschritt?: number;
+  fehler?: string | null;
+  erstelltAm?: string;
+}
+
+export interface DeviceRenderJobsSummaryResponse {
+  renderFensterStart: string;
+  renderFensterEnde: string;
+  queued: DeviceRenderJobSummaryItem[];
+  failed: DeviceRenderJobSummaryItem[];
 }
 
 export interface DeviceBeitragRenderJob {

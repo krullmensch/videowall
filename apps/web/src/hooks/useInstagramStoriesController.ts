@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type SetStateAction } from 'react';
 import type {
   AdminInstagramOverviewResponse,
   InstagramChannel,
@@ -66,6 +66,10 @@ export const SETTING_RANGES: ReadonlyArray<{
   },
 ];
 
+const RENDER_POLL_MS = 5_000;
+/** Ohne Ereignisstrom: neu synchronisierte Stories trotzdem sehen. */
+const DISCONNECTED_POLL_MS = 12_000;
+
 export const ZOOM_ERROR = 'Zoom-Faktor muss zwischen 1,5 und 3,5 liegen.';
 
 export function toDraft(settings: InstagramSettings): SettingsDraft {
@@ -127,6 +131,8 @@ export interface UseInstagramStoriesControllerOptions {
   onError: (message: string | null) => void;
   onNotice: (message: string | null) => void;
   refreshToken?: number;
+  /** `false`, solange der Ereignisstrom fehlt. */
+  sseConnected?: boolean;
 }
 
 export function useInstagramStoriesController({
@@ -135,6 +141,7 @@ export function useInstagramStoriesController({
   onError,
   onNotice,
   refreshToken,
+  sseConnected,
 }: UseInstagramStoriesControllerOptions) {
   const [overview, setOverview] = useState<AdminInstagramOverviewResponse | null>(null);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
@@ -149,38 +156,65 @@ export function useInstagramStoriesController({
   const callbacks = useRef({ onBusyChange, onError, onNotice });
   callbacks.current = { onBusyChange, onError, onNotice };
   const prevRefreshToken = useRef(refreshToken ?? 0);
+  /** Ungespeicherte Einstellungen: stille Neuladungen lassen den Entwurf dann stehen. */
+  const settingsDirtyRef = useRef(false);
+  /** Höchstens ein Abruf läuft, höchstens einer wartet dahinter. */
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const queuedReloadRef = useRef<Promise<void> | null>(null);
+  const overrideRef = useRef<{ channel?: InstagramChannel; settings?: InstagramSettings }>({});
 
+  const editDraft = useCallback((next: SetStateAction<SettingsDraft | null>) => {
+    settingsDirtyRef.current = true;
+    setDraft(next);
+  }, []);
+
+  const applyDraft = useCallback((settings: InstagramSettings) => {
+    setDraft((prev) => (settingsDirtyRef.current && prev ? prev : toDraft(settings)));
+  }, []);
+
+  const fetchOverview = useCallback(async () => {
+    const override = overrideRef.current;
+    overrideRef.current = {};
+    const data = await getInstagramOverview();
+    const channels = override.channel
+      ? data.channels.map((c) => (c.id === override.channel!.id ? override.channel! : c))
+      : data.channels;
+    const settings = override.settings ?? data.settings;
+    setOverview({ ...data, channels, settings });
+    applyDraft(settings);
+  }, [applyDraft]);
+
+  /** Löst auf, sobald ein nach diesem Aufruf gestarteter Abruf angewendet wurde. */
   const load = useCallback(
-    async (override?: { channel?: InstagramChannel; settings?: InstagramSettings }) => {
-      const data = await getInstagramOverview();
-      const channels = override?.channel
-        ? data.channels.map((c) => (c.id === override.channel!.id ? override.channel! : c))
-        : data.channels;
-      const settings = override?.settings ?? data.settings;
-      setOverview({ ...data, channels, settings });
-      setDraft(toDraft(settings));
+    (override?: { channel?: InstagramChannel; settings?: InstagramSettings }): Promise<void> => {
+      Object.assign(overrideRef.current, override);
+      const start = () => {
+        const run: Promise<void> = fetchOverview().finally(() => {
+          if (inFlightRef.current === run) inFlightRef.current = null;
+        });
+        inFlightRef.current = run;
+        return run;
+      };
+      const running = inFlightRef.current;
+      if (!running && !queuedReloadRef.current) return start();
+      queuedReloadRef.current ??= running!
+        .catch(() => undefined)
+        .then(() => {
+          queuedReloadRef.current = null;
+          return start();
+        });
+      return queuedReloadRef.current;
     },
-    [],
+    [fetchOverview],
   );
 
   useEffect(() => {
-    let active = true;
-    getInstagramOverview()
-      .then((data) => {
-        if (!active) return;
-        setOverview(data);
-        setDraft(toDraft(data.settings));
-      })
-      .catch((err) => {
-        if (active)
-          callbacks.current.onError(
-            err instanceof ApiError ? err.message : 'Instagram-Daten konnten nicht geladen werden.',
-          );
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    void load().catch((err) => {
+      callbacks.current.onError(
+        err instanceof ApiError ? err.message : 'Instagram-Daten konnten nicht geladen werden.',
+      );
+    });
+  }, [load]);
 
   useEffect(() => {
     const current = refreshToken ?? 0;
@@ -193,6 +227,22 @@ export function useInstagramStoriesController({
       });
     }
   }, [refreshToken, load]);
+
+  // Rückfall-Polling: während eine Story rendert, und solange der Ereignisstrom fehlt.
+  const rendering = Boolean(
+    overview?.stories.some(
+      (s) => s.status !== 'expired' && (s.renderStatus === 'geplant' || s.renderStatus === 'laeuft'),
+    ),
+  );
+  const fallbackMs = rendering ? RENDER_POLL_MS : sseConnected === false ? DISCONNECTED_POLL_MS : null;
+  useEffect(() => {
+    if (fallbackMs === null) return;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      void load().catch(() => undefined);
+    }, fallbackMs);
+    return () => clearInterval(timer);
+  }, [fallbackMs, load]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 60_000);
@@ -313,6 +363,7 @@ export function useInstagramStoriesController({
     void act(async () => {
       const res = await updateInstagramSettings(body);
       setOverview((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+      settingsDirtyRef.current = false;
       setDraft(toDraft(res.settings));
       await load({ settings: res.settings });
       onNotice('Story-Einstellungen gespeichert.');
@@ -328,7 +379,7 @@ export function useInstagramStoriesController({
     disabled,
     overview,
     draft,
-    setDraft,
+    setDraft: editDraft,
     channels,
     stories,
     newHandle,

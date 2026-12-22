@@ -223,7 +223,7 @@ describe('live preview copies', () => {
     const status = async () => (await t.app.inject({ url: '/api/admin/player/status', headers: { cookie } })).json();
 
     it('ages the reported position by the server time since receipt', async () => {
-      expect(await status()).toEqual({ status: null, online: false, laufzeitbalken: true });
+      expect(await status()).toEqual({ status: null, online: false, laufzeitbalken: true, bezelPx: 99 });
       expect((await beat({ positionAgeMs: 400 })).statusCode).toBe(200);
       current = new Date(current.getTime() + 2000);
       const res = await status();

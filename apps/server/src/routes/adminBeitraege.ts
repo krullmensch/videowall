@@ -10,7 +10,8 @@ import {
 } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
-import { requireAdmin } from '../auth/guards.js';
+import { ADMIN_COOKIE_NAME, requireAdmin } from '../auth/guards.js';
+import { openSseStream } from '../events/eventBus.js';
 import { exportBeitragToArchive } from '../media/archiveExport.js';
 import { purgeArchivedAndRejected } from '../media/cleanupService.js';
 import { LIVE_ID, findLiveVideo, isLiveEligible, isPlayerOnline, playerStatusForClient, pruneLiveVideos } from '../media/liveVideos.js';
@@ -30,6 +31,19 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     ctx.queue.remove(id);
     if (ctx.einstellungen.get().notfallBeitragId === id) ctx.einstellungen.update({ notfallBeitragId: null });
   };
+
+  const notify = (id: string): void => {
+    ctx.events.emitAdmin('dashboard');
+    ctx.events.emitBeitrag(id);
+  };
+
+  app.get('/api/admin/events', { preHandler }, async (request, reply) => {
+    let unsubscribe = (): void => {};
+    const token = request.cookies[ADMIN_COOKIE_NAME]!;
+    const stream = openSseStream(request, reply, () => unsubscribe(), () => ctx.sessions.isValid(token));
+    unsubscribe = ctx.events.subscribeAdmin((scope) => stream.sendEvent('update', { scope }), () => stream.close(), token);
+    return reply;
+  });
 
   app.get('/api/admin/dashboard', { preHandler }, async (): Promise<AdminDashboardResponse> => {
     const playerStatus = playerStatusForClient(ctx);
@@ -75,7 +89,8 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
 
   app.get('/api/admin/player/status', { preHandler }, async (): Promise<AdminPlayerStatusResponse> => {
     const status = playerStatusForClient(ctx);
-    return { status, online: isPlayerOnline(ctx, status), laufzeitbalken: ctx.einstellungen.get().laufzeitbalken };
+    const { laufzeitbalken, bezelPx } = ctx.einstellungen.get();
+    return { status, online: isPlayerOnline(ctx, status), laufzeitbalken, bezelPx };
   });
 
   app.get('/api/admin/live-videos/:id', { preHandler }, async (request, reply) => {
@@ -105,10 +120,15 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (!range.valid) return reply.code(400).send({ error: range.error });
     const updated = ctx.beitraege.updateDraft(id, patch);
     if (!updated) return reply.code(404).send(NOT_FOUND);
+    notify(id);
     return { beitrag: strip(updated) };
   });
 
-  app.post('/api/admin/archiv/cleanup', { preHandler }, async (): Promise<AdminArchiveCleanupResult> => purgeArchivedAndRejected(ctx));
+  app.post('/api/admin/archiv/cleanup', { preHandler }, async (): Promise<AdminArchiveCleanupResult> => {
+    const result = await purgeArchivedAndRejected(ctx);
+    ctx.events.emitAdmin('dashboard');
+    return result;
+  });
 
   app.post('/api/admin/beitraege/:id/freigeben', { preHandler }, async (request, reply) => {
     const { id } = request.params as { id: string };
@@ -117,6 +137,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (existing.status !== 'eingereicht') return reply.code(409).send({ error: 'Beitrag ist nicht eingereicht.' });
     ctx.beitraege.setStatus(id, 'freigegeben');
     const updated = ctx.beitraege.setRenderState(id, { renderStatus: 'geplant', renderFehler: null, renderFortschritt: 0 });
+    notify(id);
     return { beitrag: strip(updated!) };
   });
 
@@ -126,11 +147,14 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     detach(id);
     const beitrag = strip(ctx.beitraege.setStatus(id, 'abgelehnt')!);
     pruneLiveVideos(ctx);
+    notify(id);
     return { beitrag };
   });
 
   app.post('/api/admin/beitraege/neu-rendern', { preHandler }, async () => {
     const count = ctx.beitraege.replanAllApproved();
+    ctx.events.emitAdmin('dashboard');
+    ctx.events.emitAllBeitraege();
     return { count };
   });
 
@@ -141,6 +165,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (existing.status !== 'freigegeben') return reply.code(409).send({ error: 'Beitrag ist nicht freigegeben.' });
     ctx.beitraege.markSofortRendern(id, true);
     const updated = ctx.beitraege.setRenderState(id, { renderStatus: 'geplant', renderFehler: null, renderFortschritt: 0 });
+    notify(id);
     return { beitrag: strip(updated!) };
   });
 
@@ -166,6 +191,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
         await exportBeitragToArchive(ctx, id, { allowWithoutVideo: true });
       }
     }
+    notify(id);
     return { beitrag: strip(ctx.beitraege.findById(id)!) };
   });
 
@@ -186,6 +212,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     } else {
       ctx.beitraege.setArchiveState(id, { archivStatus: 'warte_auf_video', archivFehler: null });
     }
+    notify(id);
     return { beitrag: strip(ctx.beitraege.findById(id)!) };
   });
 
@@ -204,6 +231,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (renderedPath) removeFile(ctx, renderedPath);
     ctx.beitraege.deleteById(id);
     pruneLiveVideos(ctx);
+    notify(id);
     return { ok: true };
   });
 }

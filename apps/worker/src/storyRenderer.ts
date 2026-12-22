@@ -30,7 +30,7 @@ export interface StoryRendererOptions {
   fertigRetryDelaysMs?: number[];
 }
 
-const PROGRESS_REPORT_INTERVAL_MS = 5000;
+const PROGRESS_REPORT_INTERVAL_MS = 1500;
 
 interface StatusBody {
   status: 'laeuft' | 'fertig' | 'fehler';
@@ -70,13 +70,16 @@ export class StoryRenderer {
     this.fertigRetryDelaysMs = options.fertigRetryDelaysMs ?? [1000, 3000];
   }
 
-  async renderJob(job: DeviceInstagramStoryRenderJob, signal?: AbortSignal): Promise<void> {
+  /** `onProgress` receives every ffmpeg progress (0..99), unthrottled, for local telemetry. */
+  async renderJob(job: DeviceInstagramStoryRenderJob, signal?: AbortSignal, onProgress?: (percent: number) => void): Promise<void> {
     const outputPath = join(this.config.mediaDir, `${job.outputId}.mp4`);
     const workDir = join(this.config.mediaDir, '.render-work', job.outputId);
 
     if (Date.parse(job.expiresAt) <= this.now().getTime()) {
-      await this.report(job, { status: 'fehler', fehler: 'Story ist bereits abgelaufen.' });
-      return;
+      const message = 'Story ist bereits abgelaufen.';
+      await this.report(job, { status: 'fehler', fehler: message }, true);
+      // Thrown so the status store records a failure, not a success.
+      throw new Error(message);
     }
 
     let renderDone = false;
@@ -102,6 +105,21 @@ export class StoryRenderer {
 
       let lastProgressAt = 0;
       let progressOpen = true;
+      // One progress request in flight plus the latest pending value. It is awaited before `fertig`/`fehler`,
+      // because a late `laeuft` would revert the finished state.
+      let pendingProgress: number | null = null;
+      let progressSending: Promise<void> | null = null;
+      const sendProgress = (fortschritt: number): void => {
+        pendingProgress = fortschritt;
+        progressSending ??= (async () => {
+          while (pendingProgress !== null) {
+            const next = pendingProgress;
+            pendingProgress = null;
+            await this.report(job, { status: 'laeuft', fortschritt: next }, true);
+          }
+          progressSending = null;
+        })();
+      };
       const rendered = await this.runRender({
         ffmpegBin: this.config.ffmpegBin,
         ffprobeBin: this.config.ffprobeBin,
@@ -115,14 +133,18 @@ export class StoryRenderer {
         signal,
         timeoutMs: this.renderTimeoutMs,
         onProgress: (fraction) => {
-          const nowMs = Date.now();
-          if (!progressOpen || nowMs - lastProgressAt < PROGRESS_REPORT_INTERVAL_MS) return;
+          if (!progressOpen) return;
+          const fortschritt = Math.min(99, Math.round(fraction * 100));
+          onProgress?.(fortschritt);
+          const nowMs = this.now().getTime();
+          if (nowMs - lastProgressAt < PROGRESS_REPORT_INTERVAL_MS) return;
           lastProgressAt = nowMs;
-          void this.report(job, { status: 'laeuft', fortschritt: Math.min(99, Math.round(fraction * 100)) }, true);
+          sendProgress(fortschritt);
         },
+      }).finally(() => {
+        progressOpen = false;
+        return progressSending;
       });
-
-      progressOpen = false;
 
       // Local expiry must be known before the story can show up in a playlist.
       this.expiryStore.record(`${job.outputId}.mp4`, job.expiresAt);

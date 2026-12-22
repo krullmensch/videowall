@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type {
   AdminCleanupResult,
@@ -35,11 +35,15 @@ import {
   formatCleanupSummary,
   type Tab,
 } from '../lib/adminFormat';
+import { subscribeSse } from '../lib/sse';
 
 type Rotations = [MonitorRotation, MonitorRotation, MonitorRotation];
 type DateEdit = { id: string; von: string; bis: string };
 
 const POLL_INTERVAL_MS = 5_000;
+/** Mit verbundenem Ereignisstrom ist Polling nur noch Sicherheitsnetz. */
+const SSE_POLL_INTERVAL_MS = 15_000;
+const SSE_COALESCE_MS = 150;
 
 /**
  * Zustand und Aktionen der Admin-Verwaltung (Auth, Dashboard-Laden, Polling, Entwürfe, Dialoge).
@@ -55,7 +59,18 @@ export function useAdminDashboardController() {
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [mobileSorting, setMobileSorting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Beitrag | null>(null);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [reordering, setReordering] = useState(false);
+  const [sseConnected, setSseConnected] = useState(false);
+  /** true, solange gezogen oder eine optimistische Reihenfolge gespeichert wird. */
+  const reorderingRef = useRef(false);
+  const pendingReloadRef = useRef(false);
+  const blockedRef = useRef(false);
+  /** Ziehen und optimistisches Umsortieren entwerten Antworten, die davor angefragt wurden. */
+  const epochRef = useRef(0);
+  /** Höchstens ein Abruf läuft, höchstens einer wartet dahinter. */
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const queuedReloadRef = useRef<Promise<void> | null>(null);
+  const queuedSilentRef = useRef(true);
   const [refreshKey, setRefreshKey] = useState(0);
   const [instagramRefreshToken, setInstagramRefreshToken] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -87,16 +102,17 @@ export function useAdminDashboardController() {
     setRotations([...e.drehungProMonitor] as Rotations);
   }, []);
 
-  const loadDashboard = useCallback(async (opts?: { silent?: boolean }) => {
+  const fetchDashboard = useCallback(async (silent: boolean) => {
+    const epoch = epochRef.current;
     try {
       const data = await getDashboard();
+      if (epoch !== epochRef.current) return;
       setDashboard(data);
       if (!settingsDirtyRef.current) {
         syncSettings(data);
       }
-      setRefreshKey((k) => k + 1);
       // Hintergrund-Polling darf Fehlermeldungen von Aktionen nicht wegwischen.
-      if (!opts?.silent) setError(null);
+      if (!silent) setError(null);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthState('unauthenticated');
@@ -105,6 +121,31 @@ export function useAdminDashboardController() {
       setError(err instanceof ApiError ? err.message : 'Dashboard konnte nicht geladen werden.');
     }
   }, [syncSettings]);
+
+  /** Löst auf, sobald ein nach diesem Aufruf gestarteter Abruf angewendet wurde. */
+  const loadDashboard = useCallback(
+    (opts?: { silent?: boolean }): Promise<void> => {
+      const start = (silent: boolean) => {
+        const run: Promise<void> = fetchDashboard(silent).finally(() => {
+          if (inFlightRef.current === run) inFlightRef.current = null;
+        });
+        inFlightRef.current = run;
+        return run;
+      };
+      const silent = opts?.silent === true;
+      const running = inFlightRef.current;
+      if (!running && !queuedReloadRef.current) return start(silent);
+      queuedSilentRef.current &&= silent;
+      queuedReloadRef.current ??= running!.then(() => {
+        queuedReloadRef.current = null;
+        const next = queuedSilentRef.current;
+        queuedSilentRef.current = true;
+        return start(next);
+      });
+      return queuedReloadRef.current;
+    },
+    [fetchDashboard],
+  );
 
   useEffect(() => {
     let active = true;
@@ -143,6 +184,71 @@ export function useAdminDashboardController() {
     setSearchParams({}, { replace: true });
   }, [authState, searchParams, setSearchParams]);
 
+  blockedRef.current = eingangPreviewOpen || mobilePreviewOpen || mobileSorting;
+
+  /** Lädt still neu – oder merkt es vor, solange Vorschau, Sortiermodus oder Ziehen aktiv sind. */
+  const reloadWhenIdle = useCallback(() => {
+    if (blockedRef.current || reorderingRef.current) {
+      pendingReloadRef.current = true;
+      return;
+    }
+    pendingReloadRef.current = false;
+    void loadDashboard({ silent: true });
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    if (pendingReloadRef.current) reloadWhenIdle();
+  }, [eingangPreviewOpen, mobilePreviewOpen, mobileSorting, reordering, reloadWhenIdle]);
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return;
+    let dashboardTimer: ReturnType<typeof setTimeout> | undefined;
+    let instagramTimer: ReturnType<typeof setTimeout> | undefined;
+    const queueDashboard = () => {
+      dashboardTimer ??= setTimeout(() => {
+        dashboardTimer = undefined;
+        reloadWhenIdle();
+      }, SSE_COALESCE_MS);
+    };
+    const queueInstagram = () => {
+      instagramTimer ??= setTimeout(() => {
+        instagramTimer = undefined;
+        setInstagramRefreshToken((n) => n + 1);
+      }, SSE_COALESCE_MS);
+    };
+    const unsubscribe = subscribeSse('/api/admin/events', {
+      onStatusChange: setSseConnected,
+      // Beim Verbinden alles nachholen, was ohne Strom verpasst wurde.
+      onOpen: () => {
+        queueDashboard();
+        queueInstagram();
+      },
+      onEvent: (event) => {
+        let scope: unknown;
+        try {
+          scope = (JSON.parse(event.data) as { scope?: unknown }).scope;
+        } catch {
+          return;
+        }
+        if (scope === 'dashboard' || scope === 'all') queueDashboard();
+        if (scope === 'instagram' || scope === 'all') queueInstagram();
+      },
+    });
+    return () => {
+      clearTimeout(dashboardTimer);
+      clearTimeout(instagramTimer);
+      unsubscribe();
+    };
+  }, [authState, reloadWhenIdle]);
+
+  const previousTab = useRef(tab);
+  useEffect(() => {
+    if (previousTab.current === tab) return;
+    previousTab.current = tab;
+    if (authState !== 'authenticated' || !dashboard) return;
+    if (tab === 'uebersicht' || tab === 'archiv') reloadWhenIdle();
+  }, [tab, authState, dashboard, reloadWhenIdle]);
+
   useEffect(() => {
     if (authState !== 'authenticated') return;
     // Kein Polling, solange eine Vorschau offen ist oder mobil umsortiert wird:
@@ -151,10 +257,11 @@ export function useAdminDashboardController() {
     const timer = setInterval(() => {
       // Im Hintergrund-Tab nicht pollen (spart Akku und Traffic).
       if (typeof document !== 'undefined' && document.hidden === true) return;
+      if (reorderingRef.current) return;
       void loadDashboard({ silent: true });
-    }, POLL_INTERVAL_MS);
+    }, sseConnected ? SSE_POLL_INTERVAL_MS : POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [authState, tab, eingangPreviewOpen, mobilePreviewOpen, mobileSorting, loadDashboard]);
+  }, [authState, tab, eingangPreviewOpen, mobilePreviewOpen, mobileSorting, sseConnected, loadDashboard]);
 
   // Ersten Eingang automatisch selektieren, falls aktuell keiner gültig ausgewählt ist
   useEffect(() => {
@@ -222,25 +329,63 @@ export function useAdminDashboardController() {
     settingsDirtyRef.current = true;
   };
 
+  const setReorderingActive = (active: boolean) => {
+    reorderingRef.current = active;
+    setReordering(active);
+  };
+
+  /** Während des Ziehens nicht neu laden; auch bereits laufende Antworten verfallen. */
+  const setQueueDragging = (dragging: boolean) => {
+    if (dragging) {
+      epochRef.current += 1;
+      pendingReloadRef.current = true;
+    }
+    setReorderingActive(dragging);
+  };
+
+  /** Sortiert die Warteschlange sofort um und speichert in EINEM `putQueue`; bei Fehler zurück. */
+  /** `knownIds`: Stand, auf dem die neue Reihenfolge beruht (Standard: die geladene Schlange). */
+  const handleReorderIds = async (orderedIds: string[], knownIds?: string[]): Promise<boolean> => {
+    if (!dashboard) return false;
+    const previous = dashboard.queue;
+    const byId = new Map(previous.map((q) => [q.beitrag.id, q]));
+    const next = orderedIds.flatMap((id) => byId.get(id) ?? []).map((q, position) => ({ ...q, position }));
+    setReorderingActive(true);
+    epochRef.current += 1;
+    setDashboard((cur) => (cur ? { ...cur, queue: next } : cur));
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    let ok = false;
+    try {
+      await putQueue(orderedIds, knownIds ?? previous.map((q) => q.beitrag.id));
+      // Der folgende Abruf deckt alles bis hierher Vorgemerkte ab.
+      pendingReloadRef.current = false;
+      await loadDashboard({ silent: true });
+      setNotice('Warteschlange aktualisiert.');
+      ok = true;
+    } catch (err) {
+      epochRef.current += 1;
+      pendingReloadRef.current = true;
+      setDashboard((cur) => (cur ? { ...cur, queue: previous } : cur));
+      setError(err instanceof ApiError ? err.message : 'Aktion fehlgeschlagen.');
+    } finally {
+      setReorderingActive(false);
+      setBusy(false);
+    }
+    return ok;
+  };
+
   const handleReorder = async (fromIdx: number, toIdx: number): Promise<boolean> => {
     if (!dashboard || fromIdx === toIdx || toIdx < 0 || toIdx >= dashboard.queue.length) return false;
     const ids = dashboard.queue.map((q) => q.beitrag.id);
     const [moved] = ids.splice(fromIdx, 1);
     ids.splice(toIdx, 0, moved);
-    return runAction(() => putQueue(ids), 'Warteschlange aktualisiert.');
+    return handleReorderIds(ids);
   };
 
-  /** Übernimmt eine komplett neu sortierte Warteschlange in EINEM `putQueue`-Aufruf. */
-  const handleReorderBatch = (orderedIds: string[]): Promise<boolean> =>
-    runAction(() => putQueue(orderedIds), 'Warteschlange aktualisiert.');
-
-  const handleDropOnQueue = (targetIdx: number) => (e: DragEvent) => {
-    e.preventDefault();
-    if (dragIndex !== null && dragIndex !== targetIdx) {
-      void handleReorder(dragIndex, targetIdx);
-    }
-    setDragIndex(null);
-  };
+  /** Sortiermodus (mobil): übernimmt die komplett neu sortierte Warteschlange. */
+  const handleReorderBatch = handleReorderIds;
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
@@ -339,6 +484,8 @@ export function useAdminDashboardController() {
     );
 
   const handleRefresh = async (): Promise<void> => {
+    // Nur dieser ausdrückliche Klick lädt Vorschaubild und gescheitertes Video neu.
+    setRefreshKey((k) => k + 1);
     const loading = loadDashboard();
     if (tab === 'instagram') setInstagramRefreshToken((n) => n + 1);
     await loading;
@@ -385,14 +532,14 @@ export function useAdminDashboardController() {
     setNotice,
     cleanupResult,
     instagramRefreshToken,
+    sseConnected,
     // Dialoge
     deleteTarget,
     setDeleteTarget,
     confirmArchiveCleanupOpen,
     setConfirmArchiveCleanupOpen,
     // Drag & Drop / Entwürfe
-    dragIndex,
-    setDragIndex,
+    setQueueDragging,
     eingangDatesDraft,
     setEingangDatesDraft,
     editingDateItem,
@@ -416,7 +563,7 @@ export function useAdminDashboardController() {
     runAction,
     handleReorder,
     handleReorderBatch,
-    handleDropOnQueue,
+    handleReorderIds,
     handleSaveSettings,
     handleSavePartialSettings,
     handleApprove,

@@ -113,8 +113,11 @@ export function resolveDrop(
   return best;
 }
 
+/** Feste Einrastpunkte: Anfang und die 1-Minuten-Grenze. */
+export const FIXED_SNAP_POINTS = [0, 60] as const;
+
 export function collectSnapPoints(clips: readonly Clip[], excludeId: string | null, playhead: number): number[] {
-  const points = new Set<number>([0, ms(playhead)]);
+  const points = new Set<number>([...FIXED_SNAP_POINTS, ms(playhead)]);
   for (const c of clips) {
     if (c.id === excludeId) continue;
     points.add(ms(c.start));

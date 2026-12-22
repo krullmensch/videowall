@@ -6,12 +6,12 @@ struct LogsView: View {
     let appState: AppState
 
     var body: some View {
-        LogFeedPanel(appState: appState, initialSource: .all, showsActions: true)
+        LogFeedPanel(appState: appState)
             .padding(20)
     }
 }
 
-// MARK: - Shared log feed (LogsView + InstallerView)
+// MARK: - Log feed
 
 enum LogDetailLevel: String, CaseIterable, Identifiable {
     case compact, detail
@@ -65,24 +65,16 @@ enum LogFilter {
     }
 }
 
-/// Filter bar + feed. Used full-size in `LogsView` and with a fixed height inside `InstallerView`.
+/// Filter bar + feed.
 struct LogFeedPanel: View {
-    let appState: AppState
-    var showsActions: Bool
-    var feedHeight: CGFloat?
+    @Bindable var appState: AppState
 
     @State private var level: LogDetailLevel = .compact
-    @State private var source: LogSourceFilter
     @State private var query = ""
     @State private var autoScroll = true
     @State private var copiedDiagnostics = false
 
-    init(appState: AppState, initialSource: LogSourceFilter, showsActions: Bool, feedHeight: CGFloat? = nil) {
-        self.appState = appState
-        self.showsActions = showsActions
-        self.feedHeight = feedHeight
-        _source = State(initialValue: initialSource)
-    }
+    private var source: LogSourceFilter { appState.preferredLogSource }
 
     var body: some View {
         let base = level == .compact ? appState.compactLogs : appState.rawLogs
@@ -90,13 +82,12 @@ struct LogFeedPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             controls
             LogFeedView(entries: entries, detail: level == .detail, autoScroll: $autoScroll)
-                .frame(height: feedHeight)
-                .frame(maxHeight: feedHeight == nil ? .infinity : nil)
+                .frame(maxHeight: .infinity)
             footer(shown: entries.count, total: base.count)
         }
     }
 
-    /// One row when there is room, otherwise filters and actions on two rows (installer card, narrow windows).
+    /// One row when there is room, otherwise filters and actions on two rows (narrow windows).
     private var controls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
@@ -124,7 +115,7 @@ struct LogFeedPanel: View {
         .labelsHidden()
         .fixedSize()
 
-        Picker("Quelle", selection: $source) {
+        Picker("Quelle", selection: $appState.preferredLogSource) {
             ForEach(LogSourceFilter.allCases) { Text($0.title).tag($0) }
         }
         .labelsHidden()
@@ -155,24 +146,22 @@ struct LogFeedPanel: View {
         .toggleStyle(.button)
         .help("Folgt neuen Zeilen; pausiert beim Hochscrollen")
 
-        if showsActions {
-            Button {
-                appState.copyDiagnosticsToClipboard()
-                copiedDiagnostics = true
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_800_000_000)
-                    copiedDiagnostics = false
-                }
-            } label: {
-                Label(copiedDiagnostics ? "Kopiert" : "Diagnose kopieren",
-                      systemImage: copiedDiagnostics ? "checkmark" : "doc.on.clipboard")
+        Button {
+            appState.copyDiagnosticsToClipboard()
+            copiedDiagnostics = true
+            Task {
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                copiedDiagnostics = false
             }
-            .help("Systeminfos und Detail-Log (Token-redigiert) in die Zwischenablage")
-            Button {
-                appState.openLogsInFinder(source.logSource)
-            } label: {
-                Label("Im Finder öffnen", systemImage: "folder")
-            }
+        } label: {
+            Label(copiedDiagnostics ? "Kopiert" : "Diagnose kopieren",
+                  systemImage: copiedDiagnostics ? "checkmark" : "doc.on.clipboard")
+        }
+        .help("Systeminfos und Detail-Log (Token-redigiert) in die Zwischenablage")
+        Button {
+            appState.openLogsInFinder(source.logSource)
+        } label: {
+            Label("Im Finder öffnen", systemImage: "folder")
         }
     }
 

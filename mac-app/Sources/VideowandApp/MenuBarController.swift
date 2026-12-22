@@ -68,9 +68,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     // MARK: - Window ↔ menu bar
 
-    /// Shows the dock icon and the main window (created on first use), optionally on a given tab.
-    func openMainWindow(tab: SidebarTab? = nil) {
-        if let tab { appState.selectedTab = tab }
+    /// Shows the dock icon and the main window (created on first use), optionally on a tab or with the settings.
+    func openMainWindow(tab: MainTab? = nil, openSettings: Bool = false) {
+        if let tab {
+            appState.closeSheets()
+            appState.selectedTab = tab
+        }
+        if openSettings { appState.openSettings() }
         if popover.isShown { popover.performClose(nil) }
         NSApp.setActivationPolicy(.regular)
         let window = mainWindow ?? makeMainWindow()
@@ -83,6 +87,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     /// Hides the window and the Dock icon; only the status item stays.
     func moveToMenuBar() {
+        appState.closeSheets()
+        if let window = mainWindow, let sheet = window.attachedSheet { window.endSheet(sheet) }
         mainWindow?.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
         updateForegroundState()
@@ -91,7 +97,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSWindowDelegate
     /// Quits only the control app; the `wall-player` / `wall-worker` LaunchAgents keep running.
     func quitApp() {
         if popover.isShown { popover.performClose(nil) }
-        NSApp.terminate(nil)
+        AppRelauncher.terminate()
     }
 
     /// Starts the freshly built bundle and quits this instance (refused while an installation runs).
@@ -202,7 +208,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSWindowDelegate
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.delegate = self
-        window.setContentSize(NSSize(width: 1080, height: 720))
+        window.setContentSize(NSSize(width: 1040, height: 800))
         window.center()
         window.setFrameAutosaveName("VideowandMainWindow")
         return window
@@ -241,8 +247,14 @@ enum AppRelauncher {
         } catch {
             return "Hilfsprozess konnte nicht gestartet werden: \(error.localizedDescription)"
         }
-        NSApp.terminate(nil)
+        terminate()
         return nil
+    }
+
+    /// An open settings or installer sheet must not block quitting from a button.
+    static func terminate() {
+        NSApp.windows.forEach { $0.preventsApplicationTerminationWhenModal = false }
+        NSApp.terminate(nil)
     }
 }
 

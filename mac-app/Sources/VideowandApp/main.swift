@@ -104,11 +104,11 @@ struct VideowandGUIApp: App {
     }
 
     var body: some Scene {
-        // A scene is required; the real window lives in `MenuBarController`. "Einstellungen …" opens that tab.
+        // A scene is required; the real window lives in `MenuBarController`. "Einstellungen …" opens that sheet.
         Settings { EmptyView() }
             .commands {
                 CommandGroup(replacing: .appSettings) {
-                    Button("Einstellungen …") { menuBar.openMainWindow(tab: .settings) }
+                    Button("Einstellungen …") { menuBar.openMainWindow(openSettings: true) }
                         .keyboardShortcut(",", modifiers: .command)
                 }
                 CommandGroup(replacing: .newItem) {}

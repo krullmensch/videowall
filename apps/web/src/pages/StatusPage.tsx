@@ -44,6 +44,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { usePlayback } from '../hooks/usePlayback';
 import { useStudioController } from '../hooks/useStudioController';
 import { useUploadQueue } from '../hooks/useUploadQueue';
+import { subscribeSse } from '../lib/sse';
 import { cn, ui } from '../lib/ui';
 import { deleteClips } from '../lib/timelineOps';
 
@@ -200,27 +201,42 @@ export function StatusPage() {
     }
   }, [reloadFromServer, setError]);
 
-  // Auto-refresh the render status while an approved contribution is being rendered.
+  // Instant updates for the status view; drafts are edited locally and never reloaded.
   const pollStatus = beitrag?.status;
   const pollRenderStatus = beitrag?.renderStatus;
+  const liveUpdates = Boolean(id) && pollStatus !== undefined && pollStatus !== 'entwurf';
+  const sseConnectedRef = useRef(false);
+  useEffect(() => {
+    if (!id || !liveUpdates) return;
+    const reload = () => void reloadBeitrag(id).catch(() => undefined);
+    return subscribeSse(`/api/beitraege/${encodeURIComponent(id)}/events`, {
+      onEvent: reload,
+      onOpen: reload,
+      onStatusChange: (connected) => {
+        sseConnectedRef.current = connected;
+      },
+    });
+  }, [id, liveUpdates, reloadBeitrag]);
+
+  // Fallback poll while the review or the rendering is still pending.
+  const awaiting =
+    pollStatus === 'eingereicht' ||
+    (pollStatus === 'freigegeben' && pollRenderStatus !== 'fertig' && pollRenderStatus !== 'fehler');
   const pollCountRef = useRef(0);
   useEffect(() => {
     pollCountRef.current = 0;
-  }, [id]);
+  }, [id, pollStatus]);
   useEffect(() => {
-    if (!id || pollStatus !== 'freigegeben') return;
-    if (pollRenderStatus !== 'geplant' && pollRenderStatus !== 'laeuft') return;
+    if (!id || !awaiting) return;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      if (pollCountRef.current >= RENDER_POLL_MAX) {
-        window.clearInterval(timer);
-        return;
-      }
+      // The cap only applies while the event stream can still report the change.
+      if (pollCountRef.current >= RENDER_POLL_MAX && sseConnectedRef.current) return;
       pollCountRef.current += 1;
       void reloadBeitrag(id).catch(() => undefined);
     }, RENDER_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [id, pollStatus, pollRenderStatus, reloadBeitrag]);
+  }, [id, awaiting, pollStatus, reloadBeitrag]);
 
   const isDraft = beitrag?.status === 'entwurf';
   // Hook muss vor allen frühen Returns stehen; treibt die Vorschau nach dem Einreichen

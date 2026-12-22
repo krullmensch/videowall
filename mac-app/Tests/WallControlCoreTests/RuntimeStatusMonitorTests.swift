@@ -398,4 +398,84 @@ final class RuntimeStatusMonitorTests: XCTestCase {
         XCTAssertEqual(try updatedAt(modifiedAfter: -3), stamp)
     }
 
+    // MARK: - Render jobs and bezel
+
+    func testDecodesRichRenderJobTelemetry() async throws {
+        try writeJSON([
+            "updatedAt": iso(clock.value), "serverReachable": true,
+            "activeJob": ["id": "b1", "jobType": "beitrag", "title": "Mein Beitrag",
+                          "startedAt": iso(clock.value), "progress": 42],
+            "recentJobs": [["id": "b0", "jobType": "beitrag", "title": "Alter Beitrag",
+                            "finishedAt": iso(clock.value), "ok": true, "error": NSNull()]],
+            "queuedJobs": [["id": "b2", "jobType": "beitrag", "title": "Nächster Beitrag", "status": "geplant",
+                            "sofortRendern": true, "fortschritt": 0, "fehler": NSNull()]],
+            "failedJobs": [["id": "b3", "jobType": "instagram_story", "title": "@hsbi", "status": "fehler",
+                            "fortschritt": 0, "fehler": "ffmpeg error"]],
+            "renderWindow": ["start": "01:00", "end": "06:00"],
+        ], to: ".worker-status.json")
+
+        let snapshot = await makeMonitor().refreshOnce()
+        let worker = try XCTUnwrap(snapshot.worker)
+
+        XCTAssertEqual(worker.activeJob?.title, "Mein Beitrag")
+        XCTAssertEqual(worker.activeJob?.progress, 42)
+        XCTAssertNotNil(worker.activeJob?.startedAt)
+        XCTAssertEqual(worker.activeJobDescription, "Mein Beitrag")
+        XCTAssertEqual(worker.queuedJobs.map(\.title), ["Nächster Beitrag"])
+        XCTAssertEqual(worker.queuedJobs.first?.sofortRendern, true)
+        XCTAssertEqual(worker.failedJobs.first?.jobType, .instagramStory)
+        XCTAssertEqual(worker.failedJobs.first?.error, "ffmpeg error")
+        XCTAssertEqual(worker.recentJobs.map(\.id), ["b0"])
+        XCTAssertEqual(worker.renderWindow, "01:00–06:00")
+    }
+
+    func testLegacyWorkerStatusFallsBackToDefaults() async throws {
+        try writeWorkerStatus(lastCompleted: ["id": "b0", "jobType": "beitrag",
+                                              "finishedAt": iso(clock.value), "ok": false])
+
+        let snapshot = await makeMonitor().refreshOnce()
+        let worker = try XCTUnwrap(snapshot.worker)
+
+        XCTAssertNil(worker.activeJob)
+        XCTAssertEqual(worker.queuedJobs, [])
+        XCTAssertEqual(worker.failedJobs, [])
+        XCTAssertNil(worker.renderWindow)
+        XCTAssertEqual(worker.recentJobs.count, 1)
+        XCTAssertEqual(worker.recentJobs.first?.title, "b0")
+        XCTAssertEqual(worker.recentJobs.first?.ok, false)
+        XCTAssertNil(worker.recentJobs.first?.error)
+    }
+
+    func testRedactsTokensInJobTitlesAndErrors() async throws {
+        let secret = "tok-1234567890-secret"
+        try writeJSON([
+            "updatedAt": iso(clock.value),
+            "activeJob": ["id": "a", "jobType": "beitrag", "title": "Titel \(secret)"],
+            "queuedJobs": [["id": secret, "jobType": "beitrag"]],
+            "failedJobs": [["id": "f", "title": "x \(secret)", "fehler": "HTTP 401 \(secret)"]],
+            "recentJobs": [["id": "r", "title": secret, "ok": false, "error": "bad \(secret)"]],
+        ], to: ".worker-status.json")
+
+        let snapshot = await makeMonitor(redactor: SecretRedactor(secrets: [secret])).refreshOnce()
+        let worker = try XCTUnwrap(snapshot.worker)
+
+        XCTAssertFalse(String(describing: worker).contains(secret))
+        XCTAssertEqual(worker.queuedJobs.first?.title, SecretRedactor.placeholder)
+    }
+
+    func testReadsAndClampsBezelFromPlaylist() async throws {
+        let monitor = makeMonitor()
+        var snapshot = await monitor.refreshOnce()
+        XCTAssertEqual(snapshot.bezelPx, 99, "no playlist.json")
+
+        for (stored, expected) in [(120, 120), (0, 0), (-5, 0), (9000, 500)] {
+            try writeJSON(["items": [], "calibration": ["bezelPx": stored]], to: "playlist.json")
+            snapshot = await monitor.refreshOnce()
+            XCTAssertEqual(snapshot.bezelPx, expected)
+        }
+
+        try writeJSON(["items": []], to: "playlist.json")
+        snapshot = await monitor.refreshOnce()
+        XCTAssertEqual(snapshot.bezelPx, 99)
+    }
 }

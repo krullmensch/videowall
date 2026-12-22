@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatAbspielzeitraum } from '@videowand/shared';
 import type { Beitrag } from '@videowand/shared';
 import {
@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   Calendar,
+  Drag,
   FastArrowUp,
   MoreHoriz,
   NavArrowRight,
@@ -17,6 +18,9 @@ import {
   Trash,
   WarningTriangle,
 } from 'iconoir-react';
+import { KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { SortableQueueList } from '../SortableQueueList';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import { deriveDashboardView, formatClock, pipelineStatus, renderPlanText } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
@@ -103,12 +107,20 @@ function PipelineMeta({
 export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   const [sorting, setSorting] = useState(false);
   const [draftOrder, setDraftOrder] = useState<string[]>([]);
+  /** Queue as it was when sort mode began; the draft is based on it. */
+  const initialOrderRef = useRef<string[]>([]);
   const [actionTarget, setActionTarget] = useState<Beitrag | null>(null);
   const [dateTarget, setDateTarget] = useState<Beitrag | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
   const [rerenderAllOpen, setRerenderAllOpen] = useState(false);
   // `null` = follow the default (expanded only when the queue is empty).
   const [notInQueueOpen, setNotInQueueOpen] = useState<boolean | null>(null);
+
+  const sortSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 80, tolerance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   // Pause the 5 s dashboard polling while reordering.
   useEffect(() => {
@@ -129,7 +141,8 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   const notInQueueExpanded = notInQueueOpen ?? queueItems.length === 0;
 
   const enterSort = () => {
-    setDraftOrder(queueItems.map((q) => q.beitrag.id));
+    initialOrderRef.current = queueItems.map((q) => q.beitrag.id);
+    setDraftOrder(initialOrderRef.current);
     setSorting(true);
   };
 
@@ -155,7 +168,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   };
 
   const finishSort = async () => {
-    const ok = await controller.handleReorderBatch(draftOrder);
+    const ok = await controller.handleReorderBatch(draftOrder, initialOrderRef.current);
     if (ok) setSorting(false);
   };
 
@@ -255,16 +268,32 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
       {sorting ? (
         <>
           <p className="text-[12px] leading-snug text-zinc-500">
-            Reihenfolge mit den Pfeilen anpassen. Gespeichert wird erst mit „Fertig“.
+            Reihenfolge am Griff ziehen oder mit den Pfeilen anpassen. Gespeichert wird erst mit „Fertig“.
           </p>
-          <ol className="flex flex-col gap-2.5" aria-label="Wiedergabe-Reihenfolge">
-            {draftOrder.map((id, index) => {
+          <SortableQueueList
+            ids={draftOrder.filter((id) => queueItems.some((q) => q.beitrag.id === id))}
+            sensors={sortSensors}
+            isDisabled={() => controller.busy}
+            onReorder={setDraftOrder}
+            label="Wiedergabe-Reihenfolge"
+            getLabel={(id) => queueItems.find((q) => q.beitrag.id === id)?.beitrag.titel ?? 'Beitrag'}
+            className="flex flex-col gap-2.5"
+            itemClassName={cn(adminMobileUi.card, 'flex flex-col gap-2')}
+            renderItem={(id, index, handle, lifted) => {
               const b = queueItems.find((q) => q.beitrag.id === id)?.beitrag;
               if (!b) return null;
               return (
-                <li key={b.id} className={cn(adminMobileUi.card, 'flex flex-col gap-2')}>
-                  <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 w-7 shrink-0 font-mono text-[13px] font-semibold tabular-nums text-zinc-400">
+                <>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      {...handle}
+                      aria-label={`${b.titel} verschieben`}
+                      className="flex size-11 min-h-[44px] min-w-[44px] shrink-0 cursor-grab touch-none select-none items-center justify-center rounded-lg text-zinc-500 active:cursor-grabbing active:bg-white/[0.06] [-webkit-touch-callout:none]"
+                    >
+                      <Drag className="size-5" aria-hidden="true" />
+                    </button>
+                    <span className="w-7 shrink-0 font-mono text-[13px] font-semibold tabular-nums text-zinc-400">
                       {index + 1}.
                     </span>
                     <div className="min-w-0 flex-1">
@@ -274,42 +303,44 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      aria-label={`${b.titel} ganz nach oben`}
-                      title="Ganz nach oben"
-                      disabled={index === 0}
-                      onClick={() => moveToTop(index)}
-                      className={adminMobileUi.btnIcon}
-                    >
-                      <FastArrowUp className="size-4" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`${b.titel} nach oben`}
-                      title="Nach oben"
-                      disabled={index === 0}
-                      onClick={() => moveBy(index, -1)}
-                      className={adminMobileUi.btnIcon}
-                    >
-                      <ArrowUp className="size-4" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`${b.titel} nach unten`}
-                      title="Nach unten"
-                      disabled={index === draftOrder.length - 1}
-                      onClick={() => moveBy(index, 1)}
-                      className={adminMobileUi.btnIcon}
-                    >
-                      <ArrowDown className="size-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                </li>
+                  {!lifted && (
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`${b.titel} ganz nach oben`}
+                        title="Ganz nach oben"
+                        disabled={index === 0}
+                        onClick={() => moveToTop(index)}
+                        className={adminMobileUi.btnIcon}
+                      >
+                        <FastArrowUp className="size-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${b.titel} nach oben`}
+                        title="Nach oben"
+                        disabled={index === 0}
+                        onClick={() => moveBy(index, -1)}
+                        className={adminMobileUi.btnIcon}
+                      >
+                        <ArrowUp className="size-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${b.titel} nach unten`}
+                        title="Nach unten"
+                        disabled={index === draftOrder.length - 1}
+                        onClick={() => moveBy(index, 1)}
+                        className={adminMobileUi.btnIcon}
+                      >
+                        <ArrowDown className="size-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </>
               );
-            })}
-          </ol>
+            }}
+          />
 
           <div className="sticky bottom-0 z-10 mt-1 border-t border-white/10 bg-[#09090b]/95 px-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-sm">
             <div className="grid grid-cols-2 gap-2.5">

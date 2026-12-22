@@ -10,27 +10,16 @@ enum LaunchConfiguration {
     static var repoPathOverride: String?
 }
 
-/// The four content areas of the main window.
-enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
-    case status, installer, logs, settings
+/// The two content areas of the main window.
+enum MainTab: String, CaseIterable, Identifiable, Sendable {
+    case overview, logs
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .status: return "Status"
-        case .installer: return "Installation / Update"
+        case .overview: return "Übersicht"
         case .logs: return "Logs"
-        case .settings: return "Einstellungen"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .status: return "gauge.with.dots.needle.33percent"
-        case .installer: return "shippingbox"
-        case .logs: return "text.alignleft"
-        case .settings: return "gearshape"
         }
     }
 }
@@ -106,12 +95,16 @@ final class AppState {
 
     // MARK: Navigation & status
 
-    var selectedTab: SidebarTab
+    var selectedTab: MainTab = .overview
+    var showSettingsSheet = false
+    var showInstallerSheet = false
+    /// Nothing installed yet: the guided installation takes the place of the overview.
+    var isInitialSetup: Bool
+    /// Source filter of the log view, also set when another view jumps there.
+    var preferredLogSource: LogSourceFilter = .all
     var snapshot: RuntimeSnapshot
     /// `false` until the first real poll arrived (`snapshot` is a placeholder before).
     private(set) var hasLiveSnapshot = false
-    /// When the last real poll arrived (for "zuletzt aktualisiert vor …").
-    private(set) var lastSnapshotAt: Date?
     private(set) var isForegroundActive = false
     /// Labels with a restart/stop in flight.
     private(set) var serviceActionsInProgress: Set<String> = []
@@ -125,9 +118,7 @@ final class AppState {
     private(set) var isCheckingPrerequisites = false
     private(set) var lastInstallOutcome: InstallOutcome?
     private(set) var appRestartRecommended = false
-    /// Fields of the next install/update run; prefilled from `worker.env` / `config.json`, so an update never
-    /// replaces the stored encoder or monitor rotations by omission.
-    var installRequest: InstallRequest
+    var runGitPullBeforeUpdate = false
 
     // MARK: Logs (mirrors of `LogEngine`, already redacted; raw is capped at `LogEngine.maxRawEntries`)
 
@@ -238,10 +229,6 @@ final class AppState {
         }
         self.repoPath = repo
 
-        let request = InstallRequest.prefilled(repoURL: URL(fileURLWithPath: repo, isDirectory: true),
-                                               configStore: configStore,
-                                               enableMenuBarAutostart: settings.launchAtLoginInMenuBar)
-        self.installRequest = request
         let draft = Self.loadDraft(configStore, fallbackMediaDir: paths.mediaDirectory.path)
         self.configurationDraft = draft.draft
         self.savedConfiguration = draft.draft
@@ -256,9 +243,9 @@ final class AppState {
             paths.launchAgentsDirectory.appendingPathComponent("\(ControlPaths.playerLabel).plist"),
             paths.launchAgentsDirectory.appendingPathComponent("\(ControlPaths.workerLabel).plist"),
         ]
-        self.selectedTab = installedMarkers.contains { fm.fileExists(atPath: $0.path) } ? .status : .installer
+        self.isInitialSetup = !installedMarkers.contains { fm.fileExists(atPath: $0.path) }
 
-        registerSecret(request.deviceToken)
+        registerSecret(draft.draft.deviceToken)
     }
 
     // MARK: - Lifecycle
@@ -274,7 +261,7 @@ final class AppState {
         }
         startLogSync()
         refreshStatusNow()
-        if selectedTab == .installer { recheckPrerequisites() }
+        if isInitialSetup { recheckPrerequisites() }
     }
 
     /// Stops background work (app termination). LaunchAgents keep running.
@@ -314,6 +301,29 @@ final class AppState {
     var hasUnsavedConfiguration: Bool { configurationDraft != savedConfiguration }
 
     func dismissNotice() { notice = nil }
+
+    // MARK: - Navigation
+
+    func openLogs(source: LogSourceFilter = .all) {
+        preferredLogSource = source
+        closeSheets()
+        selectedTab = .logs
+    }
+
+    func openSettings() {
+        showInstallerSheet = false
+        showSettingsSheet = true
+    }
+
+    func closeSheets() {
+        showInstallerSheet = false
+        showSettingsSheet = false
+    }
+
+    func finishInitialSetup() {
+        isInitialSetup = false
+        selectedTab = .overview
+    }
 
     // MARK: - Status & services
 
@@ -407,20 +417,6 @@ final class AppState {
         installTask?.cancel()
     }
 
-    /// Reloads the installer fields from disk (e.g. after the configuration was saved elsewhere).
-    func reloadInstallRequest() {
-        let current = installRequest
-        var fresh = InstallRequest.prefilled(repoURL: URL(fileURLWithPath: repoPath, isDirectory: true),
-                                             configStore: configStore)
-        fresh.runGitPull = current.runGitPull
-        fresh.forcePnpmInstall = current.forcePnpmInstall
-        fresh.skipConnectionTest = current.skipConnectionTest
-        fresh.requireNDI = current.requireNDI
-        fresh.enableMenuBarAutostart = current.enableMenuBarAutostart
-        installRequest = fresh
-        registerSecret(fresh.deviceToken)
-    }
-
     private func startPipeline(resumeFrom step: StepID?) {
         guard !isInstalling else { return }
         guard !repoPath.isEmpty, Self.isDirectory(repoPath) else {
@@ -428,18 +424,21 @@ final class AppState {
                                message: "Bitte in den Einstellungen den Pfad zum Videowand-Repo angeben.")
             return
         }
-        var request = installRequest
-        request.repoURL = URL(fileURLWithPath: repoPath, isDirectory: true)
-        request.serverURL = request.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        request.deviceToken = request.deviceToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        request.mediaDir = request.mediaDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        installRequest = request
+        // The stored configuration is the single source: save pending edits, then build the request from it.
+        if hasUnsavedConfiguration || configurationLoadFailed {
+            guard saveConfiguration() else { return }
+        }
+        let request = InstallRequest(
+            repoURL: URL(fileURLWithPath: repoPath, isDirectory: true),
+            serverURL: configurationDraft.serverURL, deviceToken: configurationDraft.deviceToken,
+            mediaDir: configurationDraft.mediaDir, encoder: configurationDraft.encoder,
+            rotations: configurationDraft.rotations, runGitPull: runGitPullBeforeUpdate,
+            enableMenuBarAutostart: launchAtLoginInMenuBar)
         // Secrets first: nothing is logged before the token is masked.
         registerSecret(request.deviceToken)
 
         isInstalling = true
         lastInstallOutcome = nil
-        selectedTab = .installer
         let pipeline = self.pipeline
         installTask = Task {
             let outcome: InstallOutcome
@@ -448,11 +447,11 @@ final class AppState {
             } else {
                 outcome = await pipeline.run(request: request)
             }
-            self.finishInstallation(outcome)
+            self.finishInstallation(outcome, request: request)
         }
     }
 
-    private func finishInstallation(_ outcome: InstallOutcome) {
+    private func finishInstallation(_ outcome: InstallOutcome, request: InstallRequest) {
         installTask = nil
         isInstalling = false
         lastInstallOutcome = outcome
@@ -461,19 +460,20 @@ final class AppState {
         // The pipeline replaced LogEngine's redactor with its own; restore the cumulative one.
         applyRedactor()
         if outcome.overallSuccess {
-            reloadInstallRequest()
             reloadConfigurationFromDisk()
             // The pipeline wrote the autostart LaunchAgent; remember the choice like the Settings toggle does.
-            if installRequest.enableMenuBarAutostart, !launchAtLoginInMenuBar,
+            if request.enableMenuBarAutostart, !launchAtLoginInMenuBar,
                updateControlSettings({ $0.launchAtLoginInMenuBar = true }) {
                 launchAtLoginInMenuBar = true
             }
             settingsNeedServiceRestart = false
             connectionTestResult = nil
+            // Warnings and cleanup commands stay on screen until "Zur Übersicht".
+            if isInitialSetup, !outcome.hasWarnings, outcome.legacyCleanupCommand == nil { isInitialSetup = false }
         } else if let configStep = steps.first(where: { $0.id == .configuration }),
                   configStep.state == .succeeded || configStep.state == .warning,
                   !hasUnsavedConfiguration {
-            // Step 2 persisted config before a later step failed: refresh Settings without wiping installRequest.
+            // Step 2 persisted config before a later step failed: refresh Settings.
             reloadConfigurationFromDisk()
         }
         refreshStatusNow()
@@ -530,7 +530,6 @@ final class AppState {
             return false
         }
         reloadConfigurationFromDisk()
-        reloadInstallRequest()
         connectionTestResult = nil
         notice = AppNotice(kind: .info, title: "Konfiguration gespeichert",
                            message: settingsNeedServiceRestart ? "Dienste neu starten, damit die Änderungen wirken." : "")
@@ -541,16 +540,11 @@ final class AppState {
         configurationDraft = savedConfiguration
     }
 
-    /// Tests the URL/token of the Einstellungen draft.
+    /// Tests the URL/token of the configuration draft. The token is registered for redaction before anything runs.
     func testServerConnection() {
-        testServerConnection(serverURL: configurationDraft.serverURL, token: configurationDraft.deviceToken)
-    }
-
-    /// Tests explicit values (e.g. the installer form). The token is registered for redaction before anything runs.
-    func testServerConnection(serverURL: String, token: String) {
         guard !isTestingConnection else { return }
-        let url = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = configurationDraft.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = configurationDraft.deviceToken.trimmingCharacters(in: .whitespacesAndNewlines)
         registerSecret(token)
         isTestingConnection = true
         connectionTestResult = nil
@@ -574,7 +568,6 @@ final class AppState {
         }
         guard updateControlSettings({ $0.repoPath = expanded }) else { return false }
         repoPath = expanded
-        installRequest.repoURL = URL(fileURLWithPath: expanded, isDirectory: true)
         return true
     }
 
@@ -593,7 +586,6 @@ final class AppState {
                 try await manager.setMenuBarAutostart(enabled: enabled)
                 if self.updateControlSettings({ $0.launchAtLoginInMenuBar = enabled }) {
                     self.launchAtLoginInMenuBar = enabled
-                    self.installRequest.enableMenuBarAutostart = enabled
                 }
             } catch {
                 self.notice = AppNotice(kind: .error, title: "Autostart nicht geändert", message: self.describe(error))
@@ -635,6 +627,7 @@ final class AppState {
                                message: "Während der Installation kann die App nicht neu gestartet werden. Bitte warten, bis die Installation abgeschlossen ist.")
             return
         }
+        closeSheets()
         let inMenuBar = NSApp.activationPolicy() == .accessory
         if let error = AppRelauncher.relaunch(fallbackBundleURL: paths.controlAppBundleURL, inMenuBar: inMenuBar) {
             notice = AppNotice(kind: .error, title: "Neustart fehlgeschlagen", message: error)
@@ -705,7 +698,6 @@ final class AppState {
     private func apply(_ snapshot: RuntimeSnapshot) {
         progressBarSwitch.reconcile(reported: snapshot.progressBarEnabled)
         hasLiveSnapshot = true
-        lastSnapshotAt = Date()
         if snapshot != self.snapshot { self.snapshot = snapshot }
     }
 

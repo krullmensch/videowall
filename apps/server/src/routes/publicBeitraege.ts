@@ -4,6 +4,7 @@ import { computeTimelineDuration, normalizeAbspielDatum, validateAbspielzeitraum
 import type { Beitrag, BeitragDetailResponse, Timeline } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import type { BeitragMitAssets } from '../db/beitraegeRepo.js';
+import { openSseStream } from '../events/eventBus.js';
 import { pruneLiveVideos } from '../media/liveVideos.js';
 import { streamFileWithRange } from './mediaUtil.js';
 
@@ -63,6 +64,20 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     return toDetail(found);
   });
 
+  const notify = (id: string): void => {
+    ctx.events.emitAdmin('dashboard');
+    ctx.events.emitBeitrag(id);
+  };
+
+  app.get('/api/beitraege/:id/events', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!ctx.beitraege.findById(id)) return reply.code(404).send(NOT_FOUND);
+    let unsubscribe = (): void => {};
+    const stream = openSseStream(request, reply, () => unsubscribe());
+    unsubscribe = ctx.events.subscribeBeitrag(id, () => stream.sendEvent('update', { beitragId: id }), () => stream.close());
+    return reply;
+  });
+
   app.patch('/api/beitraege/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
     const existing = ctx.beitraege.findById(id);
@@ -110,6 +125,7 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     ctx.beitraege.updateDraft(id, { dauer: computeTimelineDuration(existing.timeline) });
     const updated = ctx.beitraege.setStatus(id, 'eingereicht');
     if (!updated) return reply.code(404).send(NOT_FOUND);
+    notify(id);
     return toDetail(updated);
   });
 
@@ -124,6 +140,7 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     }
     ctx.beitraege.deleteById(id);
     pruneLiveVideos(ctx);
+    notify(id);
     return { ok: true };
   });
 

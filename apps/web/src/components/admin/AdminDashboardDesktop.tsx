@@ -25,6 +25,9 @@ import {
   Trash,
   Xmark,
 } from 'iconoir-react';
+import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { SortableQueueList } from './SortableQueueList';
 import { LiveWallPreview } from './LiveWallPreview';
 import type { AdminDashboardController } from '../../hooks/useAdminDashboardController';
 import { ProgressBarSwitch } from './ProgressBarSwitch';
@@ -55,6 +58,10 @@ export interface AdminDashboardDesktopProps {
 }
 
 export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps) {
+  const queueSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
   const {
     dashboard,
     tab,
@@ -65,9 +72,9 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     setEingangPreviewOpen,
     deleteTarget,
     setDeleteTarget,
-    setDragIndex,
     refreshKey,
     instagramRefreshToken,
+    sseConnected,
     busy,
     setBusy,
     error,
@@ -95,7 +102,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     rotations,
     setRotations,
     handleReorder,
-    handleDropOnQueue,
+    handleReorderIds,
+    setQueueDragging,
     handleSaveSettings,
     handleApprove,
     handleReject,
@@ -655,101 +663,116 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                     Die Warteschlange ist leer. Fertig gerenderte Beiträge erscheinen hier automatisch.
                   </p>
                 ) : (
-                  <ol className="flex flex-col gap-2">
-                    {dashboard.queue.map(({ beitrag }, index) => (
-                      <li
-                        key={beitrag.id}
-                        draggable={editingDateItem?.id !== beitrag.id}
-                        onDragStart={() => setDragIndex(index)}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={handleDropOnQueue(index)}
-                        className={cn(
-                          ui.card,
-                          'flex flex-wrap items-center justify-between gap-3 cursor-grab active:cursor-grabbing',
-                        )}
-                      >
-                        <div className="flex min-w-0 items-start gap-3 sm:flex-1">
-                          <Drag className="mt-0.5 size-4 shrink-0 text-zinc-600" aria-hidden="true" />
-                          <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
-                            {index + 1}.
-                          </span>
-                          <div className="flex min-w-0 flex-col gap-1.5">
-                            <div>
-                              <strong className="truncate text-[13px] text-zinc-100">{beitrag.titel}</strong>
-                              <p className="text-[11px] text-zinc-400">
-                                Von {beitrag.einreicherName} ·{' '}
-                                <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
-                              </p>
+                  <SortableQueueList
+                    ids={dashboard.queue.map((q) => q.beitrag.id)}
+                    sensors={queueSensors}
+                    isDisabled={(id) => busy || editingDateItem?.id === id}
+                    onReorder={(ids) => void handleReorderIds(ids)}
+                    onDraggingChange={setQueueDragging}
+                    getLabel={(id) => dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag.titel ?? 'Beitrag'}
+                    className="flex flex-col gap-2"
+                    itemClassName={cn(ui.card, 'flex flex-wrap items-center justify-between gap-3')}
+                    renderItem={(id, index, handle, lifted) => {
+                      const beitrag = dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag;
+                      if (!beitrag) return null;
+                      return (
+                        <>
+                          <div className="flex min-w-0 items-start gap-3 sm:flex-1">
+                            <button
+                              type="button"
+                              {...handle}
+                              aria-label={`${beitrag.titel} verschieben`}
+                              title="Ziehen zum Sortieren"
+                              disabled={busy || editingDateItem?.id === beitrag.id}
+                              className="mt-0.5 shrink-0 cursor-grab touch-none rounded text-zinc-600 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default"
+                            >
+                              <Drag className="size-4" aria-hidden="true" />
+                            </button>
+                            <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
+                              {index + 1}.
+                            </span>
+                            <div className="flex min-w-0 flex-col gap-1.5">
+                              <div>
+                                <strong className="truncate text-[13px] text-zinc-100">{beitrag.titel}</strong>
+                                <p className="text-[11px] text-zinc-400">
+                                  Von {beitrag.einreicherName} ·{' '}
+                                  <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
+                                </p>
+                              </div>
+                              {renderPipeline(beitrag, true)}
                             </div>
-                            {renderPipeline(beitrag, true)}
                           </div>
-                        </div>
 
-                        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                          {renderActionButton(beitrag)}
-                          {renderDateEditButton(beitrag)}
-                          <button
-                            type="button"
-                            aria-label={`${beitrag.titel} nach oben`}
-                            title="Nach oben"
-                            disabled={busy || index === 0}
-                            onClick={() => void handleReorder(index, index - 1)}
-                            className={ui.icon}
-                          >
-                            <ArrowUp className="size-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${beitrag.titel} nach unten`}
-                            title="Nach unten"
-                            disabled={busy || index === dashboard.queue.length - 1}
-                            onClick={() => void handleReorder(index, index + 1)}
-                            className={ui.icon}
-                          >
-                            <ArrowDown className="size-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Jetzt abspielen"
-                            title="Jetzt abspielen"
-                            className={ui.secondary}
-                            disabled={busy}
-                            onClick={() => void handlePlayNow(beitrag.id)}
-                          >
-                            <Play className="size-3.5" aria-hidden="true" />
-                            <span className={ui.srLabel}>Jetzt abspielen</span>
-                          </button>
-                          <ActionMenu
-                            triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
-                            triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
-                            disabled={busy}
-                            items={[
-                              {
-                                id: 'remove',
-                                label: 'Aus Warteschlange',
-                                onSelect: () => void handleRemoveFromQueue(beitrag.id),
-                              },
-                              {
-                                id: 'archive',
-                                label: 'Archivieren',
-                                icon: <Archive className="size-3.5" aria-hidden="true" />,
-                                onSelect: () => void handleArchive(beitrag.id),
-                              },
-                              {
-                                id: 'delete',
-                                label: 'Löschen',
-                                icon: <Trash className="size-3.5" aria-hidden="true" />,
-                                destructive: true,
-                                separatorBefore: true,
-                                onSelect: () => setDeleteTarget(beitrag),
-                              },
-                            ]}
-                          />
-                        </div>
-                        {renderDateEditor(beitrag)}
-                      </li>
-                    ))}
-                  </ol>
+                          {!lifted && (
+                            <>
+                              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                                {renderActionButton(beitrag)}
+                                {renderDateEditButton(beitrag)}
+                                <button
+                                  type="button"
+                                  aria-label={`${beitrag.titel} nach oben`}
+                                  title="Nach oben"
+                                  disabled={busy || index === 0}
+                                  onClick={() => void handleReorder(index, index - 1)}
+                                  className={ui.icon}
+                                >
+                                  <ArrowUp className="size-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`${beitrag.titel} nach unten`}
+                                  title="Nach unten"
+                                  disabled={busy || index === dashboard.queue.length - 1}
+                                  onClick={() => void handleReorder(index, index + 1)}
+                                  className={ui.icon}
+                                >
+                                  <ArrowDown className="size-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Jetzt abspielen"
+                                  title="Jetzt abspielen"
+                                  className={ui.secondary}
+                                  disabled={busy}
+                                  onClick={() => void handlePlayNow(beitrag.id)}
+                                >
+                                  <Play className="size-3.5" aria-hidden="true" />
+                                  <span className={ui.srLabel}>Jetzt abspielen</span>
+                                </button>
+                                <ActionMenu
+                                  triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
+                                  triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
+                                  disabled={busy}
+                                  items={[
+                                    {
+                                      id: 'remove',
+                                      label: 'Aus Warteschlange',
+                                      onSelect: () => void handleRemoveFromQueue(beitrag.id),
+                                    },
+                                    {
+                                      id: 'archive',
+                                      label: 'Archivieren',
+                                      icon: <Archive className="size-3.5" aria-hidden="true" />,
+                                      onSelect: () => void handleArchive(beitrag.id),
+                                    },
+                                    {
+                                      id: 'delete',
+                                      label: 'Löschen',
+                                      icon: <Trash className="size-3.5" aria-hidden="true" />,
+                                      destructive: true,
+                                      separatorBefore: true,
+                                      onSelect: () => setDeleteTarget(beitrag),
+                                    },
+                                  ]}
+                                />
+                              </div>
+                              {renderDateEditor(beitrag)}
+                            </>
+                          )}
+                        </>
+                      );
+                    }}
+                  />
                 )}
 
                 {(unqueuedPending.length > 0 || unqueuedFinished.length > 0) && (
@@ -901,6 +924,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
               onError={setError}
               onNotice={setNotice}
               refreshToken={instagramRefreshToken}
+              sseConnected={sseConnected}
             />
           )}
 

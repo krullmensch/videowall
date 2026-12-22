@@ -64,10 +64,13 @@ export function registerAdminEinstellungen(app: FastifyInstance, ctx: AppContext
       ctx.queue.bumpRevision();
     }
     // Stories and contributions are rendered for a specific bezel/fps: re-plan them (old renders keep playing until replaced).
-    if (updated.bezelPx !== before.bezelPx || updated.fps !== before.fps) {
+    const bezelOrFpsChanged = updated.bezelPx !== before.bezelPx || updated.fps !== before.fps;
+    if (bezelOrFpsChanged) {
       ctx.instagram.refreshTargetHashesForAllActive(updated.bezelPx, updated.fps);
       ctx.beitraege.replanAllApproved();
     }
+    ctx.events.emitAdmin(bezelOrFpsChanged ? 'all' : 'dashboard');
+    if (bezelOrFpsChanged) ctx.events.emitAllBeitraege();
     return updated;
   });
 
@@ -77,8 +80,13 @@ export function registerAdminEinstellungen(app: FastifyInstance, ctx: AppContext
       return reply.code(400).send({ error: 'active muss ein Boolean sein.' });
     }
     const playlist = ctx.queue.setCalibrationActive(body.active);
+    ctx.events.emitAdmin('dashboard');
     return { active: body.active, playlist };
   });
 
-  app.post('/api/admin/cleanup', { preHandler }, async () => runCleanup(ctx));
+  app.post('/api/admin/cleanup', { preHandler }, async () => {
+    const result = await runCleanup(ctx);
+    ctx.events.emitAdmin('dashboard');
+    return result;
+  });
 }

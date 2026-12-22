@@ -182,6 +182,8 @@ const TimelineRuler = memo(function TimelineRuler({ duration, pxPerSec }: { dura
   );
 });
 
+const LABEL_BAR_HEIGHT = 14;
+
 interface ClipBlockProps {
   clip: Clip;
   asset: Asset | undefined;
@@ -326,8 +328,24 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
         transform: drag ? `translate(${offsetX}px, ${offsetY}px)` : undefined,
       }}
     >
-      <div className="h-full overflow-hidden rounded-lg border border-black/40">
-        <ClipFilmstrip asset={asset} clip={clip} widthPx={widthPx} heightPx={height} />
+      <div className="flex h-full flex-col overflow-hidden rounded-lg border border-black/40">
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <ClipFilmstrip
+            asset={asset}
+            clip={clip}
+            widthPx={widthPx}
+            heightPx={Math.max(1, height - LABEL_BAR_HEIGHT)}
+          />
+        </div>
+        <div
+          data-testid="clip-label-bar"
+          className="flex shrink-0 items-center border-t border-white/15 bg-[#16161a] px-1"
+          style={{ height: LABEL_BAR_HEIGHT }}
+        >
+          <span className="min-w-0 truncate text-[9px] font-medium leading-none text-zinc-200">
+            {asset?.originalName ?? ''}
+          </span>
+        </div>
       </div>
       {(selected || drag) && (
         <div

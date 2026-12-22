@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import WallControlCore
 
-/// Root of the main window: sidebar navigation, header bar with live badges, restart / notice banners.
+/// Root of the main window: header bar with the view switch, restart / notice banners, one content area, and the
+/// settings and installer sheets.
 ///
 /// The window is an AppKit `NSWindow` + `NSHostingController` owned by `MenuBarController`, so the header bar is
 /// part of the content (instead of a SwiftUI `.toolbar`, which is not bridged into a hand-built `NSWindow`).
@@ -11,132 +12,133 @@ struct MainWindowView: View {
     let menuBar: MenuBarController
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
-        } detail: {
-            VStack(spacing: 0) {
-                headerBar
-                Divider().overlay(StudioStyle.border)
-                VStack(spacing: 8) {
-                    if appState.appRestartRecommended { restartBanner }
-                    if let notice = appState.notice { NoticeBanner(notice: notice) { appState.dismissNotice() } }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, appState.appRestartRecommended || appState.notice != nil ? 12 : 0)
-                .animation(.easeInOut(duration: 0.2), value: appState.notice)
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .background(StudioStyle.background)
+        VStack(spacing: 0) {
+            headerBar
+            Divider().overlay(StudioStyle.border)
+            banners
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 860, minHeight: 560)
+        .background(StudioStyle.background)
+        .frame(minWidth: 820, minHeight: 640)
         .preferredColorScheme(.dark)
-    }
-
-    // MARK: Sidebar
-
-    private var sidebar: some View {
-        List(selection: Binding<SidebarTab?>(
-            get: { appState.selectedTab },
-            set: { if let tab = $0 { appState.selectedTab = tab } }
-        )) {
-            Section("Videowand") {
-                ForEach(SidebarTab.allCases) { tab in
-                    sidebarRow(tab).tag(tab)
-                }
+        .sheet(isPresented: $appState.showSettingsSheet) {
+            sheet(title: "Einstellungen", closeTitle: "Fertig", isPresented: $appState.showSettingsSheet) {
+                SettingsView(appState: appState)
             }
+            .frame(minWidth: 640, idealWidth: 700, minHeight: 560, idealHeight: 640)
         }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) { sidebarFooter }
-    }
-
-    private func sidebarRow(_ tab: SidebarTab) -> some View {
-        HStack(spacing: 8) {
-            Label(tab.title, systemImage: tab.systemImage)
-            Spacer(minLength: 4)
-            sidebarIndicator(tab)
+        .sheet(isPresented: $appState.showInstallerSheet) {
+            sheet(title: "Installation / Update", closeTitle: "Schließen", isPresented: $appState.showInstallerSheet) {
+                InstallerView(appState: appState, isInitialSetup: false)
+            }
+            .frame(minWidth: 680, idealWidth: 740, minHeight: 560, idealHeight: 660)
         }
     }
 
-    @ViewBuilder
-    private func sidebarIndicator(_ tab: SidebarTab) -> some View {
-        switch tab {
-        case .status:
-            StatusDot(color: appState.menuBarHealth.color)
-        case .installer:
-            if appState.isInstalling {
-                let done = appState.steps.filter { $0.state == .succeeded || $0.state == .warning || $0.state == .skipped }.count
-                Text("\(done)/\(appState.steps.count)")
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.orange)
-            } else if appState.steps.contains(where: { $0.state == .failed }) {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-            } else if appState.appRestartRecommended {
-                Image(systemName: "arrow.clockwise.circle.fill").foregroundStyle(.orange)
+    private func sheet<Content: View>(title: String, closeTitle: String, isPresented: Binding<Bool>,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.title3.weight(.semibold))
+                Spacer()
+                Button(closeTitle) { isPresented.wrappedValue = false }
+                    .keyboardShortcut(.cancelAction)
             }
-        case .logs:
-            let errors = appState.compactLogs.filter { $0.level == .error }.count
-            if errors > 0 {
-                Text("\(errors)")
-                    .font(.caption2.weight(.bold))
-                    .monospacedDigit()
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.red.opacity(0.25)))
-            }
-        case .settings:
-            if appState.hasUnsavedConfiguration || appState.settingsNeedServiceRestart {
-                StatusDot(color: .orange, size: 6)
-            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(StudioStyle.headerBackground)
+            Divider().overlay(StudioStyle.border)
+            banners // the window's own banners are hidden behind the sheet
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    private var sidebarFooter: some View {
-        HStack(spacing: 8) {
-            StatusDot(color: appState.menuBarHealth.color, size: 9)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(appState.isInstalling ? "Installation läuft …" : appState.menuBarHealth.headline)
-                    .font(.caption.weight(.semibold))
-                Text(appState.snapshot.statusSummary)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
+        .background(StudioStyle.background)
+        .preferredColorScheme(.dark)
     }
 
     // MARK: Header
 
     private var headerBar: some View {
-        let snapshot = appState.snapshot
-        let sink = snapshot.sinkBadge
-        let worker = snapshot.workerService.runState
-        return HStack(spacing: 10) {
-            Label(appState.selectedTab.title, systemImage: appState.selectedTab.systemImage)
-                .font(.title3.weight(.semibold))
-                .labelStyle(.titleAndIcon)
-            Spacer(minLength: 12)
-            StatusBadge(text: sink.text, color: sink.color)
-                .help("Ausgabe des Players (NDI, Simulation oder NullSink)")
-            StatusBadge(text: "Worker: \(worker.displayName)", color: worker.color)
-                .help(snapshot.workerService.detail)
-            Button {
-                menuBar.moveToMenuBar()
-            } label: {
-                Label("In Menubar", systemImage: "menubar.arrow.up.rectangle")
+        ZStack {
+            HStack(spacing: 10) {
+                StatusDot(color: appState.menuBarHealth.color, size: 10)
+                    .help(appState.snapshot.statusSummary)
+                Text("Videowand").font(.headline)
+                Spacer(minLength: 12)
+                if !showsFirstRunInstaller { updateButton }
+                settingsButton
+                Button {
+                    menuBar.moveToMenuBar()
+                } label: {
+                    Label("In Menubar", systemImage: "menubar.arrow.up.rectangle")
+                }
+                .help("Fenster schließen, Status bleibt in der Menüleiste (⌘M)")
             }
-            .help("Fenster schließen, Status bleibt in der Menüleiste (⌘M)")
+            if !showsFirstRunInstaller { tabPicker }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .background(StudioStyle.headerBackground)
     }
 
+    /// The first-run installer has no view switch; the logs opened from it do, to get back.
+    private var showsFirstRunInstaller: Bool { appState.isInitialSetup && appState.selectedTab == .overview }
+
+    private var tabPicker: some View {
+        let errors = appState.compactLogs.filter { $0.level == .error }.count
+        return Picker("Ansicht", selection: $appState.selectedTab) {
+            ForEach(MainTab.allCases) { tab in
+                Text(tab == .logs && errors > 0 ? "\(tab.title) (\(errors))" : tab.title).tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    private var updateButton: some View {
+        Button {
+            appState.showInstallerSheet = true
+        } label: {
+            HStack(spacing: 5) {
+                if appState.isInstalling {
+                    ProgressView().controlSize(.small).tint(.orange)
+                } else if appState.appRestartRecommended {
+                    StatusDot(color: .orange, size: 6)
+                }
+                Text("Update")
+            }
+        }
+        .help("Installation / Update")
+    }
+
+    private var settingsButton: some View {
+        Button {
+            appState.openSettings()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "gearshape")
+                if appState.hasUnsavedConfiguration || appState.settingsNeedServiceRestart {
+                    StatusDot(color: .orange, size: 6)
+                }
+            }
+        }
+        .help("Einstellungen (⌘,)")
+        .accessibilityLabel("Einstellungen")
+    }
+
     // MARK: Banners
+
+    private var banners: some View {
+        VStack(spacing: 8) {
+            if appState.appRestartRecommended { restartBanner }
+            if let notice = appState.notice { NoticeBanner(notice: notice) { appState.dismissNotice() } }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, appState.appRestartRecommended || appState.notice != nil ? 12 : 0)
+        .animation(.easeInOut(duration: 0.2), value: appState.notice)
+    }
 
     private var restartBanner: some View {
         HStack(spacing: 12) {
@@ -165,11 +167,13 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch appState.selectedTab {
-        case .status: StatusDashboardView(appState: appState)
-        case .installer: InstallerView(appState: appState)
-        case .logs: LogsView(appState: appState)
-        case .settings: SettingsView(appState: appState)
+        if showsFirstRunInstaller {
+            InstallerView(appState: appState, isInitialSetup: true)
+        } else {
+            switch appState.selectedTab {
+            case .overview: StatusDashboardView(appState: appState)
+            case .logs: LogsView(appState: appState)
+            }
         }
     }
 }
@@ -183,66 +187,6 @@ enum StudioStyle {
     static let insetBackground = Color.black.opacity(0.25)
     static let border = Color.white.opacity(0.10)
     static let cornerRadius: CGFloat = 12
-}
-
-/// Calm dark card with a fine border and a title row.
-struct StudioCard<Accessory: View, Content: View>: View {
-    let title: String
-    let systemImage: String
-    var subtitle: String?
-    @ViewBuilder var accessory: () -> Accessory
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: systemImage).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.headline)
-                    if let subtitle {
-                        Text(subtitle).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                accessory()
-            }
-            content()
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: StudioStyle.cornerRadius).fill(StudioStyle.cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: StudioStyle.cornerRadius).strokeBorder(StudioStyle.border, lineWidth: 1))
-    }
-}
-
-extension StudioCard where Accessory == EmptyView {
-    init(title: String, systemImage: String, subtitle: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.init(title: title, systemImage: systemImage, subtitle: subtitle, accessory: { EmptyView() }, content: content)
-    }
-}
-
-/// `Label  value` row inside cards.
-struct InfoRow<Value: View>: View {
-    let label: String
-    @ViewBuilder var value: () -> Value
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(label)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(width: 118, alignment: .leading)
-            value()
-                .font(.callout)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-extension InfoRow where Value == Text {
-    init(_ label: String, _ text: String) {
-        self.init(label: label) { Text(text) }
-    }
 }
 
 /// Global dismissible notice (`AppState.notice`).

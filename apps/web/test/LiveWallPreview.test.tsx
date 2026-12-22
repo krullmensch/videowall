@@ -41,6 +41,7 @@ const tick = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 const video = () => document.querySelector('video');
 const still = () => screen.queryByRole('img', { name: 'Live-Vorschau der Videowand' });
 const bar = () => screen.queryByTestId('live-progress');
+const fills = () => [1, 2, 3].map((n) => screen.getByTestId(`live-progress-${n}`).style.width);
 
 /** jsdom has no media pipeline: fake duration and report it loaded. */
 function loadMetadata(duration: number) {
@@ -197,18 +198,38 @@ describe('LiveWallPreview sync', () => {
   });
 });
 
+describe('LiveWallPreview ended video', () => {
+  it('is not restarted by a new previewKey or by resuming', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    getStatus.mockResolvedValue(response({ positionSeconds: 31 }));
+    const view = render(<LiveWallPreview previewKey={0} />);
+    await tick();
+    loadMetadata(30);
+    Object.defineProperty(video()!, 'ended', { value: true, configurable: true });
+    const element = video();
+    play.mockClear();
+    view.rerender(<LiveWallPreview previewKey={1} />);
+    view.rerender(<LiveWallPreview previewKey={1} paused />);
+    view.rerender(<LiveWallPreview previewKey={1} />);
+    await tick(2000);
+    expect(video()).toBe(element);
+    expect(play).not.toHaveBeenCalled();
+  });
+});
+
 describe('LiveWallPreview progress bar', () => {
-  it('follows currentTime / duration', async () => {
+  it.each([
+    [10, ['75%', '0%', '0%']],
+    [20, ['100%', '50%', '0%']],
+    [30, ['100%', '100%', '25%']],
+  ])('fills the monitors one after the other at %i of 40 s', async (time, widths) => {
     render(<LiveWallPreview previewKey={0} />);
     await tick();
     expect(bar()).not.toBeInTheDocument();
     loadMetadata(40);
-    video()!.currentTime = 10;
+    video()!.currentTime = time;
     await tick(50);
-    expect(bar()!.style.width).toBe('25%');
-    video()!.currentTime = 30;
-    await tick(50);
-    expect(bar()!.style.width).toBe('75%');
+    expect(fills()).toEqual(widths);
   });
 
   it('stays after a manual refresh, which does not reload the metadata', async () => {
@@ -232,6 +253,71 @@ describe('LiveWallPreview progress bar', () => {
     await tick();
     loadMetadata(Number.NaN);
     expect(bar()).not.toBeInTheDocument();
+  });
+});
+
+describe('LiveWallPreview wall layout', () => {
+  it('uses the real wall ratio with three monitors and keeps the video rendered', async () => {
+    getStatus.mockResolvedValue(response({}, { bezelPx: 60 }));
+    const { container } = render(<LiveWallPreview previewKey={0} />);
+    await tick();
+    expect((container.firstChild as HTMLElement).style.aspectRatio).toBe('3360 / 1920');
+    const second = screen.getByTestId('live-monitor-2');
+    expect(parseFloat(second.style.left)).toBeCloseTo((1140 / 3360) * 100, 3);
+    expect(parseFloat(second.style.width)).toBeCloseTo((1080 / 3360) * 100, 3);
+    expect(screen.getByTestId('live-monitor-3')).toBeInTheDocument();
+    expect(video()).toHaveClass('opacity-0');
+    expect(video()).not.toHaveClass('hidden');
+    const canvas = container.querySelector('canvas')!;
+    expect(canvas.width).toBe(960);
+    expect(canvas.height).toBe(Math.round((960 * 1920) / 3360));
+  });
+
+  it('draws one third of the source into each monitor', async () => {
+    const ctx = {
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      fillText: vi.fn(),
+      drawImage: vi.fn(),
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    render(<LiveWallPreview previewKey={0} />);
+    await tick();
+    Object.defineProperties(video()!, {
+      readyState: { value: 2, configurable: true },
+      videoWidth: { value: 3240, configurable: true },
+      videoHeight: { value: 1920, configurable: true },
+    });
+    ctx.drawImage.mockClear();
+    fireEvent.loadedData(video()!);
+    expect(ctx.drawImage.mock.calls.map((c) => c.slice(1, 5))).toEqual([
+      [0, 0, 1080, 1920],
+      [1080, 0, 1080, 1920],
+      [2160, 0, 1080, 1920],
+    ]);
+    expect(ctx.drawImage.mock.calls[1][5]).toBeCloseTo((1179 * 960) / 3438, 3);
+    expect(ctx.fillText).not.toHaveBeenCalled();
+  });
+
+  it('slices a still image into the three monitors and numbers them in the DOM', async () => {
+    const ctx = { fillRect: vi.fn(), strokeRect: vi.fn(), drawImage: vi.fn() };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    getStatus.mockResolvedValue(response({ liveVideoVersion: null }));
+    render(<LiveWallPreview previewKey={0} />);
+    await tick();
+    Object.defineProperties(still()!, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 1620, configurable: true },
+      naturalHeight: { value: 960, configurable: true },
+    });
+    ctx.drawImage.mockClear();
+    fireEvent.load(still()!);
+    expect(ctx.drawImage.mock.calls.map((c) => c.slice(1, 5))).toEqual([
+      [0, 0, 540, 960],
+      [540, 0, 540, 960],
+      [1080, 0, 540, 960],
+    ]);
+    expect([1, 2, 3].map((n) => screen.getByTestId(`live-monitor-${n}`).textContent)).toEqual(['1', '2', '3']);
   });
 });
 

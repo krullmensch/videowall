@@ -11,6 +11,8 @@ import {
 } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
+import { FakeEventSource } from './fakeEventSource';
+import { keyboardDragDown } from './sortableKeyboard';
 
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
@@ -36,6 +38,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
     runAdminArchiveCleanup: vi.fn(),
     updateAdminEinstellungen: vi.fn(),
     getInstagramOverview: vi.fn(),
+    getAdminPlayerStatus: vi.fn(),
   };
 });
 
@@ -151,6 +154,7 @@ describe('AdminDashboardPage', () => {
     vi.clearAllMocks();
     vi.mocked(api.getDashboard).mockResolvedValue(SAMPLE_DASHBOARD);
     vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
+    vi.mocked(api.getAdminPlayerStatus).mockRejectedValue(new Error('kein Player'));
     vi.mocked(api.freigeben).mockResolvedValue({});
     vi.mocked(api.playNow).mockResolvedValue({});
     vi.mocked(api.putQueue).mockResolvedValue({});
@@ -350,10 +354,12 @@ describe('AdminDashboardPage', () => {
   it('steuert Kalibrierungstestbild, Batch-Re-Render und Speicherbereinigung unter Einstellungen sowie Banner auf Jetzt läuft', async () => {
     const user = userEvent.setup();
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
-    vi.mocked(api.getDashboard)
-      .mockResolvedValueOnce(SAMPLE_DASHBOARD)
-      .mockResolvedValueOnce({ ...SAMPLE_DASHBOARD, kalibrierungAktiv: true })
-      .mockResolvedValue({ ...SAMPLE_DASHBOARD, kalibrierungAktiv: false });
+    let kalibrierungAktiv = false;
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...SAMPLE_DASHBOARD, kalibrierungAktiv }));
+    vi.mocked(api.setKalibrierung).mockImplementation(async (active) => {
+      kalibrierungAktiv = active;
+      return { active, playlist: {} };
+    });
 
     renderAdmin();
 
@@ -391,9 +397,7 @@ describe('AdminDashboardPage', () => {
     await user.click(screen.getByRole('button', { name: 'Übersicht' }));
     await user.click(screen.getByRole('button', { name: 'Alle neu rendern' }));
     await waitFor(() => expect(api.neuRendernAlle).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(screen.getByRole('status')).toHaveTextContent('2 Beiträge zum erneuten Rendern eingeplant.'),
-    );
+    expect(await screen.findByText('2 Beiträge zum erneuten Rendern eingeplant.')).toBeInTheDocument();
   });
 
   it('überschreibt bearbeitete Einstellungen nicht beim Aktualisieren bis zum Speichern', async () => {
@@ -586,12 +590,220 @@ describe('AdminDashboardPage', () => {
     });
     expect(api.getDashboard).toHaveBeenCalledTimes(2);
 
-    // Zurück zur Übersicht aktiviert Polling wieder
-    fireEvent.click(screen.getByRole('button', { name: 'Übersicht' }));
+    // Zurück zur Übersicht lädt sofort und aktiviert das Polling wieder
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Übersicht' }));
+    });
+    expect(api.getDashboard).toHaveBeenCalledTimes(3);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(api.getDashboard).toHaveBeenCalledTimes(3);
+    expect(api.getDashboard).toHaveBeenCalledTimes(4);
+  });
+
+  describe('Ereignisstrom', () => {
+    beforeEach(() => {
+      FakeEventSource.instances = [];
+      vi.stubGlobal('EventSource', FakeEventSource);
+      vi.useFakeTimers();
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    it('lädt Ereignisse gebündelt neu und pollt verbunden nur alle 15 s', async () => {
+      renderAdmin();
+      await advance(0);
+      const source = FakeEventSource.for('/api/admin/events');
+      act(() => source.open());
+      act(() => {
+        source.update({ scope: 'dashboard' });
+        source.update({ scope: 'all' });
+      });
+      await advance(150);
+      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+
+      await advance(14_000);
+      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+      await advance(1_000);
+      expect(api.getDashboard).toHaveBeenCalledTimes(3);
+
+      act(() => source.fail());
+      await advance(5_000);
+      expect(api.getDashboard).toHaveBeenCalledTimes(4);
+    });
+
+    it('lädt die Instagram Stories beim Ereignis still neu', async () => {
+      renderAdmin();
+      await advance(0);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Instagram Stories' }));
+      });
+      expect(api.getInstagramOverview).toHaveBeenCalledTimes(1);
+      act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'instagram' }));
+      await advance(150);
+      expect(api.getInstagramOverview).toHaveBeenCalledTimes(2);
+      expect(api.getDashboard).toHaveBeenCalledTimes(1);
+    });
+
+    it('holt während der Vorschau vorgemerkte Ereignisse genau einmal nach', async () => {
+      renderAdmin();
+      await advance(0);
+      const toggle = () => screen.getByRole('button', { name: /Vorschau (anzeigen|ansehen|ausblenden|schließen)/ });
+      fireEvent.click(toggle());
+      const source = FakeEventSource.for('/api/admin/events');
+      act(() => source.update({ scope: 'dashboard' }));
+      await advance(150);
+      act(() => source.update({ scope: 'all' }));
+      await advance(150);
+      expect(api.getDashboard).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        fireEvent.click(toggle());
+      });
+      await advance(1_000);
+      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+    });
+
+    it('verbindet nach einem endgültigen Abbruch neu und holt Dashboard und Instagram nach', async () => {
+      renderAdmin();
+      await advance(0);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Instagram Stories' }));
+      });
+      const first = FakeEventSource.for('/api/admin/events');
+      act(() => first.failFatally());
+      expect(first.closed).toBe(true);
+      await advance(1_000);
+      const second = FakeEventSource.for('/api/admin/events');
+      act(() => second.failFatally());
+      await advance(1_999);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      await advance(1);
+      vi.mocked(api.getDashboard).mockClear();
+      vi.mocked(api.getInstagramOverview).mockClear();
+      act(() => FakeEventSource.for('/api/admin/events').open());
+      await advance(150);
+      expect(api.getDashboard).toHaveBeenCalledTimes(1);
+      expect(api.getInstagramOverview).toHaveBeenCalledTimes(1);
+    });
+
+    it('schließt den Strom im versteckten Tab und öffnet ihn beim Zurückkehren', async () => {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      renderAdmin();
+      await advance(0);
+      const first = FakeEventSource.for('/api/admin/events');
+      hidden.mockReturnValue(true);
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+      expect(first.closed).toBe(true);
+      hidden.mockReturnValue(false);
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+      act(() => FakeEventSource.for('/api/admin/events').open());
+      await advance(150);
+      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+      hidden.mockRestore();
+    });
+
+    it('wendet bei Ereignissen während eines langsamen Abrufs beide Antworten nacheinander an', async () => {
+      renderAdmin();
+      await advance(0);
+      let resolve!: (data: AdminDashboardResponse) => void;
+      vi.mocked(api.getDashboard).mockReturnValueOnce(new Promise((r) => (resolve = r)));
+      const source = FakeEventSource.for('/api/admin/events');
+      for (let i = 0; i < 3; i += 1) {
+        act(() => source.update({ scope: 'dashboard' }));
+        await advance(150);
+      }
+      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+      await act(async () => resolve(SAMPLE_DASHBOARD));
+      expect(api.getDashboard).toHaveBeenCalledTimes(3);
+    });
+
+    it('lädt ein gescheitertes Video nicht durch Hintergrund-Ereignisse neu', async () => {
+      vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+      vi.mocked(api.getAdminPlayerStatus).mockResolvedValue({
+        online: true,
+        laufzeitbalken: true,
+        status: { ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!, liveVideoVersion: 'v1' },
+      });
+      renderAdmin();
+      await advance(0);
+      fireEvent.error(document.querySelector('video')!);
+      act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
+      await advance(150);
+      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+      expect(document.querySelector('video')).toBeNull();
+    });
+  });
+
+  describe('Warteschlange sortieren', () => {
+    const entry = (id: string, titel: string, position: number) => ({
+      position,
+      beitrag: makeBeitrag({ id, titel, status: 'freigegeben', renderStatus: 'fertig' }),
+    });
+    const two = { ...SAMPLE_DASHBOARD, queue: [entry('q1', 'Erster', 0), entry('q2', 'Zweiter', 1)] };
+    const order = () =>
+      screen.getAllByRole('button', { name: / verschieben$/ }).map((b) => b.getAttribute('aria-label'));
+
+    beforeEach(() => {
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(two);
+    });
+
+    it('sortiert sofort um und rollt bei einem Fehler zurück', async () => {
+      let reject!: (err: Error) => void;
+      vi.mocked(api.putQueue).mockReturnValue(new Promise((_, r) => (reject = r)));
+      renderAdmin();
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Erster nach unten' }));
+      expect(api.putQueue).toHaveBeenCalledWith(['q2', 'q1'], ['q1', 'q2']);
+      expect(order()).toEqual(['Zweiter verschieben', 'Erster verschieben']);
+
+      await act(async () => reject(new api.ApiError(500, 'Speichern ging schief.')));
+      expect(order()).toEqual(['Erster verschieben', 'Zweiter verschieben']);
+      expect(screen.getByRole('alert')).toHaveTextContent('Speichern ging schief.');
+    });
+
+    it('sortiert per Ziehgriff (Tastatur)', async () => {
+      renderAdmin();
+      await keyboardDragDown(await screen.findByRole('button', { name: 'Erster verschieben' }));
+      await waitFor(() => expect(api.putQueue).toHaveBeenCalledWith(['q2', 'q1'], ['q1', 'q2']));
+    });
+
+    it('verwirft beim Ziehen laufende Antworten und lädt danach genau einmal nach', async () => {
+      FakeEventSource.instances = [];
+      vi.stubGlobal('EventSource', FakeEventSource);
+      const pause = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+      try {
+        renderAdmin();
+        const handle = await screen.findByRole('button', { name: 'Erster verschieben' });
+        let resolve!: (data: AdminDashboardResponse) => void;
+        vi.mocked(api.getDashboard).mockReturnValueOnce(new Promise((r) => (resolve = r)));
+        const source = FakeEventSource.for('/api/admin/events');
+        act(() => source.update({ scope: 'dashboard' }));
+        await pause(200);
+        expect(api.getDashboard).toHaveBeenCalledTimes(2);
+
+        handle.focus();
+        fireEvent.keyDown(handle, { code: 'Space' });
+        await pause(20);
+        expect(document.body).toHaveTextContent('Erster ist jetzt auf Position 1 von 2.');
+        await act(async () => resolve({ ...two, queue: [entry('q2', 'Zweiter', 0), entry('q1', 'Erster', 1)] }));
+        expect(order().slice(0, 2)).toEqual(['Erster verschieben', 'Zweiter verschieben']);
+        act(() => source.update({ scope: 'dashboard' }));
+        await pause(200);
+        expect(api.getDashboard).toHaveBeenCalledTimes(2);
+
+        fireEvent.keyDown(document, { code: 'Escape' });
+        await pause(200);
+        expect(api.getDashboard).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 
   it('zeigt geschätzte Abspielzeiten und "Als Nächstes" für die Warteschlange', async () => {
@@ -771,7 +983,7 @@ describe('AdminDashboardPage', () => {
           abspielBis: '2027-02-28',
         }),
       );
-      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Abspielzeitraum gespeichert.'));
+      expect(await screen.findByText('Abspielzeitraum gespeichert.')).toBeInTheDocument();
     });
 
     it('sendet null beim Leeren des Zeitraums und sperrt Speichern bei vertauschtem Zeitraum', async () => {

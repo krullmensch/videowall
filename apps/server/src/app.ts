@@ -6,6 +6,7 @@ import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import type Database from 'better-sqlite3';
 import { openDatabase } from './db/schema.js';
+import { EventBus } from './events/eventBus.js';
 import { BeitraegeRepo } from './db/beitraegeRepo.js';
 import { QueueRepo } from './db/queueRepo.js';
 import { EinstellungenRepo } from './db/einstellungenRepo.js';
@@ -63,6 +64,7 @@ const MAINTENANCE_INTERVAL_MS = 3_600_000;
 
 export interface AppContext {
   db: Database.Database;
+  events: EventBus;
   beitraege: BeitraegeRepo;
   queue: QueueRepo;
   einstellungen: EinstellungenRepo;
@@ -106,6 +108,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     const videoPreviews = new VideoPreviewService({ storage, log });
     const ctx: AppContext = {
       db,
+      events: new EventBus(),
       beitraege: new BeitraegeRepo(db, now),
       queue: new QueueRepo(db),
       einstellungen,
@@ -131,7 +134,10 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     app.decorate('ctx', ctx);
     app.register(cookie);
     const stopSchedulers: Array<() => void> = [];
+    // Fastify closes the HTTP server before user `onClose` hooks run, so open SSE streams must end earlier.
+    app.addHook('preClose', async () => { ctx.events.closeAll(); });
     app.addHook('onClose', async () => {
+      ctx.events.closeAll();
       for (const stop of stopSchedulers) stop();
       videoPreviews.shutdown();
       db.close();
@@ -184,11 +190,20 @@ function startInstagramSchedulers(app: FastifyInstance, ctx: AppContext): () => 
       const pollMs = ctx.instagram.getSettings().pollIntervalMinutes * 60_000;
       if (lastSyncMs === null || nowMs - lastSyncMs >= pollMs) {
         lastSyncMs = nowMs;
-        await guarded('Sync', () => ctx.instagramSync.syncAll());
+        await guarded('Sync', async () => {
+          const summary = await ctx.instagramSync.syncAll();
+          if (summary.failed > 0 || summary.channels.some((c) => c.newStories > 0 || c.expiredStories > 0)) {
+            ctx.events.emitAdmin('instagram');
+          }
+        });
       }
       if (!stopped && (lastRefreshMs === null || nowMs - lastRefreshMs >= TOKEN_REFRESH_INTERVAL_MS)) {
         lastRefreshMs = nowMs;
-        await guarded('Token-Erneuerung', () => ctx.instagramTokenRefresh.refreshDueTokens());
+        await guarded('Token-Erneuerung', async () => {
+          // A permanent refresh error is recorded on the channel too, so it counts as an update.
+          const { refreshed, errors } = await ctx.instagramTokenRefresh.refreshDueTokens();
+          if (refreshed > 0 || errors > 0) ctx.events.emitAdmin('instagram');
+        });
       }
     } catch (error) {
       // e.g. database already closed during shutdown
@@ -215,7 +230,10 @@ function startMaintenanceScheduler(app: FastifyInstance, ctx: AppContext): () =>
     if (running || stopped) return;
     running = true;
     try {
-      runCleanup(ctx);
+      const result = runCleanup(ctx);
+      if (result.deletedDrafts + result.cleanedRejectedAssets + result.deletedStaleUploads > 0) {
+        ctx.events.emitAdmin('dashboard');
+      }
     } catch (error) {
       app.log.warn(`Wartungs-Cleanup fehlgeschlagen (${error instanceof Error ? error.name : 'Fehler'}).`);
     } finally {

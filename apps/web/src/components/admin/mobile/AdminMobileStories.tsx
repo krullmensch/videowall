@@ -549,6 +549,7 @@ export function AdminMobileStories({ controller }: AdminMobileStoriesProps) {
     onError: controller.setError,
     onNotice: controller.setNotice,
     refreshToken: controller.instagramRefreshToken,
+    sseConnected: controller.sseConnected,
   });
   const { overview, draft, setDraft, channels, stories: storyList } = stories;
   const busy = stories.disabled;

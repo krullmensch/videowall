@@ -82,3 +82,65 @@ describe('WorkerStatusStore', () => {
     expect(existsSync(join(blocker, 'nested', '.worker-status.json'))).toBe(false);
   });
 });
+
+describe('WorkerStatusStore progress, history and summary', () => {
+  it('throttles progress writes and clamps to 0..99', () => {
+    let nowMs = 0;
+    const store = new WorkerStatusStore(mediaDir, () => new Date(nowMs));
+    store.recordJobStarted('b1', 'beitrag', 'Titel');
+    store.recordJobProgress('b1', 1); // < 2 % and < 1 s
+    expect(readStatus().activeJob?.progress).toBeUndefined();
+    store.recordJobProgress('b1', 2);
+    expect(readStatus().activeJob?.progress).toBe(2);
+    nowMs = 1_000;
+    store.recordJobProgress('b1', 3);
+    expect(readStatus().activeJob?.progress).toBe(3);
+    store.recordJobProgress('other', 50);
+    store.recordJobProgress('b1', 200);
+    expect(readStatus().activeJob).toMatchObject({ title: 'Titel', progress: 99 });
+  });
+
+  it('keeps the ten newest finished jobs with title and error', () => {
+    const store = new WorkerStatusStore(mediaDir);
+    for (let i = 0; i < 11; i++) {
+      store.recordJobStarted(`j${i}`, 'beitrag', `T${i}`);
+      store.recordJobFinished(`j${i}`, 'beitrag', i !== 10, i === 10 ? new Error('kaputt') : undefined);
+    }
+    const status = readStatus();
+    expect(status.recentJobs).toHaveLength(10);
+    expect(status.recentJobs[0]).toMatchObject({ id: 'j10', title: 'T10', ok: false, error: 'kaputt' });
+    expect(status.lastCompletedJob).toEqual(status.recentJobs[0]);
+  });
+
+  it('writes the job summary only when it changes', () => {
+    let nowMs = 0;
+    const store = new WorkerStatusStore(mediaDir, () => new Date(nowMs));
+    const summary = { renderFensterStart: '02:00', renderFensterEnde: '05:00', queued: [], failed: [] };
+    store.recordJobSummary(summary);
+    nowMs = 60_000;
+    store.recordJobSummary({ ...summary });
+    expect(readStatus()).toMatchObject({ renderWindow: { start: '02:00', end: '05:00' }, updatedAt: new Date(0).toISOString() });
+  });
+});
+
+describe('WorkerStatusStore restart', () => {
+  it('hydrates the job history from the previous run', () => {
+    const first = new WorkerStatusStore(mediaDir);
+    first.recordJobStarted('b1', 'beitrag', 'Titel');
+    first.recordJobFinished('b1', 'beitrag', true);
+
+    new WorkerStatusStore(mediaDir).recordHeartbeatOk();
+    const status = readStatus();
+    expect(status.recentJobs).toMatchObject([{ id: 'b1', title: 'Titel', ok: true }]);
+    expect(status.lastCompletedJob).toEqual(status.recentJobs[0]);
+  });
+
+  it('ignores a malformed status file and invalid entries', () => {
+    const path = join(mediaDir, '.worker-status.json');
+    for (const content of ['{not json', 'null', JSON.stringify({ recentJobs: [{ id: 1 }, null], lastCompletedJob: 'x' })]) {
+      writeFileSync(path, content);
+      new WorkerStatusStore(mediaDir).recordHeartbeatOk();
+      expect(readStatus()).toMatchObject({ recentJobs: [], lastCompletedJob: null });
+    }
+  });
+});

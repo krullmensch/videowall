@@ -43,6 +43,74 @@ public struct PlayerTelemetry: Equatable, Sendable {
     }
 }
 
+public enum RenderJobKind: String, Codable, Equatable, Sendable {
+    case beitrag, instagramStory = "instagram_story", unknown
+
+    public var displayName: String {
+        switch self {
+        case .beitrag: return "Beitrag"
+        case .instagramStory: return "Instagram Story"
+        case .unknown: return "Job"
+        }
+    }
+}
+
+/// Text fields of all render jobs are already passed through `SecretRedactor`; `progress` is 0...100.
+public struct ActiveRenderJob: Equatable, Sendable {
+    public let id: String
+    public let jobType: RenderJobKind
+    public let title: String
+    public let startedAt: Date?
+    public let progress: Double?
+
+    public init(id: String, jobType: RenderJobKind, title: String, startedAt: Date?, progress: Double?) {
+        self.id = id
+        self.jobType = jobType
+        self.title = title
+        self.startedAt = startedAt
+        self.progress = progress
+    }
+}
+
+public struct QueuedRenderJob: Equatable, Sendable {
+    public let id: String
+    public let jobType: RenderJobKind
+    public let title: String
+    public let status: String
+    public let sofortRendern: Bool
+    public let progress: Double?
+    public let error: String?
+
+    public init(id: String, jobType: RenderJobKind, title: String, status: String, sofortRendern: Bool,
+                progress: Double?, error: String?) {
+        self.id = id
+        self.jobType = jobType
+        self.title = title
+        self.status = status
+        self.sofortRendern = sofortRendern
+        self.progress = progress
+        self.error = error
+    }
+}
+
+public struct CompletedRenderJob: Equatable, Sendable {
+    public let id: String
+    public let jobType: RenderJobKind
+    public let title: String
+    public let finishedAt: Date?
+    public let ok: Bool
+    public let error: String?
+
+    public init(id: String, jobType: RenderJobKind, title: String, finishedAt: Date?, ok: Bool, error: String?) {
+        self.id = id
+        self.jobType = jobType
+        self.title = title
+        self.finishedAt = finishedAt
+        self.ok = ok
+        self.error = error
+    }
+}
+
 public struct WorkerTelemetry: Equatable, Sendable {
     public let serverReachable: Bool
     public let lastHeartbeatOkAt: Date?
@@ -50,9 +118,22 @@ public struct WorkerTelemetry: Equatable, Sendable {
     public let lastServerError: String?
     public let activeJobDescription: String?
     public let isFresh: Bool
+    public let activeJob: ActiveRenderJob?
+    public let queuedJobs: [QueuedRenderJob]
+    public let failedJobs: [QueuedRenderJob]
+    public let recentJobs: [CompletedRenderJob]
+    /// Night render window such as `01:00–06:00`.
+    public let renderWindow: String?
 
     public init(serverReachable: Bool, lastHeartbeatOkAt: Date?, lastServerError: String?,
-                activeJobDescription: String?, isFresh: Bool) {
+                activeJobDescription: String?, isFresh: Bool, activeJob: ActiveRenderJob? = nil,
+                queuedJobs: [QueuedRenderJob] = [], failedJobs: [QueuedRenderJob] = [],
+                recentJobs: [CompletedRenderJob] = [], renderWindow: String? = nil) {
+        self.activeJob = activeJob
+        self.queuedJobs = queuedJobs
+        self.failedJobs = failedJobs
+        self.recentJobs = recentJobs
+        self.renderWindow = renderWindow
         self.serverReachable = serverReachable
         self.lastHeartbeatOkAt = lastHeartbeatOkAt
         self.lastServerError = lastServerError
@@ -62,6 +143,7 @@ public struct WorkerTelemetry: Equatable, Sendable {
 }
 
 public struct RuntimeSnapshot: Equatable, Sendable {
+    public static let defaultBezelPx = 99
     public let playerService: ServiceState
     public let workerService: ServiceState
     public let player: PlayerTelemetry?
@@ -70,6 +152,8 @@ public struct RuntimeSnapshot: Equatable, Sendable {
     public let playlistRevision: Int
     /// `laufzeitbalken` from `playlist.json`; on when the field or the file is missing.
     public let progressBarEnabled: Bool
+    /// `calibration.bezelPx` from `playlist.json`: gap between two monitors in wall pixels.
+    public let bezelPx: Int
     public let mediaUsedBytes: UInt64
     public let diskFreeBytes: UInt64
     public let previewImageData: Data?
@@ -80,7 +164,9 @@ public struct RuntimeSnapshot: Equatable, Sendable {
     public init(playerService: ServiceState, workerService: ServiceState, player: PlayerTelemetry?,
                 worker: WorkerTelemetry?, playlistCount: Int, playlistRevision: Int, mediaUsedBytes: UInt64,
                 diskFreeBytes: UInt64, previewImageData: Data?, previewModifiedAt: Date?,
-                overallHealth: OverallHealth, statusSummary: String, progressBarEnabled: Bool = true) {
+                overallHealth: OverallHealth, statusSummary: String, progressBarEnabled: Bool = true,
+                bezelPx: Int = RuntimeSnapshot.defaultBezelPx) {
+        self.bezelPx = bezelPx
         self.playerService = playerService
         self.workerService = workerService
         self.player = player
@@ -137,14 +223,14 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
 
     public convenience init(paths: ControlPaths, serviceManager: ServiceManager, logEngine: LogEngine,
                             redactor: SecretRedactor = SecretRedactor(),
-                            activeInterval: TimeInterval = 5, backgroundInterval: TimeInterval = 25) {
+                            activeInterval: TimeInterval = 2, backgroundInterval: TimeInterval = 25) {
         self.init(paths: paths, logEngine: logEngine, redactor: redactor,
                   activeInterval: activeInterval, backgroundInterval: backgroundInterval,
                   now: { Date() }, serviceStatus: { await serviceManager.status(label: $0) })
     }
 
     init(paths: ControlPaths, logEngine: LogEngine, redactor: SecretRedactor = SecretRedactor(),
-         activeInterval: TimeInterval = 5, backgroundInterval: TimeInterval = 25,
+         activeInterval: TimeInterval = 2, backgroundInterval: TimeInterval = 25,
          now: @escaping @Sendable () -> Date,
          serviceStatus: @escaping @Sendable (String) async -> ServiceState) {
         self.paths = paths
@@ -268,7 +354,7 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
             mediaUsedBytes: mediaUsedBytes(media, now: current), diskFreeBytes: diskFreeBytes(media),
             previewImageData: preview?.data, previewModifiedAt: preview?.modifiedAt,
             overallHealth: health, statusSummary: summary,
-            progressBarEnabled: playlist.progressBarEnabled)
+            progressBarEnabled: playlist.progressBarEnabled, bezelPx: playlist.bezelPx)
     }
 
     // MARK: Status files
@@ -286,10 +372,25 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
         var sinkKind: String?
     }
 
+    /// Superset of the active, queued, failed and completed job objects; older workers omit most fields.
     private struct WorkerJobFile: Decodable {
         var id: String?
         var jobType: String?
+        var title: String?
+        var startedAt: String?
+        var finishedAt: String?
+        var progress: Double?
+        var fortschritt: Double?
+        var status: String?
+        var sofortRendern: Bool?
         var ok: Bool?
+        var error: String?
+        var fehler: String?
+    }
+
+    private struct RenderWindowFile: Decodable {
+        var start: String?
+        var end: String?
     }
 
     private struct WorkerStatusFile: Decodable {
@@ -299,6 +400,10 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
         var lastServerError: String?
         var activeJob: WorkerJobFile?
         var lastCompletedJob: WorkerJobFile?
+        var recentJobs: [WorkerJobFile]?
+        var queuedJobs: [WorkerJobFile]?
+        var failedJobs: [WorkerJobFile]?
+        var renderWindow: RenderWindowFile?
     }
 
     private struct PlayerRead {
@@ -351,22 +456,74 @@ public final class RuntimeStatusMonitor: @unchecked Sendable {
         let updated = status.updatedAt.flatMap(InstallerPipeline.parseISODate)
         let fresh = updated.map { abs(now.timeIntervalSince($0)) <= Self.statusMaxAge } ?? false
         let job = status.activeJob
-        let description = job.map { [$0.jobType, $0.id].compactMap { $0 }.joined(separator: " ") }
-            .flatMap { $0.isEmpty ? nil : redactor.redact($0) }
+        let active = job.map { job in
+            ActiveRenderJob(id: redactor.redact(job.id ?? ""), jobType: Self.kind(job), title: title(job),
+                            startedAt: job.startedAt.flatMap(InstallerPipeline.parseISODate),
+                            progress: Self.percent(job.progress ?? job.fortschritt))
+        }
+        // Without a title the description stays `<jobType> <id>`, as older workers produced it.
+        let description = job.map { job in
+            Self.nonEmpty(job.title) ?? [job.jobType, job.id].compactMap { $0 }.joined(separator: " ")
+        }.flatMap { $0.isEmpty ? nil : redactor.redact($0) }
+        let recent = status.recentJobs ?? status.lastCompletedJob.map { [$0] } ?? []
+        var window: String?
+        if let start = Self.nonEmpty(status.renderWindow?.start), let end = Self.nonEmpty(status.renderWindow?.end) {
+            window = redactor.redact("\(start)–\(end)")
+        }
         return WorkerRead(
             telemetry: WorkerTelemetry(
                 serverReachable: status.serverReachable ?? false,
                 lastHeartbeatOkAt: status.lastHeartbeatOkAt.flatMap(InstallerPipeline.parseISODate),
                 lastServerError: status.lastServerError.map { redactor.redact($0) },
-                activeJobDescription: description, isFresh: fresh),
+                activeJobDescription: description, isFresh: fresh, activeJob: active,
+                queuedJobs: (status.queuedJobs ?? []).map { queued($0) },
+                failedJobs: (status.failedJobs ?? []).map { queued($0, defaultStatus: "fehler") },
+                recentJobs: recent.map { completed($0) }, renderWindow: window),
             activeJob: job, lastCompletedJob: status.lastCompletedJob)
     }
 
-    private func readPlaylist(_ url: URL) -> (count: Int, revision: Int, progressBarEnabled: Bool) {
+    private func queued(_ job: WorkerJobFile, defaultStatus: String = "geplant") -> QueuedRenderJob {
+        QueuedRenderJob(id: redactor.redact(job.id ?? ""), jobType: Self.kind(job), title: title(job),
+                        status: redactor.redact(job.status ?? defaultStatus),
+                        sofortRendern: job.sofortRendern ?? false,
+                        progress: Self.percent(job.fortschritt ?? job.progress), error: errorText(job))
+    }
+
+    private func completed(_ job: WorkerJobFile) -> CompletedRenderJob {
+        CompletedRenderJob(id: redactor.redact(job.id ?? ""), jobType: Self.kind(job), title: title(job),
+                           finishedAt: job.finishedAt.flatMap(InstallerPipeline.parseISODate),
+                           ok: job.ok ?? true, error: errorText(job))
+    }
+
+    private func title(_ job: WorkerJobFile) -> String {
+        redactor.redact(Self.nonEmpty(job.title) ?? job.id ?? "")
+    }
+
+    private func errorText(_ job: WorkerJobFile) -> String? {
+        Self.nonEmpty(job.error ?? job.fehler).map { redactor.redact($0) }
+    }
+
+    private static func kind(_ job: WorkerJobFile) -> RenderJobKind {
+        job.jobType.flatMap(RenderJobKind.init(rawValue:)) ?? .unknown
+    }
+
+    private static func percent(_ value: Double?) -> Double? {
+        value.map { min(max($0, 0), 100) }
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return value
+    }
+
+    private func readPlaylist(_ url: URL) -> (count: Int, revision: Int, progressBarEnabled: Bool, bezelPx: Int) {
         guard let data = try? Data(contentsOf: url),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, 0, true) }
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return (0, 0, true, RuntimeSnapshot.defaultBezelPx) }
+        let bezel = ((object["calibration"] as? [String: Any])?["bezelPx"] as? NSNumber)?.intValue
         return ((object["items"] as? [Any])?.count ?? 0, (object["revision"] as? Int) ?? 0,
-                (object["laufzeitbalken"] as? Bool) ?? true)
+                (object["laufzeitbalken"] as? Bool) ?? true,
+                min(max(bezel ?? RuntimeSnapshot.defaultBezelPx, 0), 500))
     }
 
     // MARK: Sink fallback for older player binaries

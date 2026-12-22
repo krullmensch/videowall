@@ -246,7 +246,7 @@ describe('WorkerLoop', () => {
       playlistSync: { syncFromServer: vi.fn() } as never,
       runRender,
     });
-    await expect(renderer.renderJob(storyJob({ expiresAt: new Date(Date.now() - 1000).toISOString() }))).resolves.toBeUndefined();
+    await expect(renderer.renderJob(storyJob({ expiresAt: new Date(Date.now() - 1000).toISOString() }))).rejects.toThrow('abgelaufen');
     expect(runRender).not.toHaveBeenCalled();
     expect(client.downloadStoryMedia).not.toHaveBeenCalled();
     expect(reports.map((r) => r.status)).toEqual(['fehler']);
@@ -590,5 +590,140 @@ describe('WorkerLoop live copies', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('WorkerLoop job telemetry', () => {
+  const summary = { renderFensterStart: '02:00', renderFensterEnde: '05:00', queued: [], failed: [] };
+
+  function telemetryLoop(getRenderJobsSummary: () => Promise<unknown>) {
+    const statusStore = new WorkerStatusStore(mediaDir);
+    const progress = vi.spyOn(statusStore, 'recordJobProgress');
+    const warn = vi.fn();
+    const renderer = {
+      renderJob: vi.fn(async (_job: unknown, _signal?: AbortSignal, onProgress?: (percent: number) => void) => { onProgress?.(40); }),
+    };
+    const loop = new WorkerLoop({
+      config: config(),
+      client: { getNextRenderJob: async () => ({ job: storyJob() }), getPlaylist: vi.fn(), getRenderJobsSummary } as never,
+      renderer: renderer as never,
+      playlistSync: { syncFromServer: vi.fn(), enforceLocalExpiry: () => 0 } as never,
+      statusStore,
+      log: { ...silentLog, warn },
+    });
+    const status = () => JSON.parse(readFileSync(join(mediaDir, '.worker-status.json'), 'utf8'));
+    return { loop, renderer, progress, warn, status };
+  }
+
+  it('records title, progress and the server summary', async () => {
+    const t = telemetryLoop(async () => summary);
+    await t.loop.tickJob();
+    expect(t.progress).toHaveBeenCalledWith('s1', 40);
+    expect(t.status()).toMatchObject({ renderWindow: { start: '02:00' }, recentJobs: [{ id: 's1', title: '@digital_hsbi', ok: true }] });
+  });
+
+  it('ignores a 404 from older servers and only warns on other errors', async () => {
+    const old = telemetryLoop(async () => { throw new DeviceApiError(404, 'GET', '/summary', ''); });
+    await old.loop.tickJob();
+    expect(old.renderer.renderJob).toHaveBeenCalledTimes(1);
+    expect(old.warn).not.toHaveBeenCalled();
+
+    const broken = telemetryLoop(async () => { throw new Error('offline'); });
+    await broken.loop.tickJob();
+    expect(broken.renderer.renderJob).toHaveBeenCalledTimes(1);
+    expect(broken.warn).toHaveBeenCalled();
+  });
+});
+
+describe('WorkerLoop summary, progress and expiry', () => {
+  const summary = { renderFensterStart: '02:00', renderFensterEnde: '05:00', queued: [], failed: [] };
+  const playlistSync = { syncFromServer: vi.fn(), enforceLocalExpiry: () => 0 };
+
+  it('refreshes the job summary while a render is in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = deferred();
+      const getRenderJobsSummary = vi.fn(async () => summary);
+      const loop = new WorkerLoop({
+        config: config({ jobPollMs: 1000 }),
+        client: {
+          getNextRenderJob: async () => ({ job: storyJob() }),
+          getPlaylist: async () => ({}),
+          getRenderJobsSummary,
+        } as never,
+        renderer: { renderJob: () => gate.promise } as never,
+        playlistSync: playlistSync as never,
+        statusStore: new WorkerStatusStore(mediaDir),
+        log: silentLog,
+      });
+      loop.start();
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(getRenderJobsSummary.mock.calls.length).toBeGreaterThanOrEqual(3);
+      loop.stop();
+      gate.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records an expired story as failed', async () => {
+    const statusStore = new WorkerStatusStore(mediaDir);
+    const client = {
+      getNextRenderJob: async () => ({ job: storyJob({ expiresAt: new Date(Date.now() - 1000).toISOString() }) }),
+      reportStoryStatus: async () => ({}),
+      getPlaylist: vi.fn(),
+    };
+    const renderer = new StoryRenderer({
+      config: config(),
+      client: client as never,
+      expiryStore: new StoryExpiryStore(mediaDir),
+      playlistSync: playlistSync as never,
+      log: silentLog,
+    });
+    const loop = new WorkerLoop({
+      config: config(),
+      client: client as never,
+      renderer,
+      playlistSync: playlistSync as never,
+      statusStore,
+      log: silentLog,
+    });
+    await loop.tickJob();
+    const status = JSON.parse(readFileSync(join(mediaDir, '.worker-status.json'), 'utf8'));
+    expect(status.lastCompletedJob).toMatchObject({ id: 's1', ok: false });
+  });
+
+  it('coalesces story progress reports while the server hangs', async () => {
+    const hang = deferred();
+    const reports: Array<Record<string, unknown>> = [];
+    let nowMs = Date.now();
+    const renderer = new StoryRenderer({
+      config: config(),
+      client: {
+        reportStoryStatus: async (_id: string, body: Record<string, unknown>) => {
+          reports.push(body);
+          if (body.status === 'laeuft' && body.fortschritt !== 0) await hang.promise;
+          return {};
+        },
+        downloadStoryMedia: async () => {},
+        getPlaylist: async () => ({}),
+      } as never,
+      expiryStore: new StoryExpiryStore(mediaDir),
+      playlistSync: playlistSync as never,
+      runRender: (async (options: { onProgress: (fraction: number) => void }) => {
+        for (const fraction of [0.1, 0.2, 0.3, 0.4, 0.5]) {
+          nowMs += 2000;
+          options.onProgress(fraction);
+        }
+        setTimeout(() => hang.resolve(), 0);
+        return { durationSec: 2, previewBase64: 'abc' };
+      }) as never,
+      now: () => new Date(nowMs),
+      log: silentLog,
+    });
+    await renderer.renderJob(storyJob());
+    expect(reports.map((r) => [r.status, r.fortschritt])).toEqual([
+      ['laeuft', 0], ['laeuft', 10], ['laeuft', 50], ['fertig', undefined],
+    ]);
   });
 });
