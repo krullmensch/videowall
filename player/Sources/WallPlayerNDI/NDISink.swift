@@ -14,6 +14,7 @@ public final class NDISink: FrameSink {
     private var senders: [NDIlib_send_instance_t] = []
 
     public var isNDIActive: Bool { !senders.isEmpty }
+    public var kind: SinkKind { .ndi }
 
     public init(names: [String]) throws {
         guard names.count == 3, Self.initialized else { throw NDISinkError.initFailed }

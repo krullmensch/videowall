@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import WallPlayerCore
 #if WALL_PLAYER_NDI
@@ -25,19 +26,39 @@ func configPath(from arguments: [String]) -> String {
     return arguments[2]
 }
 
-func makeSink(config: PlayerConfig) -> FrameSink {
+// Only set when `simulation` is on; the NDI path never touches AppKit.
+var simulationWindow: SimulationWindow?
+
+func makeSink(config: PlayerConfig, slicer: FrameSlicer) -> FrameSink {
     #if WALL_PLAYER_NDI
-    do {
-        return try NDISink(names: config.senderNames)
-    } catch {
-        fail("could not create NDI senders \(config.senderNames): \(error)", status: 69)  // EX_UNAVAILABLE
-    }
+    let ndiAvailable = true
     #else
+    let ndiAvailable = false
+    #endif
+
+    switch SinkKind.select(simulation: config.simulation, ndiAvailable: ndiAvailable) {
+    case .simulation:
+        FileHandle.standardError.write(Data(
+            "wall-player: SIMULATION, frames are shown in a window, no NDI output\n".utf8
+        ))
+        let window = SimulationWindow()
+        simulationWindow = window
+        return SimulationSink(rotations: { slicer.currentRotations }, present: window.show)
+    case .ndi:
+        #if WALL_PLAYER_NDI
+        do {
+            return try NDISink(names: config.senderNames)
+        } catch {
+            fail("could not create NDI senders \(config.senderNames): \(error)", status: 69)  // EX_UNAVAILABLE
+        }
+        #endif
+    case .null:
+        break
+    }
     FileHandle.standardError.write(Data(
         "wall-player: WARNING built without NDI SDK, frames are discarded (NullSink)\n".utf8
     ))
     return NullSink()
-    #endif
 }
 
 let timestampFormatter: ISO8601DateFormatter = {
@@ -73,15 +94,7 @@ func writeAtomic(_ data: Data, to destination: URL) {
     }
 }
 
-func currentSinkKind() -> String {
-    #if WALL_PLAYER_NDI
-    return "ndi"
-    #else
-    return "null"
-    #endif
-}
-
-func writePlayerStatus(mediaDir: String, stats: Stats, previewJPEG: Data?) {
+func writePlayerStatus(mediaDir: String, stats: Stats, sinkKind: SinkKind, previewJPEG: Data?) {
     let mediaURL = URL(fileURLWithPath: mediaDir, isDirectory: true)
     let position = stats.positionSeconds.isFinite ? stats.positionSeconds : 0
     let status: [String: Any] = [
@@ -94,7 +107,7 @@ func writePlayerStatus(mediaDir: String, stats: Stats, previewJPEG: Data?) {
         "repeated": stats.repeated,
         "skippedFiles": stats.skippedFiles,
         "blackFrames": stats.blackFrames,
-        "sinkKind": currentSinkKind(),
+        "sinkKind": sinkKind.rawValue,
     ]
     if let jsonData = try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]) {
         writeAtomic(jsonData, to: mediaURL.appendingPathComponent(".player-status.json"))
@@ -115,18 +128,20 @@ do {
     fail("could not load config \(path): \(error)", status: 78)  // EX_CONFIG
 }
 
+let slicer = FrameSlicer(rotations: config.rotations)
+let sink = makeSink(config: config, slicer: slicer)
 let engine = PlaybackEngine(
     config: config,
     playlist: Playlist(config: config),
-    slicer: FrameSlicer(rotations: config.rotations),
-    sink: makeSink(config: config)
+    slicer: slicer,
+    sink: sink
 )
 
 // Status without preview image on every switch, so the worker can report it within a second.
 // `engine.stats` leaves the interval values to the stats timer.
 engine.onItemChange = {
     DispatchQueue.main.async {
-        writePlayerStatus(mediaDir: config.mediaDir, stats: engine.stats, previewJPEG: nil)
+        writePlayerStatus(mediaDir: config.mediaDir, stats: engine.stats, sinkKind: sink.kind, previewJPEG: nil)
     }
 }
 
@@ -136,7 +151,8 @@ statsTimer.schedule(deadline: .now() + interval, repeating: interval)
 statsTimer.setEventHandler {
     let stats = engine.reportStats()
     print(statsLine(stats))
-    writePlayerStatus(mediaDir: config.mediaDir, stats: stats, previewJPEG: engine.capturePreviewJPEG())
+    writePlayerStatus(mediaDir: config.mediaDir, stats: stats, sinkKind: sink.kind,
+                      previewJPEG: engine.capturePreviewJPEG())
 }
 
 var signalSources: [DispatchSourceSignal] = []
@@ -149,7 +165,7 @@ for signalNumber in [SIGTERM, SIGINT] {
         var finalStats = engine.reportStats()
         finalStats.ndiActive = false
         print(statsLine(finalStats))
-        writePlayerStatus(mediaDir: config.mediaDir, stats: finalStats, previewJPEG: nil)
+        writePlayerStatus(mediaDir: config.mediaDir, stats: finalStats, sinkKind: sink.kind, previewJPEG: nil)
         FileHandle.standardError.write(Data("wall-player: stopped\n".utf8))
         exit(0)
     }
@@ -162,4 +178,8 @@ FileHandle.standardError.write(Data(
 ))
 engine.start()
 statsTimer.resume()
-RunLoop.main.run()
+if simulationWindow != nil {
+    NSApplication.shared.run()  // window events; signals and timers still arrive on the main queue
+} else {
+    RunLoop.main.run()
+}

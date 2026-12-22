@@ -56,6 +56,12 @@ final class PlayerConfigTests: XCTestCase {
         XCTAssertNil(withoutImage.fallbackImage)
     }
 
+    func testSimulationDefaultsToFalseAndDecodesTrue() throws {
+        XCTAssertFalse(try loadConfig(#"{"mediaDir":"/media"}"#).simulation)
+        XCTAssertFalse(try loadConfig(#"{"mediaDir":"/media","simulation":false}"#).simulation)
+        XCTAssertTrue(try loadConfig(#"{"mediaDir":"/media","simulation":true}"#).simulation)
+    }
+
     private func loadConfig(_ json: String) throws -> PlayerConfig {
         let url = temporaryDirectory.appendingPathComponent("config.json")
         try Data(json.utf8).write(to: url)

@@ -12,6 +12,8 @@ public struct PlayerConfig: Codable, Equatable {
     public var rotations: [Rotation]
     public var fps: Int
     public var statsIntervalSeconds: Int
+    /// Show the outputs in a local window instead of sending them over NDI (developer Mac).
+    public var simulation: Bool
 
     public init(
         mediaDir: String,
@@ -20,7 +22,8 @@ public struct PlayerConfig: Codable, Equatable {
         senderNames: [String] = ["WALL-1", "WALL-2", "WALL-3"],
         rotations: [Rotation] = [.cw, .cw, .cw],
         fps: Int = 30,
-        statsIntervalSeconds: Int = 10
+        statsIntervalSeconds: Int = 10,
+        simulation: Bool = false
     ) {
         self.mediaDir = mediaDir
         self.fallbackFile = fallbackFile
@@ -29,6 +32,7 @@ public struct PlayerConfig: Codable, Equatable {
         self.rotations = rotations
         self.fps = fps
         self.statsIntervalSeconds = statsIntervalSeconds
+        self.simulation = simulation
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -39,6 +43,7 @@ public struct PlayerConfig: Codable, Equatable {
         case rotations
         case fps
         case statsIntervalSeconds
+        case simulation
     }
 
     public init(from decoder: Decoder) throws {
@@ -52,6 +57,7 @@ public struct PlayerConfig: Codable, Equatable {
             ?? [.cw, .cw, .cw]
         fps = try container.decodeIfPresent(Int.self, forKey: .fps) ?? 30
         statsIntervalSeconds = try container.decodeIfPresent(Int.self, forKey: .statsIntervalSeconds) ?? 10
+        simulation = try container.decodeIfPresent(Bool.self, forKey: .simulation) ?? false
 
         try validate()
     }

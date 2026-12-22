@@ -51,7 +51,8 @@ Das Player-Log wird nicht automatisch rotiert. Status, Vorschau und Logs zeigt a
   "senderNames": ["WALL-1", "WALL-2", "WALL-3"],
   "rotations": ["cw", "cw", "cw"],
   "fps": 30,
-  "statsIntervalSeconds": 10
+  "statsIntervalSeconds": 10,
+  "simulation": false
 }
 ```
 
@@ -60,6 +61,8 @@ Das Player-Log wird nicht automatisch rotiert. Status, Vorschau und Logs zeigt a
 - `rotations`: pro Monitor die Drehung im Uhrzeigersinn (`cw`) oder gegen den Uhrzeigersinn (`ccw`).
 - `fallbackFile`: Fallback-Video, relativ zu `mediaDir` oder als absoluter Pfad. Enthält die `playlist.json` einen eigenen `fallback`-Eintrag (vom Worker geschrieben), hat dieser Vorrang – auch wenn er `null` ist.
 - `fallbackImage`: Standbild, relativ zu `mediaDir` oder als absoluter Pfad. Ist nichts abspielbar, sendet der Player dieses Bild statt Schwarzbildern. Lässt es sich nicht laden, erscheint eine Warnung im Log und es bleibt bei Schwarzbildern.
+
+- `simulation` (Default `false`): Nur für Entwickler-Macs. Der Player sendet dann **kein NDI** (auch nicht, wenn er mit dem NDI SDK gebaut ist), sondern zeigt die drei Ausgänge im Fenster „Videowand – Simulation (kein NDI)“. Schließen blendet das Fenster nur aus (Klick aufs Dock-Symbol holt es zurück), die Wiedergabe läuft weiter. Siehe [docs/INSTALLATION.md](../docs/INSTALLATION.md#simulation-auf-einem-entwickler-mac).
 
 Der Worker schreibt neben den Einträgen auch die im Admin-Bereich eingestellte Drehrichtung, die Bildrate und den Kalibrierungsstatus in die `playlist.json`. Drehrichtung und Bildrate (`fps`, 1–60) aus der Playlist haben Vorrang vor `rotations` und `fps` in der `config.json`.
 
@@ -94,7 +97,7 @@ Der Player schreibt alle `statsIntervalSeconds` eine JSON-Zeile nach stdout. Die
 
 Zusätzlich schreibt der Player in den Medienordner:
 
-- `.player-status.json` mit `updatedAt`, `currentFile`, `positionSeconds`, `ndiActive`, `calibrationActive`, den Zählern `sent`, `repeated`, `skippedFiles`, `blackFrames` sowie **`sinkKind`**. `sinkKind` ist `"ndi"`, wenn der Player mit dem NDI SDK gebaut wurde, und `"null"`, wenn er ohne SDK gebaut wurde und alle Frames verwirft (`NullSink`).
+- `.player-status.json` mit `updatedAt`, `currentFile`, `positionSeconds`, `ndiActive`, `calibrationActive`, den Zählern `sent`, `repeated`, `skippedFiles`, `blackFrames` sowie **`sinkKind`**. `sinkKind` nennt die tatsächlich benutzte Ausgabe: `"ndi"` (mit NDI SDK gebaut), `"null"` (ohne SDK gebaut, alle Frames werden verworfen, `NullSink`) oder `"simulation"` (`simulation: true`, Fenster statt NDI).
 - `.player-preview.jpg`, eine Vorschau des aktuellen Wandbilds.
 
 `Videowand.app` liest beide Dateien für ihr Status-Dashboard.

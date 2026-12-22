@@ -231,6 +231,19 @@ deploy/mac/install-worker.sh   # nur wall-worker
 
 Beide installieren standardmäßig nach `~/Library/Application Support/videowand/bin/` und benötigen dafür kein `sudo`. Mit `--bin-dir <PFAD>` lässt sich ein anderer Zielordner wählen; nur wenn dieser nicht beschreibbar ist, wird `sudo` verwendet. Die Skripte durchlaufen nicht den vollständigen Ablauf der Kontroll-App. `install-worker.sh` lädt den Worker-LaunchAgent nur, wenn in `worker.env` echte Werte statt der Platzhalter stehen.
 
+### Simulation auf einem Entwickler-Mac
+
+Ein MacBook kann die spätere Wand vertreten, um den ganzen Ablauf (Upload, Freigabe, Rendern, Wiedergabe, Status, Live-Vorschau) gegen den echten Server zu testen, ohne NDI SDK, Empfänger oder Mac mini.
+
+1. Wie oben installieren (NDI SDK ist nicht nötig).
+2. In `~/Library/Application Support/wall-player/config.json` den Schlüssel `"simulation": true` ergänzen.
+3. Player neu starten: `launchctl kickstart -k gui/$(id -u)/de.hochschule.wall-player`
+
+Der Player zeigt dann die drei Ausgänge im Fenster „Videowand – Simulation (kein NDI)“ und sendet kein NDI. Schließen blendet das Fenster nur aus, ein Klick aufs Dock-Symbol holt es zurück. Admin und `Videowand.app` zeigen „NDI aktiv (Simulation)“. Ein erneuter Installer-Lauf behält den Schlüssel.
+
+- **Nur ein Mac darf gleichzeitig das Geräte-Token des Servers benutzen.** Der Server unterscheidet Macs nicht, Render-Jobs und Status würden sich in die Quere kommen. Vor der Inbetriebnahme des Mac mini die Dienste auf dem Entwickler-Mac stoppen.
+- Auf dem echten Mac mini muss die Simulation aus sein (`"simulation"` entfernen oder auf `false`).
+
 ---
 
 ## 4. NDI SDK, Kiosk-Dauerbetrieb & Kalibrierung
