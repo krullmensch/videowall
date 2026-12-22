@@ -36,7 +36,8 @@ if hasNDI {
 targets.append(.executableTarget(
     name: "wall-player",
     dependencies: executableDependencies,
-    swiftSettings: hasNDI ? [.define("WALL_PLAYER_NDI")] : []
+    // Importing WallPlayerNDI loads the CNDI module, so this target needs the SDK headers as well.
+    swiftSettings: hasNDI ? [.define("WALL_PLAYER_NDI"), .unsafeFlags(["-Xcc", "-I" + ndiDir + "/include"])] : []
 ))
 
 let package = Package(
