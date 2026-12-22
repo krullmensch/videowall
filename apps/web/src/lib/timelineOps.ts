@@ -1,5 +1,6 @@
 import {
   clipsOverlap,
+  createThreeMonitorClips,
   defaultAssetDuration,
   defaultProjektionForAsset,
   domainsCollide,
@@ -351,4 +352,192 @@ export function isSyncGroup(clips: readonly Clip[], clip: Clip): boolean {
 export function wholeLoopCount(rawLoops: number): number | null {
   const nearest = Math.round(rawLoops);
   return nearest >= 1 && Math.abs(rawLoops - nearest) < 0.01 ? nearest : null;
+}
+
+export interface SnapResult {
+  delta: number;
+  guide: number | null;
+}
+
+/** Adjusts `delta` so that the closest moved edge lands exactly on a snap point within `tolerance`. */
+export function snapDelta(
+  edges: readonly number[],
+  delta: number,
+  points: readonly number[],
+  tolerance: number,
+): SnapResult {
+  let best: SnapResult = { delta, guide: null };
+  let bestDist = Infinity;
+  for (const edge of edges) {
+    for (const point of points) {
+      const dist = Math.abs(point - (edge + delta));
+      if (dist <= tolerance + EPS && dist < bestDist) {
+        best = { delta: point - edge, guide: point };
+        bestDist = dist;
+      }
+    }
+  }
+  return best;
+}
+
+/** Start order, simultaneous clips by track (wall first). */
+const byStartThenTrack = (a: Clip, b: Clip) =>
+  a.start - b.start || (a.bereich === 'alle' ? 0 : a.bereich) - (b.bereich === 'alle' ? 0 : b.bereich);
+
+const applyClips = (timeline: Timeline, changed: readonly Clip[]): Timeline => {
+  const map = new Map(changed.map((c) => [c.id, c]));
+  return { ...timeline, clips: timeline.clips.map((c) => map.get(c.id) ?? c) };
+};
+
+const pickClips = (timeline: Timeline, ids: readonly string[]) => {
+  const set = new Set(ids);
+  return {
+    picked: timeline.clips.filter((c) => set.has(c.id)).sort(byStartThenTrack),
+    others: timeline.clips.filter((c) => !set.has(c.id)),
+  };
+};
+
+/** null = Kollision, nichts wird verschoben. trackDelta wirkt nur auf Einzelmonitor-Clips. */
+export function moveClips(
+  timeline: Timeline,
+  ids: readonly string[],
+  delta: number,
+  trackDelta: number,
+): Timeline | null {
+  const { picked, others } = pickClips(timeline, ids);
+  if (picked.length === 0) return timeline;
+  const tracks = picked.flatMap((c) => (c.bereich === 'alle' ? [] : [c.bereich]));
+  const shift = tracks.length ? clamp(trackDelta, 1 - Math.min(...tracks), 3 - Math.max(...tracks)) : 0;
+  const base = Math.max(delta, -picked[0].start);
+
+  attempt: for (const d of [base, base + 0.001, base - 0.001]) {
+    const moved: Clip[] = [];
+    for (const c of picked) {
+      const bereich = c.bereich === 'alle' ? c.bereich : ((c.bereich + shift) as 1 | 2 | 3);
+      let next: Clip = { ...c, bereich, start: ms(c.start + d) + 0 };
+      // Members that touched before can overlap by float noise after rounding.
+      if (hasClipConflict(next, moved)) next = { ...next, start: ms(next.start + 0.001) };
+      if (next.start < 0 || hasClipConflict(next, moved) || hasClipConflict(next, others)) continue attempt;
+      moved.push(next);
+    }
+    return applyClips(timeline, moved);
+  }
+  return null;
+}
+
+export function deleteClips(timeline: Timeline, ids: readonly string[]): Timeline {
+  const set = new Set(ids);
+  return { ...timeline, clips: timeline.clips.filter((c) => !set.has(c.id)) };
+}
+
+/** Changes the area of all given clips at their current times; null if any of them would collide. */
+export function setClipsBereich(
+  timeline: Timeline,
+  ids: readonly string[],
+  bereich: ClipBereich,
+  assets: readonly Asset[],
+): Timeline | null {
+  const { picked, others } = pickClips(timeline, ids);
+  const placed: Clip[] = [...others];
+  const changed: Clip[] = [];
+  for (const clip of picked) {
+    let next: Clip = { ...clip, bereich };
+    if (bereich === 'alle') {
+      delete next.projektion;
+    } else if (clip.bereich === 'alle') {
+      const asset = assets.find((a) => a.id === clip.assetId);
+      next.projektion = asset ? defaultProjektionForAsset(asset, bereich) : 'wand';
+    }
+    // Neighbours that only touch may overlap by float noise; up to 1 ms of nudging resolves that.
+    const rounded = ceilMs(next.start);
+    const start = [next.start, rounded, ms(rounded + 0.001)].find((s) => !hasClipConflict({ ...next, start: s }, placed));
+    if (start === undefined) return null;
+    next = { ...next, start };
+    placed.push(next);
+    changed.push(next);
+  }
+  return applyClips(timeline, changed);
+}
+
+export interface PlacementResult {
+  timeline: Timeline;
+  clipIds: string[];
+  start: number;
+}
+
+/** Places the assets one after another on `bereich`, each in the next fitting gap from `at` on. */
+export function insertAssets(
+  timeline: Timeline,
+  assets: readonly Asset[],
+  bereich: ClipBereich,
+  at: number,
+): PlacementResult {
+  const clips = [...timeline.clips];
+  const added: Clip[] = [];
+  let cursor = Math.max(0, at);
+  for (const asset of assets) {
+    const clip = buildDefaultClip(asset, bereich, 0);
+    clip.start = findInsertStart(clips, bereich, clip.dauer, cursor);
+    cursor = clip.start + clip.dauer;
+    clips.push(clip);
+    added.push(clip);
+  }
+  return {
+    timeline: { ...timeline, clips },
+    clipIds: added.map((c) => c.id),
+    start: added[0]?.start ?? Math.max(0, at),
+  };
+}
+
+export function insertThreeMonitors(
+  timeline: Timeline,
+  assets: readonly [Asset, Asset, Asset],
+  at: number,
+): PlacementResult {
+  const clips = createThreeMonitorClips([...assets]);
+  const start = findInsertStart(timeline.clips, 'alle', clips[0].dauer, at);
+  const added = clips.map((c) => ({ ...c, start }));
+  return {
+    timeline: { ...timeline, clips: [...timeline.clips, ...added] },
+    clipIds: added.map((c) => c.id),
+    start,
+  };
+}
+
+/** Turns the clips into wall clips, in order; each keeps its start or moves to the next fitting gap. */
+export function convertToFullWall(timeline: Timeline, ids: readonly string[]): PlacementResult {
+  const { picked, others } = pickClips(timeline, ids);
+  const placed: Clip[] = [...others];
+  const changed: Clip[] = [];
+  let cursor = 0;
+  for (const clip of picked) {
+    const next: Clip = { ...clip, bereich: 'alle' };
+    if (clip.bereich !== 'alle') {
+      next.projektion = 'wand';
+      delete next.verschiebung;
+    }
+    next.start = findInsertStart(placed, 'alle', clip.dauer, Math.max(clip.start, cursor));
+    cursor = next.start + next.dauer;
+    placed.push(next);
+    changed.push(next);
+  }
+  return {
+    timeline: applyClips(timeline, changed),
+    clipIds: changed.map((c) => c.id),
+    start: changed[0]?.start ?? 0,
+  };
+}
+
+/** Puts three clips side by side on monitors 1, 2, 3 (in time order) at a common start. */
+export function arrangeOnMonitors(timeline: Timeline, ids: readonly [string, string, string]): PlacementResult {
+  const { picked, others } = pickClips(timeline, ids);
+  if (picked.length !== 3) return { timeline, clipIds: [], start: 0 };
+  const longest = Math.max(...picked.map((c) => c.dauer));
+  const start = findInsertStart(others, 'alle', longest, picked[0].start);
+  const changed = picked.map((clip, i): Clip => {
+    const next: Clip = { ...clip, bereich: MONITORS[i], projektion: 'monitor', einpassung: 'füllen', start };
+    delete next.verschiebung;
+    return next;
+  });
+  return { timeline: applyClips(timeline, changed), clipIds: changed.map((c) => c.id), start };
 }

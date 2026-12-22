@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Asset, Clip, Timeline } from '@videowand/shared';
+import { validateTimeline, type Asset, type Clip, type Timeline } from '@videowand/shared';
 import {
   deleteClip,
   findInsertStart,
@@ -18,6 +18,14 @@ import {
   replaceWithSync,
   switchClipBereich,
   updateClip,
+  arrangeOnMonitors,
+  convertToFullWall,
+  deleteClips,
+  insertAssets,
+  insertThreeMonitors,
+  moveClips,
+  setClipsBereich,
+  snapDelta,
 } from '../src/lib/timelineOps';
 
 const clip = (id: string, bereich: Clip['bereich'], start: number, dauer: number, extra: Partial<Clip> = {}): Clip => ({
@@ -314,5 +322,147 @@ describe('timelineOps: mobile placement projection', () => {
     const video = asset('v', 'video', 12.5);
     const t = tl(clip('w', 'alle', 0, 10.5, { assetId: 'v', inPunkt: 2 }));
     expect(replaceWithSync(t, 'w', video).timeline.clips.every((c) => c.inPunkt === 2)).toBe(true);
+  });
+});
+
+const byId = (t: Timeline, id: string) => t.clips.find((c) => c.id === id)!;
+const errorsOf = (t: Timeline) => validateTimeline(t, [asset('a', 'bild')]).errors;
+
+describe('timelineOps: snapDelta', () => {
+  it('snaps the closest edge onto a point', () => {
+    expect(snapDelta([10, 15], 4.9, [20], 0.2)).toEqual({ delta: 5, guide: 20 });
+  });
+  it('leaves the delta unchanged outside the tolerance', () => {
+    expect(snapDelta([10, 15], 4.5, [20], 0.2)).toEqual({ delta: 4.5, guide: null });
+  });
+  it('prefers the nearer of two hits', () => {
+    expect(snapDelta([10], 0, [9.85, 10.1], 0.2)).toEqual({ delta: 10.1 - 10, guide: 10.1 });
+  });
+});
+
+describe('timelineOps: group move and delete', () => {
+  it('keeps distances and stops the earliest clip at 0', () => {
+    const t = tl(clip('a', 1, 2, 2), clip('b', 1, 5, 2));
+    const next = moveClips(t, ['a', 'b'], -3, 0)!;
+    expect(next.clips.map((c) => c.start)).toEqual([0, 3]);
+    expect(t.clips.map((c) => c.start)).toEqual([2, 5]);
+  });
+  it('shifts monitor clips together, limited to tracks 1..3, wall clips stay wall clips', () => {
+    const t = tl(clip('a', 1, 0, 2), clip('b', 2, 0, 2), clip('w', 'alle', 5, 2));
+    const next = moveClips(t, ['a', 'b', 'w'], 0, 2)!;
+    expect(next.clips.map((c) => c.bereich)).toEqual([2, 3, 'alle']);
+  });
+  it('returns null when one member hits a foreign clip', () => {
+    const t = tl(clip('a', 1, 0, 2), clip('b', 2, 0, 2), clip('x', 2, 4, 2));
+    expect(moveClips(t, ['a', 'b'], 3, 0)).toBeNull();
+  });
+  it('ignores the old places of the moved clips', () => {
+    const t = tl(clip('a', 1, 0, 5), clip('b', 1, 5, 5));
+    expect(moveClips(t, ['a', 'b'], 2, 0)!.clips.map((c) => c.start)).toEqual([2, 7]);
+  });
+  it('lets a snapped clip touch a predecessor with a float end', () => {
+    const t = tl(clip('p', 1, 0.1, 5.2), clip('m', 1, 10, 2));
+    const next = moveClips(t, ['m'], 5.3 - 10, 0);
+    expect(next).not.toBeNull();
+    expect(errorsOf(next!)).toEqual([]);
+    expect(Math.abs(byId(next!, 'm').start - (0.1 + 5.2))).toBeLessThanOrEqual(0.002);
+  });
+  it('lets a snapped clip touch a successor', () => {
+    const t = tl(clip('m', 1, 0, 0.2), clip('n', 1, 0.3, 2));
+    const next = moveClips(t, ['m'], 0.1, 0)!;
+    expect(errorsOf(next)).toEqual([]);
+    expect(Math.abs(byId(next, 'm').start - 0.1)).toBeLessThanOrEqual(0.002);
+  });
+  it('keeps touching group members free of conflicts after rounding', () => {
+    const t = tl(clip('a', 1, 0, 0.2), clip('b', 1, 0.2, 1));
+    const next = moveClips(t, ['a', 'b'], 0.1, 0)!;
+    expect(next).not.toBeNull();
+    expect(errorsOf(next)).toEqual([]);
+    expect(Math.abs(byId(next, 'b').start - 0.3)).toBeLessThanOrEqual(0.002);
+  });
+  it('deleteClips removes all given clips', () => {
+    const t = tl(clip('a', 1, 0, 1), clip('b', 2, 0, 1), clip('c', 3, 0, 1));
+    expect(deleteClips(t, ['a', 'c']).clips.map((c) => c.id)).toEqual(['b']);
+    expect(t.clips).toHaveLength(3);
+  });
+});
+
+describe('timelineOps: setClipsBereich', () => {
+  const tall = asset('a', 'bild', undefined, 1080, 1920);
+  it('returns null when clips would collide with each other', () => {
+    const t = tl(clip('a', 1, 0, 5), clip('b', 2, 0, 5));
+    expect(setClipsBereich(t, ['a', 'b'], 3, [tall])).toBeNull();
+  });
+  it('removes projektion for the wall and sets the default coming from the wall', () => {
+    const wall = setClipsBereich(tl(clip('a', 1, 0, 5, { projektion: 'monitor' })), ['a'], 'alle', [tall])!;
+    expect(wall.clips[0]!.bereich).toBe('alle');
+    expect(wall.clips[0]).not.toHaveProperty('projektion');
+    const mon = setClipsBereich(tl(clip('a', 'alle', 0, 5)), ['a'], 2, [tall])!;
+    expect(mon.clips[0]).toMatchObject({ bereich: 2, projektion: 'monitor' });
+  });
+  it('keeps projektion between monitors', () => {
+    const t = tl(clip('a', 1, 0, 5, { projektion: 'wand' }));
+    expect(setClipsBereich(t, ['a'], 3, [tall])!.clips[0]).toMatchObject({ bereich: 3, projektion: 'wand' });
+  });
+  it('accepts clips that only touch with float noise', () => {
+    const t = tl(clip('p', 1, 0.1, 5.2), clip('m', 2, 5.3, 2));
+    const next = setClipsBereich(t, ['m'], 1, [tall])!;
+    expect(next).not.toBeNull();
+    expect(errorsOf(next)).toEqual([]);
+    expect(Math.abs(byId(next, 'm').start - 5.3)).toBeLessThanOrEqual(0.002);
+  });
+});
+
+describe('timelineOps: insert and templates', () => {
+  it('insertAssets lines up two 30s images', () => {
+    const r = insertAssets(tl(), [asset('a', 'bild'), asset('b', 'bild')], 1, 0);
+    expect(r.timeline.clips.map((c) => [c.assetId, c.start, c.dauer])).toEqual([['a', 0, 30], ['b', 30, 30]]);
+    expect(r.clipIds).toEqual(r.timeline.clips.map((c) => c.id));
+    expect(r.start).toBe(0);
+  });
+  it('insertAssets skips a gap that is too small', () => {
+    const t = tl(clip('x', 1, 10, 5));
+    const r = insertAssets(t, [asset('a', 'bild')], 1, 0);
+    expect(r.start).toBe(15);
+    expect(t.clips).toHaveLength(1);
+  });
+  it('insertThreeMonitors uses the shortest duration at a common start', () => {
+    const three = [asset('a', 'bild'), asset('v', 'video', 12), asset('c', 'bild')] as const;
+    const r = insertThreeMonitors(tl(clip('x', 2, 0, 4)), three, 0);
+    const placed = r.timeline.clips.filter((c) => r.clipIds.includes(c.id));
+    expect(placed.map((c) => [c.bereich, c.start, c.dauer, c.projektion])).toEqual([
+      [1, 4, 12, 'monitor'],
+      [2, 4, 12, 'monitor'],
+      [3, 4, 12, 'monitor'],
+    ]);
+    expect(r.start).toBe(4);
+  });
+  it('convertToFullWall lays simultaneous clips one after another, by start then track', () => {
+    const t = tl(clip('b', 2, 0, 5, { verschiebung: { x: 1, y: 0 } }), clip('a', 1, 0, 5));
+    const r = convertToFullWall(t, ['b', 'a']);
+    expect(r.clipIds).toEqual(['a', 'b']);
+    expect(byId(r.timeline, 'a')).toMatchObject({ bereich: 'alle', projektion: 'wand', start: 0 });
+    expect(byId(r.timeline, 'b')).toMatchObject({ bereich: 'alle', projektion: 'wand', start: 5 });
+    expect(byId(r.timeline, 'b')).not.toHaveProperty('verschiebung');
+    expect(r.start).toBe(0);
+    expect(t.clips[0]!.bereich).toBe(2);
+  });
+  it('arrangeOnMonitors puts three clips side by side at the earliest start', () => {
+    const t = tl(clip('c', 1, 60, 3), clip('a', 1, 0, 5), clip('b', 1, 30, 4, { einpassung: 'einpassen' }));
+    const r = arrangeOnMonitors(t, ['a', 'b', 'c']);
+    expect(r.clipIds).toEqual(['a', 'b', 'c']);
+    expect(r.clipIds.map((id) => byId(r.timeline, id)).map((c) => [c.bereich, c.start, c.dauer])).toEqual([
+      [1, 0, 5],
+      [2, 0, 4],
+      [3, 0, 3],
+    ]);
+    expect(byId(r.timeline, 'b')).toMatchObject({ projektion: 'monitor', einpassung: 'füllen' });
+    expect(r.start).toBe(0);
+  });
+  it('arrangeOnMonitors takes the next common gap for the longest duration', () => {
+    const t = tl(clip('a', 1, 0, 5), clip('b', 2, 0, 2), clip('c', 3, 0, 2), clip('x', 2, 3, 4));
+    const r = arrangeOnMonitors(t, ['a', 'b', 'c']);
+    expect(r.start).toBe(7);
+    expect(r.clipIds.map((id) => byId(r.timeline, id).start)).toEqual([7, 7, 7]);
   });
 });
