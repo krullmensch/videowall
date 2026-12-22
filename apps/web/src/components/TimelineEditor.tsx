@@ -706,6 +706,8 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
     drag?.viewDuration ?? 0,
     effectiveTotal > TIMELINE_BASE_DURATION ? Math.ceil((effectiveTotal + 5) / 5) * 5 : TIMELINE_BASE_DURATION,
   );
+  const viewDurationRef = useRef(viewDuration);
+  viewDurationRef.current = viewDuration;
   const playback = usePlayback(total);
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
@@ -1042,7 +1044,15 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       return 3;
     };
 
+    const scroller = scrollRef.current;
+    let lastMove: PointerEvent | null = null;
+    // Scrollen bei ruhender Maus (Rad, Trackpad) verschiebt den Clip mit.
+    const onScroll = () => {
+      if (lastMove) onMove(lastMove);
+    };
+
     const onMove = (ev: PointerEvent) => {
+      lastMove = ev;
       const dxPx = ev.clientX - startX + ((scrollRef.current?.scrollLeft ?? 0) - startScroll);
       const dx = dxPx * secPerPx;
       const cur = dragRef.current;
@@ -1088,6 +1098,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
               }));
           const next: DragState = {
             ...cur,
+            viewDuration: viewDurationRef.current,
             conflict: !result,
             guide: result ? guide : null,
             group: { clips: preview, delta, trackDelta },
@@ -1179,7 +1190,9 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
         bereich: nextBereich,
         conflict: hasColl,
         guide: hasColl ? null : guide,
-        viewDuration: cur.viewDuration,
+        // Höchststand halten: schrumpft die Ansicht mitten im Ziehen, klemmt der
+        // Browser scrollLeft und der Clip springt unter der Maus weg.
+        viewDuration: viewDurationRef.current,
       };
       dragRef.current = next;
       setDrag(next);
@@ -1189,6 +1202,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      scroller?.removeEventListener('scroll', onScroll);
       const fin = dragRef.current;
       dragRef.current = null;
       setDrag(null);
@@ -1240,6 +1254,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    scroller?.addEventListener('scroll', onScroll);
   };
 
   // --- Global Keyboard Shortcuts ---

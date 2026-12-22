@@ -608,6 +608,45 @@ describe('TimelineEditor', () => {
       }
     });
 
+    it('behält die größte Ansicht bis zum Loslassen, damit nichts unter der Maus springt', () => {
+      const rectSpy = mockLane();
+      try {
+        const { container } = render(<Harness initial={clip(10)} assets={[asset('a1')]} />);
+        const grid = screen.getByTestId('timeline-grid');
+        const block = container.querySelector('[data-clip-id="c1"]')!;
+        pointer('pointerDown', block, 100);
+        pointer('pointerMove', window, 900); // +80 s => Ende 90 s
+        expect(grid.style.width).toBe(gridWidth(95));
+        pointer('pointerMove', window, 100);
+        expect(grid.style.width).toBe(gridWidth(95));
+        pointer('pointerUp', window, 100);
+        expect(grid.style.width).toBe(gridWidth(60));
+      } finally {
+        rectSpy.mockRestore();
+      }
+    });
+
+    it('führt den Clip beim Scrollen ohne Mausbewegung mit', () => {
+      const rectSpy = mockLane();
+      const onChange = vi.fn();
+      try {
+        const { container } = render(
+          <TimelineEditor timeline={clip(10)} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />,
+        );
+        const scroller = screen.getByTestId('timeline-grid').parentElement!;
+        Object.defineProperty(scroller, 'scrollLeft', { value: 0, writable: true });
+        const block = container.querySelector('[data-clip-id="c1"]')!;
+        pointer('pointerDown', block, 100);
+        pointer('pointerMove', window, 130); // +3 s
+        scroller.scrollLeft = 50;
+        fireEvent.scroll(scroller); // +5 s
+        pointer('pointerUp', window, 130);
+        expect(onChange.mock.calls[0][0].clips[0].start).toBe(8);
+      } finally {
+        rectSpy.mockRestore();
+      }
+    });
+
     it('rechnet Scrollen während des Ziehens in die Verschiebung ein', () => {
       const rectSpy = mockLane();
       const onChange = vi.fn();
