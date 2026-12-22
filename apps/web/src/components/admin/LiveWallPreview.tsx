@@ -10,8 +10,9 @@ const STALE_AFTER_FAILURES = 3;
 /**
  * Muted copy of what the wall is playing, kept in step with the player's reported
  * position. The player's still image appears only when there is no video.
+ * `paused` rests an instance that is covered by another one.
  */
-export function LiveWallPreview({ previewKey }: { previewKey: number }) {
+export function LiveWallPreview({ previewKey, paused = false }: { previewKey: number; paused?: boolean }) {
   const [data, setData] = useState<AdminPlayerStatusResponse | null>(null);
   const [stale, setStale] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -19,6 +20,10 @@ export function LiveWallPreview({ previewKey }: { previewKey: number }) {
   const [timedSrc, setTimedSrc] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const pollRef = useRef<() => void>(() => {});
+  const wasPaused = useRef(paused);
   const latest = useRef<{ data: AdminPlayerStatusResponse; receivedAt: number } | null>(null);
 
   const status = data?.status ?? null;
@@ -34,6 +39,7 @@ export function LiveWallPreview({ previewKey }: { previewKey: number }) {
 
   const play = useCallback(
     (video: HTMLVideoElement) => {
+      if (pausedRef.current) return;
       video.muted = true;
       video.play()?.catch((error: unknown) => {
         // AbortError: interrupted by a source change or a background tab, not a refusal.
@@ -59,7 +65,7 @@ export function LiveWallPreview({ previewKey }: { previewKey: number }) {
     let inFlight = false;
     let failures = 0;
     const poll = async () => {
-      if (document.hidden || inFlight) return;
+      if (document.hidden || pausedRef.current || inFlight) return;
       inFlight = true;
       try {
         const next = await getAdminPlayerStatus();
@@ -75,6 +81,7 @@ export function LiveWallPreview({ previewKey }: { previewKey: number }) {
         inFlight = false;
       }
     };
+    pollRef.current = () => void poll();
     void poll();
     const timer = setInterval(() => void poll(), POLL_MS);
     const onVisibility = () => void poll();
@@ -91,6 +98,15 @@ export function LiveWallPreview({ previewKey }: { previewKey: number }) {
   }, [attempt, showVideo, play]);
 
   useEffect(sync, [data, sync]);
+
+  useEffect(() => {
+    if (paused) videoRef.current?.pause();
+    else if (wasPaused.current) {
+      pollRef.current();
+      if (videoRef.current) play(videoRef.current);
+    }
+    wasPaused.current = paused;
+  }, [paused, play]);
 
   useEffect(() => {
     if (!showBar) return;
@@ -119,7 +135,7 @@ export function LiveWallPreview({ previewKey }: { previewKey: number }) {
           ref={videoRef}
           src={src}
           muted
-          autoPlay
+          autoPlay={!paused}
           playsInline
           preload="auto"
           aria-label="Live-Vorschau der Videowand"

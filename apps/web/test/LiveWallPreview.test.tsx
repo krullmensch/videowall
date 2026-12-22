@@ -97,6 +97,25 @@ describe('LiveWallPreview video', () => {
     expect(screen.queryByText('Vorschau veraltet')).not.toBeInTheDocument();
   });
 
+  it('stops polling and pauses the video while paused, and resumes afterwards', async () => {
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    const view = render(<LiveWallPreview previewKey={0} />);
+    await tick();
+    view.rerender(<LiveWallPreview previewKey={0} paused />);
+    expect(pause).toHaveBeenCalled();
+    getStatus.mockClear();
+    play.mockClear();
+    loadMetadata(10);
+    await tick(6000);
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(play).not.toHaveBeenCalled();
+
+    view.rerender(<LiveWallPreview previewKey={0} />);
+    await tick();
+    expect(getStatus).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalled();
+  });
+
   it('marks the still as outdated while offline', async () => {
     getStatus.mockResolvedValue(response({}, { online: false }));
     render(<LiveWallPreview previewKey={0} />);

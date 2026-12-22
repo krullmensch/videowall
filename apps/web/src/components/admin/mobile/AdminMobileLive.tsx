@@ -93,7 +93,7 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
         aria-label="Live-Vorschau vergrößern"
         className="relative block w-full touch-manipulation text-left transition-opacity active:opacity-80"
       >
-        <LiveWallPreview previewKey={controller.refreshKey} />
+        <LiveWallPreview previewKey={controller.refreshKey} paused={previewOpen} />
         <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-zinc-200 backdrop-blur-sm">
           <Eye className="size-3.5" aria-hidden="true" />
           <span>Vergrößern</span>
