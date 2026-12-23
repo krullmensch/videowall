@@ -187,6 +187,21 @@ describe('buildBeitragFilterPlan', () => {
     expect(plain.plan.filterComplex).not.toContain('transpose');
   });
 
+  it('loops GIF stills with -stream_loop instead of the image2-only -loop/-framerate', () => {
+    const inputsFor = (overrides: Partial<Asset>, path: string) => buildBeitragFilterPlan(makeJob({
+      assets: [makeAsset({ id: 'a1', ...overrides })],
+      timeline: { version: 1, clips: [{ id: 'c1', assetId: 'a1', bereich: 'alle', start: 0, dauer: 2.5, einpassung: 'füllen' }] },
+    }), new Map([['a1', path]])).plan.inputs;
+    const looped = (path: string) => [['-stream_loop', '-1', '-t', '2.500', '-i', path]];
+
+    expect(inputsFor({ mimeType: 'image/gif' }, '/tmp/a1')).toEqual(looped('/tmp/a1'));
+    expect(inputsFor({ mimeType: 'image/octet-stream', originalName: 'X.GIF' }, '/tmp/a1')).toEqual(looped('/tmp/a1'));
+    expect(inputsFor({ mimeType: 'image/octet-stream' }, '/tmp/a1.gif')).toEqual(looped('/tmp/a1.gif'));
+    const exif6 = resolve(dirname(fileURLToPath(import.meta.url)), '../../server/test/fixtures/portrait-exif6.jpg');
+    expect(inputsFor({ mimeType: 'image/jpeg', originalName: 'p.gif' }, exif6)).toEqual([['-noautorotate', ...looped(exif6)[0]!]]);
+    expect(inputsFor({}, '/tmp/a1')).toEqual([['-loop', '1', '-framerate', '30', '-t', '2.500', '-i', '/tmp/a1']]);
+  });
+
   it('throws clear errors when an asset or local file path is missing', () => {
     const asset = makeAsset({ id: 'a1' });
     const clip = { id: 'c1', assetId: 'a1', bereich: 1 as const, start: 0, dauer: 1, einpassung: 'füllen' as const };
@@ -671,4 +686,70 @@ describe.skipIf(!toolsAvailable)('real ffmpeg timeline render', () => {
       }
     }
   }, 60_000);
+
+  describe('GIF stills', () => {
+    const DAUER = 2.35;
+
+    /** Extensionless like the worker's downloads (`<workDir>/<assetId>`). */
+    function makeGif(name: string, args: string[]): string {
+      const path = join(root, name);
+      const res = spawnSync('ffmpeg', ['-y', '-v', 'error', ...args, '-f', 'gif', path], { encoding: 'utf8' });
+      expect(res.stderr).toBe('');
+      expect(res.status).toBe(0);
+      return path;
+    }
+
+    async function renderStill(name: string, path: string, asset: Partial<Asset>): Promise<string> {
+      const job = makeJob({
+        bezelPx: 0,
+        assets: [makeAsset({ id: 'g', breite: 64, hoehe: 64, ...asset })],
+        timeline: { version: 1, clips: [{ id: 'c1', assetId: 'g', bereich: 'alle', start: 0, dauer: DAUER, einpassung: 'füllen' }] },
+      });
+      const { plan, durationSec } = buildBeitragFilterPlan(job, new Map([['g', path]]));
+      expect(durationSec).toBeCloseTo(DAUER, 3);
+      const outputPath = join(root, `${name}.mp4`);
+      // Rejects when ffmpeg exits non-zero.
+      const result = await runFfmpegRender({
+        ffmpegBin: 'ffmpeg', ffprobeBin: 'ffprobe', encoder: 'libx264', threads: 2, useTaskPolicy: false,
+        fps: job.fps, plan, durationSec, outputPath, timeoutMs: 50_000,
+      });
+      expect(Math.abs(result.durationSec - DAUER)).toBeLessThanOrEqual(1 / job.fps);
+      expect(Math.abs(probeVideo(outputPath).duration - DAUER)).toBeLessThanOrEqual(1 / job.fps);
+      return outputPath;
+    }
+
+    const expectRed = ([r, g, b]: [number, number, number]) => {
+      expect(r).toBeGreaterThan(150);
+      expect(g + b).toBeLessThan(80);
+    };
+    const expectBlue = ([r, g, b]: [number, number, number]) => {
+      expect(b).toBeGreaterThan(150);
+      expect(r + g).toBeLessThan(80);
+    };
+
+    it('renders a static one-frame GIF for the whole clip', async () => {
+      const gif = makeGif('static-gif', ['-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1', '-frames:v', '1']);
+      const out = await renderStill('static-gif', gif, { mimeType: 'image/gif', originalName: 'static.gif' });
+      for (const t of [0, 1.2, 2.25]) expectRed(samplePixel(out, t, 1620, 960));
+    }, 60_000);
+
+    // `-loop 0` = endless, `-loop -1` = play once (no loop extension): both must fill the clip.
+    it.each([['endless', '0'], ['play-once', '-1']])('repeats an animated multi-frame GIF (%s) for the whole clip', async (kind, loop) => {
+      const gif = makeGif(`animated-${kind}`, [
+        '-f', 'lavfi', '-i', 'color=c=red:s=64x64:r=10:d=0.5',
+        '-f', 'lavfi', '-i', 'color=c=blue:s=64x64:r=10:d=0.5',
+        '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0', '-loop', loop,
+      ]);
+      const out = await renderStill(`animated-${kind}`, gif, { mimeType: 'image/gif', originalName: 'animated.gif' });
+      for (const t of [0.25, 1.25, 2.25]) expectRed(samplePixel(out, t, 1620, 960));
+      for (const t of [0.75, 1.75]) expectBlue(samplePixel(out, t, 1620, 960));
+    }, 60_000);
+
+    it('renders a PNG that merely carries a .gif name', async () => {
+      const png = join(root, 'misnamed');
+      await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: 240, g: 10, b: 10 } } }).png().toFile(png);
+      const out = await renderStill('misnamed', png, { mimeType: 'image/png', originalName: 'misnamed.gif' });
+      for (const t of [0, 2.25]) expectRed(samplePixel(out, t, 1620, 960));
+    }, 60_000);
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -303,7 +303,77 @@ describe('AdminDashboardPage (mobile)', () => {
     await user.click(await screen.findByRole('button', { name: /Neuer Entwurf/ }));
     const sheet = await screen.findByRole('dialog');
     await user.click(within(sheet).getByRole('button', { name: 'Freigeben' }));
-    await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in'));
+    await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in', NOW));
+  });
+
+  it('Eingang: nach 409 zeigt das Sheet Meldung und neuen Stand und gibt diesen frei', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.freigeben).mockRejectedValueOnce(new api.ApiError(409, 'Beitrag wurde geändert.'));
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: /Neuer Entwurf/ }));
+    const sheet = await screen.findByRole('dialog');
+    const entry = SAMPLE_DASHBOARD.eingang[0]!;
+    const later = '2026-12-09T11:00:00.000Z';
+    vi.mocked(api.getDashboard).mockClear();
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      eingang: [{ ...entry, beitrag: { ...entry.beitrag, titel: 'Geänderter Entwurf', aktualisiertAm: later } }],
+    });
+    await user.click(within(sheet).getByRole('button', { name: 'Freigeben' }));
+
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('Beitrag wurde geändert.');
+    expect(await within(sheet).findByText('Geänderter Entwurf')).toBeInTheDocument();
+    expect(api.getDashboard).toHaveBeenCalledTimes(1);
+    await user.click(within(sheet).getByRole('button', { name: 'Freigeben' }));
+    await waitFor(() => expect(api.freigeben).toHaveBeenLastCalledWith('b-in', later));
+  });
+
+  it('Eingang: Freigeben direkt nach dem Speichern des Zeitraums nutzt den neuen Stand', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminUpdateBeitrag).mockResolvedValue({ beitrag: SAMPLE_DASHBOARD.eingang[0]!.beitrag });
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: /Neuer Entwurf/ }));
+    const sheet = await screen.findByRole('dialog');
+    const entry = SAMPLE_DASHBOARD.eingang[0]!;
+    const later = '2026-12-09T11:00:00.000Z';
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      eingang: [{ ...entry, beitrag: { ...entry.beitrag, abspielVon: '2027-01-15', aktualisiertAm: later } }],
+    });
+    await user.click(within(sheet).getByRole('button', { name: 'Zeitraum ändern' }));
+    fireEvent.change(await screen.findByLabelText('Von'), { target: { value: '2027-01-15' } });
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    await waitFor(() => expect(screen.queryByLabelText('Von')).not.toBeInTheDocument());
+    expect(api.adminUpdateBeitrag).toHaveBeenCalledWith('b-in', { abspielVon: '2027-01-15', abspielBis: null });
+    await user.click(screen.getByRole('button', { name: 'Freigeben' }));
+    await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in', later));
+    expect(api.freigeben).toHaveBeenCalledTimes(1);
+  });
+
+  it('Queue: inaktive Beiträge haben Badge, keine ETA und kein „Jetzt abspielen“', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: {
+        ...SAMPLE_DASHBOARD.jetztLaeuft,
+        playerStatus: { ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!, currentBeitragId: 'b-q1' },
+      },
+      queue: [
+        { position: 0, beitrag: queueBeitrag1 },
+        { position: 1, beitrag: { ...queueBeitrag2, abspielVon: '2099-03-01' } },
+      ],
+    });
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+    const list = await screen.findByRole('list', { name: 'Wiedergabe-Reihenfolge' });
+    const row = within(list).getByText('Queue-Zwei').closest('li')!;
+    expect(row).toHaveTextContent('Startet am 01.03.2099');
+    expect(row).not.toHaveTextContent('frühestens');
+    expect(within(row).getByRole('button', { name: 'Jetzt abspielen' })).toBeDisabled();
   });
 
   it('Queue: play-now is confirmed and sort mode commits a single putQueue', async () => {

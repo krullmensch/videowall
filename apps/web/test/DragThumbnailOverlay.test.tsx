@@ -3,6 +3,7 @@ import type { Asset } from '@videowand/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DragThumbnailOverlay } from '../src/components/DragThumbnailOverlay';
 import { MediaLibrary } from '../src/components/MediaLibrary';
+import type { UploadQueue } from '../src/hooks/useUploadQueue';
 import {
   PENDULUM_MAX_ANGLE,
   createPendulum,
@@ -172,16 +173,25 @@ describe('DragThumbnailOverlay', () => {
   });
 });
 
+const idleQueue: UploadQueue = {
+  items: [],
+  hasActiveUploads: false,
+  activeCount: 0,
+  enqueueFiles: async () => undefined,
+  cancelUpload: () => undefined,
+  retryUpload: () => undefined,
+  dismissUpload: () => undefined,
+  clearAll: () => undefined,
+};
+
 describe('MediaLibrary drag wiring', () => {
   function renderLibrary() {
     return render(
       <MediaLibrary
-        beitragId="b1"
-        ensureBeitrag={async () => 'b1'}
+        uploadQueue={idleQueue}
         assets={[asset('a1', 'bild', 'poster.png')]}
         selectedAssetIds={[]}
         onToggleSelect={() => undefined}
-        onUploaded={async () => undefined}
       />,
     );
   }

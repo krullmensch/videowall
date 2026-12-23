@@ -74,12 +74,14 @@ export function DatenschutzPage() {
             <code className="font-mono text-zinc-100">videowand.tutorial.v1</code> merkt sich, dass du das
             Tutorial auf der Startseite gesehen oder übersprungen hast, damit es nicht bei jedem Besuch
             erneut startet. Der Schlüssel{' '}
-            <code className="font-mono text-zinc-100">videowand.mobileDraftId.v1</code> wird nur auf
-            Smartphones genutzt: Er speichert vorübergehend die ID deines unvollendeten Entwurfs (dein
+            <code className="font-mono text-zinc-100">videowand.mobileDraftId.v1</code> speichert
+            vorübergehend die ID deines unvollendeten Entwurfs (dein
             privater Status-Link), damit deine Eingaben bei einem App-Wechsel oder Neuladen nicht verloren
             gehen. Der Eintrag wird gelöscht, sobald du den Entwurf einreichst oder verwerfst. Bis dahin
-            könnte jeder, der Zugriff auf die Browserdaten deines Geräts hat, die Entwurfs-ID sehen; das
-            zeigt die ID selbst, nicht aber den Inhalt deines Beitrags. Für Einreichende werden keine
+            kann jeder, der Zugriff auf die Browserdaten deines Geräts hat, über die gespeicherte ID deinen
+            Entwurf öffnen, ansehen, ändern oder zurückziehen. Reiche den Entwurf auf gemeinsam genutzten
+            Rechnern deshalb ein oder verwirf ihn über „Neuer Entwurf“ (am Smartphone: „Entwurf verwerfen“),
+            bevor du den Platz verlässt. Für Einreichende werden keine
             Cookies gesetzt; nur der Admin-Bereich nutzt ein Anmelde-Cookie. Es wird kein Tracking
             eingesetzt und keine Daten an Dritte weitergegeben.
           </p>

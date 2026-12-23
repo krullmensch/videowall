@@ -45,6 +45,8 @@ function germanMessage(status: number, serverMessage?: string): string {
       return 'Nicht gefunden.';
     case 413:
       return 'Die Datei ist zu groß.';
+    case 429:
+      return 'Zu viele Anfragen. Bitte kurz warten und erneut versuchen.';
     case 0:
       return 'Der Server ist nicht erreichbar.';
     default:
@@ -93,8 +95,13 @@ export const updateBeitrag = (id: string, body: UpdateBeitragRequest) =>
   request<BeitragDetailResponse>('PATCH', `/api/beitraege/${enc(id)}`, body);
 export const einreichen = (id: string) =>
   request<BeitragDetailResponse>('POST', `/api/beitraege/${enc(id)}/einreichen`);
-export const zurueckziehen = (id: string) =>
-  request<{ ok: true }>('POST', `/api/beitraege/${enc(id)}/zurueckziehen`);
+/** `expectedStatus`: the server answers 409 instead of deleting if the Beitrag has another status by now. */
+export const zurueckziehen = (id: string, expectedStatus?: 'entwurf' | 'eingereicht') =>
+  request<{ ok: true }>(
+    'POST',
+    `/api/beitraege/${enc(id)}/zurueckziehen`,
+    expectedStatus === undefined ? undefined : { expectedStatus },
+  );
 export const deleteAsset = (beitragId: string, assetId: string) =>
   request<{ ok: true }>('DELETE', `/api/beitraege/${enc(beitragId)}/assets/${enc(assetId)}`);
 
@@ -141,8 +148,13 @@ export const adminLogin = (password: string) =>
 export const adminLogout = () => request<{ ok?: boolean }>('POST', '/api/admin/logout');
 export const adminMe = () => request<{ authenticated: boolean }>('GET', '/api/admin/me');
 export const getDashboard = () => request<AdminDashboardResponse>('GET', '/api/admin/dashboard');
-export const freigeben = (id: string) =>
-  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/freigeben`);
+/** `expectedUpdatedAt`: the reviewed version; the server answers 409 if the Beitrag changed since. */
+export const freigeben = (id: string, expectedUpdatedAt?: string) =>
+  request<unknown>(
+    'POST',
+    `/api/admin/beitraege/${enc(id)}/freigeben`,
+    expectedUpdatedAt === undefined ? undefined : { expectedUpdatedAt },
+  );
 export const ablehnen = (id: string) =>
   request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/ablehnen`);
 export const sofortRendern = (id: string) =>

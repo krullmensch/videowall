@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { INVALID_ABSPIELZEITRAUM_ERROR, type Asset, type Beitrag } from '@videowand/shared';
@@ -557,5 +557,206 @@ describe('UploadPage & StatusPage', () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('UploadPage Desktop: Entwurf, Autosave und Uploads', () => {
+  const KEY = 'videowand.mobileDraftId.v1';
+  const CLIP_DRAFT: Beitrag = {
+    ...DRAFT_BEITRAG,
+    titel: 'Gespeichert',
+    einreicherName: 'Mara',
+    dauer: 30,
+    timeline: {
+      version: 1,
+      clips: [{ id: 'c-1', assetId: SAMPLE_ASSET.id, bereich: 'alle', start: 0, dauer: 30, einpassung: 'füllen' }],
+    },
+  };
+  const detail = { beitrag: CLIP_DRAFT, assets: [SAMPLE_ASSET] };
+  const slow = { timeout: 4000 };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
+    vi.mocked(api.getBeitrag).mockResolvedValue(detail);
+    vi.mocked(api.updateBeitrag).mockResolvedValue(detail);
+  });
+
+  const renderPage = () =>
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+  const renderRecovered = async () => {
+    localStorage.setItem(KEY, 'b-1');
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText(/Titel/i)).toHaveValue('Gespeichert'));
+  };
+  const unloadPrevented = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const upload = async (user: ReturnType<typeof userEvent.setup>, file: File) =>
+    user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+
+  it('stellt den Entwurf wieder her, zeigt den Autosave-Status und warnt nur bei offenen Änderungen', async () => {
+    const user = userEvent.setup();
+    await renderRecovered();
+    expect(api.getBeitrag).toHaveBeenCalledWith('b-1');
+    expect(screen.getByRole('checkbox', { name: 'plakat.png auswählen' })).not.toBeChecked();
+    expect(unloadPrevented()).toBe(false);
+
+    await user.type(screen.getByLabelText(/Titel/i), '!');
+    expect(screen.getByText('Speichert…')).toBeInTheDocument();
+    expect(unloadPrevented()).toBe(true);
+    expect(await screen.findByText('Gespeichert', {}, slow)).toBeInTheDocument();
+    expect(api.updateBeitrag).toHaveBeenCalledWith('b-1', expect.objectContaining({ titel: 'Gespeichert!' }));
+    expect(unloadPrevented()).toBe(false);
+  });
+
+  it('bietet bei einem Speicherfehler einen erneuten Versuch an', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.updateBeitrag).mockRejectedValueOnce(new api.ApiError(500, 'kaputt'));
+    await renderRecovered();
+    await user.type(screen.getByLabelText(/Titel/i), '!');
+    await user.click(await screen.findByRole('button', { name: 'Speicherfehler · Erneut' }, slow));
+    expect(await screen.findByText('Gespeichert')).toBeInTheDocument();
+    expect(api.updateBeitrag).toHaveBeenCalledTimes(2);
+  });
+
+  it('wiederholt einen mit 409 abgelehnten Autosave nicht von selbst', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.updateBeitrag).mockRejectedValue(new api.ApiError(409, 'Beitrag kann nicht mehr bearbeitet werden.'));
+    await renderRecovered();
+    await user.type(screen.getByLabelText(/Titel/i), '!');
+
+    const retry = await screen.findByRole('button', { name: 'Speicherfehler · Erneut' }, slow);
+    expect(retry).toHaveAttribute('title', 'Beitrag kann nicht mehr bearbeitet werden.');
+    // Länger als zwei Debounce-Fenster.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 2600)));
+    expect(api.updateBeitrag).toHaveBeenCalledTimes(1);
+  });
+
+  it('zeigt Ladefehler mit erneutem Laden und Neustart', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(KEY, 'b-1');
+    vi.mocked(api.getBeitrag).mockRejectedValue(new api.ApiError(500, 'Serverfehler.'));
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Erneut laden' }));
+    await waitFor(() => expect(api.getBeitrag).toHaveBeenCalledTimes(2));
+    await user.click(await screen.findByRole('button', { name: 'Neuen Entwurf starten' }));
+    expect(screen.getByLabelText(/Titel/i)).toHaveValue('');
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it('verwirft den Entwurf erst nach Bestätigung', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.zurueckziehen).mockResolvedValue({ ok: true });
+    await renderRecovered();
+    await user.click(screen.getByRole('button', { name: 'Neuer Entwurf' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(api.zurueckziehen).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Verwerfen' }));
+
+    await waitFor(() => expect(screen.getByLabelText(/Titel/i)).toHaveValue(''));
+    expect(api.zurueckziehen).toHaveBeenCalledWith('b-1', 'entwurf');
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Neuer Entwurf' })).not.toBeInTheDocument();
+  });
+
+  it('setzt auch lokal zurück, wenn der Beitrag inzwischen eingereicht wurde (409)', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.zurueckziehen).mockRejectedValue(new api.ApiError(409, 'Beitrag wurde bereits eingereicht.'));
+    await renderRecovered();
+    await user.click(screen.getByRole('button', { name: 'Neuer Entwurf' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Verwerfen' }));
+
+    await waitFor(() => expect(screen.getByLabelText(/Titel/i)).toHaveValue(''));
+    expect(api.zurueckziehen).toHaveBeenCalledWith('b-1', 'entwurf');
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('zeigt nach fehlgeschlagenem „Entwurf speichern“ den Fehler statt dauerhaft „Speichert…“', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.updateBeitrag).mockRejectedValueOnce(new api.ApiError(500, 'kaputt'));
+    await renderRecovered();
+    await user.type(screen.getByLabelText(/Titel/i), '!');
+    await user.click(screen.getByRole('button', { name: 'Entwurf speichern' }));
+
+    const retry = await screen.findByRole('button', { name: 'Speicherfehler · Erneut' });
+    expect(screen.queryByText('Speichert…')).not.toBeInTheDocument();
+    await user.click(retry);
+    expect(await screen.findByText('Gespeichert')).toBeInTheDocument();
+    expect(api.updateBeitrag).toHaveBeenCalledTimes(2);
+  });
+
+  it('zeigt den Autosave-Status auch auf der Statusseite und öffnet Datenschutz in neuem Tab', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await user.type(await screen.findByLabelText(/Titel/i), '!');
+    expect(screen.getByText('Speichert…')).toBeInTheDocument();
+    expect(await screen.findByText('Gespeichert', {}, slow)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Datenschutz' })).toHaveAttribute('target', '_blank');
+  });
+
+  it('wartet beim Einreichen auf den laufenden Autosave', async () => {
+    const user = userEvent.setup();
+    let finishSave: () => void = () => {};
+    vi.mocked(api.updateBeitrag).mockImplementationOnce(
+      () => new Promise((resolve) => (finishSave = () => resolve(detail))),
+    );
+    vi.mocked(api.einreichen).mockResolvedValue({ ...detail, beitrag: { ...CLIP_DRAFT, status: 'eingereicht' } });
+    await renderRecovered();
+    await user.type(screen.getByLabelText(/Titel/i), '!');
+    await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalledTimes(1), slow);
+
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    expect(api.einreichen).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await act(async () => finishSave());
+    await waitFor(() => expect(api.einreichen).toHaveBeenCalledWith('b-1'));
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it('sperrt das Einreichen während eines Uploads und kann abbrechen und wiederholen', async () => {
+    const user = userEvent.setup();
+    const abort = vi.fn();
+    vi.mocked(api.uploadAssetWithTus)
+      .mockReturnValueOnce({ promise: new Promise(() => {}), abort })
+      .mockReturnValue({ promise: Promise.resolve(SAMPLE_ASSET.id), abort: vi.fn() });
+    await renderRecovered();
+    await upload(user, new File(['x'], 'neu.png', { type: 'image/png' }));
+
+    expect(await screen.findByRole('progressbar', { name: 'Upload-Fortschritt für neu.png' })).toBeInTheDocument();
+    expect(unloadPrevented()).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Bitte warte, bis alle Uploads abgeschlossen sind.');
+    expect(api.einreichen).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Upload „neu.png“ abbrechen' }));
+    expect(abort).toHaveBeenCalled();
+    await user.click(await screen.findByRole('button', { name: 'Erneut versuchen' }));
+    await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText('neu.png')).not.toBeInTheDocument());
+  });
+
+  it('lehnt HEIC ohne Upload und ohne Wiederholen ab', async () => {
+    const user = userEvent.setup();
+    await renderRecovered();
+    await upload(user, new File(['x'], 'foto.heic', { type: 'image/heic' }));
+
+    expect(screen.getAllByText(/HEIC-Fotos werden nicht direkt unterstützt/).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Erneut versuchen' })).not.toBeInTheDocument();
+    expect(api.uploadAssetWithTus).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Eintrag „foto.heic“ schließen' }));
+    expect(screen.queryByText('foto.heic')).not.toBeInTheDocument();
   });
 });

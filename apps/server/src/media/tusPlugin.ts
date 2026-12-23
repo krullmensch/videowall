@@ -9,7 +9,7 @@ import type { AppContext } from '../app.js';
 import type { MediaProber, ProbeResult } from './probe.js';
 
 const fail = (status_code: number, error: string) => ({ status_code, body: JSON.stringify({ error }) });
-const EDITABLE = ['entwurf', 'eingereicht'];
+const EDITABLE = ['entwurf'];
 
 function moveFile(from: string, to: string): void {
   try {

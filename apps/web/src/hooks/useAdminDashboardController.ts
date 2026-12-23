@@ -435,7 +435,18 @@ export function useAdminDashboardController() {
     }, successMsg);
   };
 
-  const handleApprove = (id: string) => runAction(() => freigeben(id), `„${titleOf(id)}“ freigegeben.`);
+  const handleApprove = (id: string) => {
+    const expectedUpdatedAt = dashboard?.eingang.find((e) => e.beitrag.id === id)?.beitrag.aktualisiertAm;
+    return runAction(async () => {
+      try {
+        await freigeben(id, expectedUpdatedAt);
+      } catch (err) {
+        // Geändert seit dem Laden: den aktuellen Stand zeigen; die Meldung bleibt stehen.
+        if (err instanceof ApiError && err.status === 409) void loadDashboard({ silent: true });
+        throw err;
+      }
+    }, `„${titleOf(id)}“ freigegeben.`);
+  };
   const handleReject = (id: string) => runAction(() => ablehnen(id), `„${titleOf(id)}“ abgelehnt.`);
   const handlePlayNow = (id: string) =>
     runAction(() => playNow(id), `„${titleOf(id)}“ wird sofort abgespielt.`);

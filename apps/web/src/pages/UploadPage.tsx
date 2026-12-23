@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { Clip, Timeline } from '@videowand/shared';
-import { FloppyDisk, HelpCircle, SendDiagonal } from 'iconoir-react';
+import { FloppyDisk, HelpCircle, PagePlus, SendDiagonal } from 'iconoir-react';
+import { AutosaveStatus } from '../components/AutosaveStatus';
 import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
@@ -15,6 +16,7 @@ import {
   type TimelineEditorHandle,
   hasClipConflict,
 } from '../components/TimelineEditor';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { showToast } from '../components/ui/Toaster';
 import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -39,7 +41,7 @@ export function UploadPage() {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   // Shared state lives above the mobile/desktop branch so rotating the device never drops edits or uploads.
-  const controller = useStudioController({ persistDraft: isMobile, autoSaveEnabled: isMobile });
+  const controller = useStudioController({ persistDraft: true, autoSaveEnabled: true });
   const uploadQueue = useUploadQueue({
     ensureBeitrag: controller.ensureBeitrag,
     onReloadAssets: () => controller.reloadBeitrag(),
@@ -101,7 +103,9 @@ export function UploadPage() {
   }, []);
   const tutorialReady =
     (controller.settingsReady || settingsTimedOut) &&
-    (!isMobile || (!controller.loadingDraft && !controller.loadError && !controller.redirectToStatusPath));
+    !controller.loadingDraft &&
+    !controller.loadError &&
+    !controller.redirectToStatusPath;
   const tutorial = useTutorial(tutorialReady);
 
   // Desktop and mobile tours use different steps: restart from step 0 synchronously when the breakpoint flips.
@@ -114,6 +118,9 @@ export function UploadPage() {
       if (tutorial.active && tutorial.stepIndex !== 0) setTutorialStepIndex(0);
     }
   }, [isMobile, tourVariant, tutorial.active, tutorial.stepIndex, setTutorialStepIndex]);
+
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
 
   const titelInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -135,14 +142,37 @@ export function UploadPage() {
     );
   }
 
-  const ensureBeitrag = async (): Promise<string> => {
-    if (tourActive) throw new Error('Tutorial aktiv');
-    return controller.ensureBeitrag();
-  };
+  if (controller.loadingDraft) {
+    return (
+      <main className="flex min-h-0 flex-1 items-center justify-center">
+        <p className="text-[13px] text-zinc-400">Lade Entwurf…</p>
+      </main>
+    );
+  }
 
-  const reloadBeitrag = async (): Promise<void> => {
-    await controller.reloadBeitrag();
-  };
+  if (controller.loadError) {
+    return (
+      <main className="flex min-h-0 flex-1 items-center justify-center p-6">
+        <div role="alert" className={cn(ui.card, 'flex w-full max-w-sm flex-col gap-4 text-center')}>
+          <div className="flex flex-col gap-1.5">
+            <h1 className="text-[15px] font-semibold text-zinc-50">Entwurf konnte nicht geladen werden</h1>
+            <p className="text-[13px] text-zinc-300">{controller.loadError}</p>
+            <p className="text-[12px] text-zinc-400">
+              Dein gespeicherter Entwurf bleibt erhalten. Prüfe die Verbindung und lade erneut.
+            </p>
+          </div>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button type="button" onClick={() => void controller.retryLoadDraft()} className={ui.primary}>
+              Erneut laden
+            </button>
+            <button type="button" onClick={controller.startFreshDraft} className={ui.secondary}>
+              Neuen Entwurf starten
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   const handleDeleteAsset = async (assetId: string): Promise<void> => {
     if (tourActive) return;
@@ -152,6 +182,17 @@ export function UploadPage() {
   const handleSaveDraft = async () => {
     if (tourActive) return;
     await controller.saveDraft();
+  };
+
+  const handleConfirmReset = async () => {
+    setResetBusy(true);
+    try {
+      uploadQueue.clearAll();
+      await controller.resetDraft();
+    } finally {
+      setResetBusy(false);
+      setResetOpen(false);
+    }
   };
 
   const handleSubmit = async () => {
@@ -219,6 +260,27 @@ export function UploadPage() {
           <span className="size-1.5 rounded-full bg-zinc-400" aria-hidden="true" />
           {beitragId ? 'Entwurf' : 'Neuer Beitrag'}
         </span>
+        {/* Ohne angelegten Entwurf wird nichts gespeichert, also auch nichts behauptet. */}
+        {beitragId && !tourActive && (
+          <AutosaveStatus
+            status={controller.saveStatus}
+            error={controller.saveError}
+            onRetry={() => void controller.flushSave()}
+          />
+        )}
+        {beitragId && !tourActive && (
+          <button
+            type="button"
+            onClick={() => setResetOpen(true)}
+            disabled={busy}
+            aria-label="Neuer Entwurf"
+            title="Neuer Entwurf"
+            className={ui.ghost}
+          >
+            <PagePlus className="size-4" aria-hidden="true" />
+            <span className={ui.srLabel}>Neuer Entwurf</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={tutorial.start}
@@ -292,13 +354,11 @@ export function UploadPage() {
         {/* Linke Spalte: Medien */}
         <aside data-tour="medien" className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-52 md:overflow-y-auto md:border-r md:border-t-0 lg:w-64 xl:w-72">
           <MediaLibrary
-            beitragId={beitragId}
-            ensureBeitrag={ensureBeitrag}
+            uploadQueue={uploadQueue}
             assets={shownAssets}
             readOnly={tourActive}
             selectedAssetIds={shownSelectedAssetIds}
             onToggleSelect={toggleSelectAsset}
-            onUploaded={reloadBeitrag}
             onDeleteAsset={handleDeleteAsset}
             prompt={demo ? null : mediaPrompt}
           />
@@ -415,12 +475,28 @@ export function UploadPage() {
             </div>
           </div>
           <div className="shrink-0 border-t border-white/[0.08] px-4 py-2">
-            <Link to="/datenschutz" className="text-[11px] text-zinc-500 underline">
+            <Link
+              to="/datenschutz"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] text-zinc-500 underline"
+            >
               Datenschutz
             </Link>
           </div>
         </aside>
       </div>
+
+      <ConfirmDialog
+        open={!tourActive && resetOpen}
+        onOpenChange={setResetOpen}
+        title="Entwurf verwerfen?"
+        description="Alle Clips, hochgeladenen Medien und Angaben dieses Entwurfs werden gelöscht."
+        confirmLabel="Verwerfen"
+        destructive
+        busy={resetBusy}
+        onConfirm={() => void handleConfirmReset()}
+      />
 
       {tourActive && (
         <TutorialTour

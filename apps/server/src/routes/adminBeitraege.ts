@@ -120,6 +120,8 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (!range.valid) return reply.code(400).send({ error: range.error });
     const updated = ctx.beitraege.updateDraft(id, patch);
     if (!updated) return reply.code(404).send(NOT_FOUND);
+    const rangeChanged = updated.abspielVon !== existing.abspielVon || updated.abspielBis !== existing.abspielBis;
+    if (rangeChanged && ctx.queue.list().includes(id)) ctx.queue.bumpRevision();
     notify(id);
     return { beitrag: strip(updated) };
   });
@@ -135,6 +137,14 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     const existing = ctx.beitraege.findById(id);
     if (!existing) return reply.code(404).send(NOT_FOUND);
     if (existing.status !== 'eingereicht') return reply.code(409).send({ error: 'Beitrag ist nicht eingereicht.' });
+    // Guards against approving a version the admin has not seen; older clients send no body.
+    const { expectedUpdatedAt } = (request.body ?? {}) as { expectedUpdatedAt?: unknown };
+    if (expectedUpdatedAt !== undefined) {
+      if (typeof expectedUpdatedAt !== 'string') return reply.code(400).send({ error: 'expectedUpdatedAt muss ein Text sein.' });
+      if (existing.aktualisiertAm !== expectedUpdatedAt) {
+        return reply.code(409).send({ error: 'Der Beitrag wurde zwischenzeitlich geändert. Bitte Ansicht aktualisieren und erneut prüfen.' });
+      }
+    }
     ctx.beitraege.setStatus(id, 'freigegeben');
     const updated = ctx.beitraege.setRenderState(id, { renderStatus: 'geplant', renderFehler: null, renderFortschritt: 0 });
     notify(id);

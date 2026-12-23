@@ -106,6 +106,10 @@ export class PlaylistSyncManager {
     for (const archiveId of playlist.keepArchiveIds ?? []) {
       keep.add(toFileName(archiveId));
     }
+    // Queued for another day (outside the play range): not played now, but still needed later.
+    for (const mediaId of playlist.keepMediaIds ?? []) {
+      keep.add(toFileName(mediaId));
+    }
     this.deleteOrphanedMediaFiles(keep, now);
     this.expiryStore.pruneToSet(keep);
   }

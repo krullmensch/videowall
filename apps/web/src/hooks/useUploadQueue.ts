@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Asset } from '@videowand/shared';
-import { uploadAssetWithTus } from '../api/client';
+import { ApiError, uploadAssetWithTus } from '../api/client';
 
 export const HEIC_ERROR_MESSAGE =
   "HEIC-Fotos werden nicht direkt unterstützt. Bitte als JPEG auswählen oder in den iOS-Kameraeinstellungen 'Maximale Kompatibilität' aktivieren.";
@@ -17,6 +17,8 @@ export interface UploadQueueItem {
   status: UploadQueueStatus;
   error?: string;
   warning?: string;
+  /** `false`: trying again cannot succeed. */
+  retryable?: boolean;
 }
 
 export interface EnqueueOptions {
@@ -29,6 +31,8 @@ export interface UploadQueue {
   activeCount: number;
   enqueueFiles: (files: FileList | File[], opts?: EnqueueOptions) => Promise<void>;
   cancelUpload: (uploadId: string) => void;
+  /** Re-queues a failed or aborted upload with its original file. No-op otherwise. */
+  retryUpload: (uploadId: string) => void;
   dismissUpload: (uploadId: string) => void;
   clearAll: () => void;
 }
@@ -71,6 +75,35 @@ function makeUploadId(): string {
 }
 
 const CANCELLED = Symbol('upload-cancelled');
+/** Server rejections that the same file would get again. */
+const PERMANENT_STATUSES = [409, 413, 422];
+
+/** Source of an unfinished upload, kept for retry. */
+interface StoredUpload {
+  file: File;
+  opts?: EnqueueOptions;
+  /** Set once the file is on the server: a retry only reloads the asset list. */
+  uploaded?: { assetId: string | null };
+}
+
+/** `done` settles once the queue has finished (or dropped) the job. */
+function createJob(id: string, file: File, opts?: EnqueueOptions): { job: Job; done: Promise<void> } {
+  let settle: () => void = () => undefined;
+  const done = new Promise<void>((resolve) => (settle = resolve));
+  let rejectCancel: (reason: unknown) => void = () => undefined;
+  const cancelPromise = new Promise<never>((_, reject) => (rejectCancel = reject));
+  cancelPromise.catch(() => undefined);
+  const job: Job = {
+    id,
+    file,
+    opts,
+    settle,
+    cancelled: false,
+    cancel: () => rejectCancel(CANCELLED),
+    cancelPromise,
+  };
+  return { job, done };
+}
 
 /** Serial (concurrency 1) tus upload queue with per-file ids, HEIC rejection and screen wake lock. */
 export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
@@ -81,6 +114,7 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
   const pendingRef = useRef<Job[]>([]);
   const jobsRef = useRef<Map<string, Job>>(new Map());
   const abortsRef = useRef<Map<string, () => void>>(new Map());
+  const filesRef = useRef<Map<string, StoredUpload>>(new Map());
   const runningRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -89,29 +123,41 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   }, []);
 
+  /** Frees the id for a retry; a newer job under the same id stays untouched. */
+  const releaseJob = useCallback((job: Job) => {
+    if (jobsRef.current.get(job.id) === job) jobsRef.current.delete(job.id);
+  }, []);
+
   const runJob = useCallback(
     async (job: Job) => {
       if (job.cancelled) {
+        releaseJob(job);
         patchItem(job.id, { status: 'aborted' });
         return;
       }
-      patchItem(job.id, { status: 'uploading', progress: 0 });
+      const stored = filesRef.current.get(job.id);
+      let uploaded = stored?.uploaded;
+      patchItem(job.id, { status: 'uploading', progress: uploaded ? 100 : 0 });
       try {
-        const beitragId = await optionsRef.current.ensureBeitrag();
-        if (job.cancelled) throw CANCELLED;
-        const { promise, abort } = uploadAssetWithTus({
-          beitragId,
-          file: job.file,
-          onProgress: (percent) => patchItem(job.id, { progress: percent }),
-        });
-        abortsRef.current.set(job.id, abort);
-        let assetId: string | null;
-        try {
-          assetId = await Promise.race([promise, job.cancelPromise]);
-        } finally {
-          abortsRef.current.delete(job.id);
+        if (!uploaded) {
+          const beitragId = await optionsRef.current.ensureBeitrag();
+          if (job.cancelled) throw CANCELLED;
+          const { promise, abort } = uploadAssetWithTus({
+            beitragId,
+            file: job.file,
+            onProgress: (percent) => patchItem(job.id, { progress: percent }),
+          });
+          abortsRef.current.set(job.id, abort);
+          try {
+            uploaded = { assetId: await Promise.race([promise, job.cancelPromise]) };
+          } finally {
+            abortsRef.current.delete(job.id);
+          }
+          if (stored) stored.uploaded = uploaded;
         }
+        const { assetId } = uploaded;
         await optionsRef.current.onReloadAssets();
+        filesRef.current.delete(job.id);
         patchItem(job.id, { status: 'done', progress: 100 });
         try {
           job.opts?.onAssetUploaded?.(assetId, {
@@ -125,16 +171,20 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
           /* caller callback errors must not break the queue */
         }
       } catch (e) {
+        releaseJob(job);
         if (e === CANCELLED || job.cancelled) {
           patchItem(job.id, { status: 'aborted' });
           return;
         }
         const msg = e instanceof Error && e.message ? e.message : 'Upload fehlgeschlagen.';
-        patchItem(job.id, { status: 'error', error: msg });
+        // Once the file is on the server only the reload is repeated, so that is always worth a retry.
+        const permanent = !uploaded && e instanceof ApiError && PERMANENT_STATUSES.includes(e.status);
+        if (permanent) filesRef.current.delete(job.id);
+        patchItem(job.id, { status: 'error', error: msg, retryable: !permanent });
         optionsRef.current.onNotifyError?.(`„${job.file.name}“ konnte nicht hochgeladen werden: ${msg}`);
       }
     },
-    [patchItem],
+    [patchItem, releaseJob],
   );
 
   const pump = useCallback(async () => {
@@ -154,7 +204,7 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
         try {
           await runJob(job);
         } finally {
-          jobsRef.current.delete(job.id);
+          releaseJob(job);
           job.settle();
         }
       }
@@ -168,7 +218,7 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
       // A file may have been enqueued between the last loop check and the flag reset.
       if (pendingRef.current.length > 0) void pump();
     }
-  }, [runJob]);
+  }, [runJob, releaseJob]);
 
   const enqueueFiles = useCallback(
     (files: FileList | File[], opts?: EnqueueOptions): Promise<void> => {
@@ -187,7 +237,7 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
           status: 'queued',
         };
         if (isHeicFile(file)) {
-          newItems.push({ ...base, status: 'error', error: HEIC_ERROR_MESSAGE });
+          newItems.push({ ...base, status: 'error', error: HEIC_ERROR_MESSAGE, retryable: false });
           optionsRef.current.onNotifyError?.(`„${file.name}“: ${HEIC_ERROR_MESSAGE}`);
           continue;
         }
@@ -197,20 +247,9 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
         }
         newItems.push(base);
 
-        let settle: () => void = () => undefined;
-        waits.push(new Promise<void>((resolve) => (settle = resolve)));
-        let rejectCancel: (reason: unknown) => void = () => undefined;
-        const cancelPromise = new Promise<never>((_, reject) => (rejectCancel = reject));
-        cancelPromise.catch(() => undefined);
-        const job: Job = {
-          id,
-          file,
-          opts,
-          settle,
-          cancelled: false,
-          cancel: () => rejectCancel(CANCELLED),
-          cancelPromise,
-        };
+        const { job, done } = createJob(id, file, opts);
+        waits.push(done);
+        filesRef.current.set(id, { file, opts });
         newJobs.push(job);
       }
 
@@ -248,9 +287,24 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
     job.cancel();
   }, []);
 
+  const retryUpload = useCallback(
+    (uploadId: string) => {
+      const stored = filesRef.current.get(uploadId);
+      // A job under this id means it is still queued or uploading.
+      if (!stored || jobsRef.current.has(uploadId)) return;
+      const { job } = createJob(uploadId, stored.file, stored.opts);
+      patchItem(uploadId, { status: 'queued', progress: 0, error: undefined, retryable: undefined });
+      jobsRef.current.set(uploadId, job);
+      pendingRef.current.push(job);
+      void pump();
+    },
+    [patchItem, pump],
+  );
+
   const dismissUpload = useCallback(
     (uploadId: string) => {
       cancelUpload(uploadId);
+      filesRef.current.delete(uploadId);
       setItems((prev) => prev.filter((it) => it.id !== uploadId));
     },
     [cancelUpload],
@@ -258,6 +312,7 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
 
   const clearAll = useCallback(() => {
     Array.from(jobsRef.current.keys()).forEach((id) => cancelUpload(id));
+    filesRef.current.clear();
     setItems([]);
   }, [cancelUpload]);
 
@@ -282,9 +337,10 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
       activeCount,
       enqueueFiles,
       cancelUpload,
+      retryUpload,
       dismissUpload,
       clearAll,
     }),
-    [items, activeCount, enqueueFiles, cancelUpload, dismissUpload, clearAll],
+    [items, activeCount, enqueueFiles, cancelUpload, retryUpload, dismissUpload, clearAll],
   );
 }

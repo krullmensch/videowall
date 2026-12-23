@@ -32,7 +32,9 @@ import { LiveWallPreview } from './LiveWallPreview';
 import type { AdminDashboardController } from '../../hooks/useAdminDashboardController';
 import { ProgressBarSwitch } from './ProgressBarSwitch';
 import {
+  ABSPIEL_INACTIVE_HINT,
   ARCHIV_STATUS_LABELS,
+  abspielBadgeText,
   TAB_LABELS,
   deriveDashboardView,
   formatBytes,
@@ -132,6 +134,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     unqueuedPending,
     unqueuedFinished,
     etaById: queueStarts,
+    abspielStatusById,
     alsNaechstes,
     fensterStart,
     fensterEnde,
@@ -172,6 +175,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     const start = queueStarts.get(b.id);
     const isLive = currentPlayingId === b.id;
     const zeitraum = formatAbspielzeitraum(b.abspielVon, b.abspielBis);
+    const inaktivText = inQueue ? abspielBadgeText(b, abspielStatusById.get(b.id)) : null;
     return (
       <div className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
@@ -183,6 +187,12 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
             <span className={ui.badge}>
               <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
               Läuft gerade
+            </span>
+          )}
+          {inaktivText && (
+            <span className={ui.badge}>
+              <span className="size-1.5 rounded-full bg-zinc-500" aria-hidden="true" />
+              {inaktivText}
             </span>
           )}
           {dashboard.einstellungen.notfallBeitragId === b.id && (
@@ -675,6 +685,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                     renderItem={(id, index, handle, lifted) => {
                       const beitrag = dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag;
                       if (!beitrag) return null;
+                      const inaktiv = abspielStatusById.get(beitrag.id) !== 'aktiv';
                       return (
                         <>
                           <div className="flex min-w-0 items-start gap-3 sm:flex-1">
@@ -731,9 +742,9 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                 <button
                                   type="button"
                                   aria-label="Jetzt abspielen"
-                                  title="Jetzt abspielen"
+                                  title={inaktiv ? ABSPIEL_INACTIVE_HINT : 'Jetzt abspielen'}
                                   className={ui.secondary}
-                                  disabled={busy}
+                                  disabled={busy || inaktiv}
                                   onClick={() => void handlePlayNow(beitrag.id)}
                                 >
                                   <Play className="size-3.5" aria-hidden="true" />

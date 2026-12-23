@@ -136,6 +136,9 @@ describe('UploadPage tutorial', () => {
     await user.click(screen.getByRole('checkbox', { name: 'plakat.png auswählen' }));
     await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
     expect(screen.queryByText('Kein Clip ausgewählt')).not.toBeInTheDocument();
+    // Erst den Autosave der echten Änderung abwarten, damit er nicht als Tour-Schreibzugriff zählt.
+    await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 4000 });
+    vi.mocked(api.updateBeitrag).mockClear();
     vi.mocked(api.createBeitrag).mockClear();
     vi.mocked(api.uploadAssetWithTus).mockClear();
 

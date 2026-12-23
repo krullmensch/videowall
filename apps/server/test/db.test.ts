@@ -83,6 +83,16 @@ describe('server configuration', () => {
     expect(() => readConfig({ ...igEnv, PUBLIC_BASE_URL: 'not a url' })).toThrow(/PUBLIC_BASE_URL/);
   });
 
+  it('reads TRUST_PROXY as switch or address list and refuses hop counts', () => {
+    const read = (TRUST_PROXY?: string) => readConfig({ ADMIN_PASSWORD: 'a', DEVICE_TOKEN: 'b', TRUST_PROXY }).trustProxy;
+    for (const off of [undefined, '', '  ', 'false', '0']) expect(read(off), String(off)).toBe(false);
+    expect(read('true')).toBe(true);
+    for (const hops of ['1', ' 2 ']) expect(() => read(hops)).toThrow(/TRUST_PROXY.*hop counts/);
+    expect(read('loopback')).toBe('loopback');
+    expect(read('127.0.0.1')).toBe('127.0.0.1');
+    expect(read('127.0.0.1, 10.0.0.0/8,')).toEqual(['127.0.0.1', '10.0.0.0/8']);
+  });
+
   it('rejects invalid ports and missing credentials', () => {
     expect(() => readConfig({ ADMIN_PASSWORD: 'a', DEVICE_TOKEN: 'b', PORT: '70000' })).toThrow(/PORT/);
     expect(() => readConfig({ DEVICE_TOKEN: 'b' })).toThrow(/ADMIN_PASSWORD/);
@@ -91,6 +101,31 @@ describe('server configuration', () => {
 });
 
 describe('SQLite repositories', () => {
+it('adds the active-items columns to an existing playlist_meta and keeps its revision', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'videowand-active-items-'));
+  const path = join(dir, 'wall.sqlite');
+  try {
+    db = openDatabase(path, 'pw');
+    new QueueRepo(db).bumpRevision();
+    db.exec('ALTER TABLE playlist_meta DROP COLUMN last_active_items_json');
+    db.exec('ALTER TABLE playlist_meta DROP COLUMN last_active_revision');
+    db.close();
+
+    // Reopened twice: the upgrade must be idempotent.
+    openDatabase(path, 'pw').close();
+    db = openDatabase(path, 'pw');
+    const queue = new QueueRepo(db);
+    expect(queue.syncActiveItemsRevision(['a'])).toBe(1);
+    expect(queue.syncActiveItemsRevision(['a'])).toBe(1);
+    expect(queue.syncActiveItemsRevision([])).toBe(2);
+    expect(queue.syncActiveItemsRevision([])).toBe(2);
+  } finally {
+    db?.close();
+    db = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('enables the runtime progress bar on new databases and on ones without the column', () => {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'videowand-db-test-'));
   try {

@@ -31,9 +31,9 @@ export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 export interface StudioControllerOptions {
   /** Existing Beitrag to load (status page). Omit for a new draft (upload page). */
   initialBeitragId?: string;
-  /** Mobile: remember the draft id in localStorage and recover it on the next visit. */
+  /** Remember the draft id in localStorage and recover it on the next visit. */
   persistDraft?: boolean;
-  /** Serialized, debounced draft autosave (mobile). */
+  /** Serialized, debounced draft autosave. */
   autoSaveEnabled?: boolean;
 }
 
@@ -132,8 +132,6 @@ export function useStudioController({
   const optionsRef = useRef({ persistDraft, autoSaveEnabled });
   optionsRef.current = { persistDraft, autoSaveEnabled };
   const isDirtyRef = useRef(false);
-  const saveStatusRef = useRef<SaveStatus>('idle');
-  saveStatusRef.current = saveStatus;
   const beitragStatusRef = useRef<BeitragStatus | null>(null);
   beitragStatusRef.current = beitragStatus;
   const timelineRef = useRef(timeline);
@@ -235,7 +233,7 @@ export function useStudioController({
 
   // --- hydration ---------------------------------------------------------------------------------
   const hydrate = useCallback(
-    (detail: BeitragDetailResponse, opts: { selectAllAssets?: boolean } = {}) => {
+    (detail: BeitragDetailResponse) => {
       const b = detail.beitrag;
       beitragIdRef.current = b.id;
       setBeitragId(b.id);
@@ -249,7 +247,6 @@ export function useStudioController({
       setAssets(detail.assets);
       setTimelineRaw(b.timeline);
       clearTimelineHistory();
-      if (opts.selectAllAssets) setSelectedAssetIds(detail.assets.map((a) => a.id));
       isDirtyRef.current = false;
       setIsDirty(false);
       setSaveStatus('idle');
@@ -293,10 +290,8 @@ export function useStudioController({
             setRedirectToStatusPath(`/beitrag/${recoverId}`);
             return;
           }
-          hydrate(detail, { selectAllAssets: true });
-        } else {
-          hydrate(detail);
         }
+        hydrate(detail);
       } catch (err) {
         if (!current()) return;
         if (recoverId && err instanceof ApiError && err.status === 404) {
@@ -381,6 +376,8 @@ export function useStudioController({
     const id = idOverride ?? beitragIdRef.current;
     if (!id) return [];
     const detail = await getBeitrag(id);
+    // The draft was reset while loading: don't bring its assets back.
+    if (!idOverride && beitragIdRef.current !== id) return detail.assets;
     // Only assets/status are merged: the locally edited timeline and form fields stay untouched.
     setAssets(detail.assets);
     setLoadedBeitrag(detail.beitrag);
@@ -521,6 +518,28 @@ export function useStudioController({
     };
   }, [autoSaveEnabled, sendKeepaliveSave]);
 
+  // Warn before closing/reloading while edits or uploads would be lost. The uploads flag is ref-only,
+  // so the listener is registered once and evaluates the refs when it fires.
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!(isDirtyRef.current || hasActiveUploadsRef.current) || !isDraftEditable()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  /** Drops unsaved edits without saving, e.g. after the Beitrag was withdrawn. */
+  const discardLocalChanges = useCallback((): void => {
+    cancelAutosaveTimer();
+    pendingSaveRef.current = false;
+    isDirtyRef.current = false;
+    setIsDirty(false);
+    setSaveStatus('idle');
+    setSaveError(null);
+  }, [cancelAutosaveTimer]);
+
   // Unmount (e.g. SPA navigation): drop the debounce timer but never lose the last edits.
   useEffect(
     () => () => {
@@ -560,8 +579,11 @@ export function useStudioController({
       const keptSelected = snapshot.selectedClipIds.filter((id) => pruned.clips.some((c) => c.id === id));
 
       setError(null);
-      cancelAutosaveTimer();
-      if (changed) setTimelineRaw(pruned);
+      // Only when pruning: the changed payload re-arms the timer. Otherwise pending edits would never be saved.
+      if (changed) {
+        cancelAutosaveTimer();
+        setTimelineRaw(pruned);
+      }
       // Auch ohne Prune: bereits gelöschte Clips stehen in der History, Undo würde sie auf das gelöschte Asset zurückholen.
       clearTimelineHistory();
       if (keptSelected.length !== snapshot.selectedClipIds.length) setSelectedClipIds(keptSelected);
@@ -637,7 +659,13 @@ export function useStudioController({
         setDraftStatusPath(`/beitrag/${id}`);
         return true;
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : (opts.errorMessage ?? 'Entwurf konnte nicht gespeichert werden.'));
+        const message =
+          err instanceof ApiError ? err.message : (opts.errorMessage ?? 'Entwurf konnte nicht gespeichert werden.');
+        setError(message);
+        // The autosave timer was cancelled above; keep the retry action usable.
+        if (beitragIdRef.current) isDirtyRef.current = true;
+        setSaveStatus('error');
+        setSaveError(message);
         return false;
       } finally {
         setBusy(false);
@@ -671,13 +699,14 @@ export function useStudioController({
         setError(message);
         return { ok: false, fieldErrors: {}, message };
       }
-      if (saveStatusRef.current === 'saving') {
-        const message = 'Der Entwurf wird gerade gespeichert. Bitte kurz warten.';
-        setError(message);
-        return { ok: false, fieldErrors: {}, message };
+      if (saveInFlightRef.current) {
+        // Let the running autosave finish, then validate and submit the latest state.
+        setBusy(true);
+        await waitForInFlightSave();
       }
       const validation = validateSubmit();
       if (!validation.valid) {
+        setBusy(false);
         setError(validation.firstMessage ?? null);
         return { ok: false, fieldErrors: validation.fieldErrors, message: validation.firstMessage };
       }
@@ -687,9 +716,17 @@ export function useStudioController({
         cancelAutosaveTimer();
         await waitForInFlightSave();
         const id = await ensureBeitrag();
-        await updateBeitrag(id, { ...payloadRef.current });
+        const sent = payloadRef.current;
+        await updateBeitrag(id, { ...sent });
+        if (payloadRef.current === sent) {
+          isDirtyRef.current = false;
+          setIsDirty(false);
+          setSaveStatus('saved');
+          setSaveError(null);
+        }
         const submitted = await einreichen(id);
-        if (optionsRef.current.persistDraft) clearDraftId();
+        // Also from the status page: a submitted draft must not be recovered on the upload page.
+        if (readDraftId() === id) clearDraftId();
         setBeitragStatus(submitted.beitrag.status);
         setLoadedBeitrag(submitted.beitrag);
         setAssets(submitted.assets);
@@ -700,6 +737,10 @@ export function useStudioController({
       } catch (err) {
         const message = err instanceof ApiError ? err.message : 'Einreichen fehlgeschlagen.';
         setError(message);
+        if (isDirtyRef.current) {
+          setSaveStatus('error');
+          setSaveError(message);
+        }
         return { ok: false, fieldErrors: {}, message };
       } finally {
         setBusy(false);
@@ -754,7 +795,8 @@ export function useStudioController({
     const id = beitragIdRef.current;
     if (id) {
       try {
-        await zurueckziehen(id);
+        // Only ever delete a draft: it may have been submitted in another tab (409, stays on the server).
+        await zurueckziehen(id, 'entwurf');
       } catch {
         /* server cleanup removes orphaned drafts; local reset must still succeed */
       }
@@ -823,6 +865,7 @@ export function useStudioController({
     deleteAssetWithPrune,
     saveDraft,
     flushSave,
+    discardLocalChanges,
     validateSubmit,
     submit,
     resetDraft,

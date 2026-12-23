@@ -3,6 +3,8 @@ import {
   formatAbspielzeitraum,
   formatGermanDate,
   isValidIsoDate,
+  isWithinAbspielzeitraum,
+  localIsoDate,
   normalizeAbspielDatum,
   parseGermanOrIsoDate,
   validateAbspielzeitraum,
@@ -142,5 +144,45 @@ describe('parseGermanOrIsoDate', () => {
     for (const v of ['', 'foo', '15/01/2027', '15.01.27', '2027-1-5', '15-01-2027', '15.01.2027.', '1.2.3']) {
       expect(parseGermanOrIsoDate(v), JSON.stringify(v)).toBeNull();
     }
+  });
+});
+
+describe('localIsoDate', () => {
+  it('formats the local calendar day with zero padding', () => {
+    expect(localIsoDate(new Date(2027, 0, 5, 12, 0))).toBe('2027-01-05');
+    expect(localIsoDate(new Date(2026, 11, 31, 12, 0))).toBe('2026-12-31');
+  });
+
+  it('switches at local midnight, independent of UTC', () => {
+    expect(localIsoDate(new Date(2027, 0, 14, 23, 59, 59, 999))).toBe('2027-01-14');
+    expect(localIsoDate(new Date(2027, 0, 15, 0, 0, 0, 0))).toBe('2027-01-15');
+  });
+
+  it('defaults to now', () => {
+    expect(isValidIsoDate(localIsoDate())).toBe(true);
+  });
+});
+
+describe('isWithinAbspielzeitraum', () => {
+  it('treats unset ends as open', () => {
+    for (const unset of [undefined, null, '']) {
+      expect(isWithinAbspielzeitraum(unset, unset, '2027-01-15')).toBe(true);
+      expect(isWithinAbspielzeitraum('2027-01-15', unset, '2030-01-01')).toBe(true);
+      expect(isWithinAbspielzeitraum(unset, '2027-01-15', '2020-01-01')).toBe(true);
+    }
+  });
+
+  it('includes both boundary days and excludes the days around them', () => {
+    const inRange = (today: string) => isWithinAbspielzeitraum('2027-01-15', '2027-01-31', today);
+    expect(inRange('2027-01-14')).toBe(false);
+    expect(inRange('2027-01-15')).toBe(true);
+    expect(inRange('2027-01-31')).toBe(true);
+    expect(inRange('2027-02-01')).toBe(false);
+  });
+
+  it('uses the current local day by default', () => {
+    expect(isWithinAbspielzeitraum(localIsoDate(), localIsoDate())).toBe(true);
+    expect(isWithinAbspielzeitraum('9999-12-31')).toBe(false);
+    expect(isWithinAbspielzeitraum(null, '2000-01-01')).toBe(false);
   });
 });

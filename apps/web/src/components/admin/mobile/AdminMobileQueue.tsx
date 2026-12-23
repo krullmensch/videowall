@@ -22,7 +22,14 @@ import { KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors } fro
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { SortableQueueList } from '../SortableQueueList';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
-import { deriveDashboardView, formatClock, pipelineStatus, renderPlanText } from '../../../lib/adminFormat';
+import {
+  ABSPIEL_INACTIVE_HINT,
+  abspielBadgeText,
+  deriveDashboardView,
+  formatClock,
+  pipelineStatus,
+  renderPlanText,
+} from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { adminMobileUi } from './adminMobileUi';
 import {
@@ -56,6 +63,7 @@ function PipelineMeta({
   startMs,
   fensterStart,
   fensterEnde,
+  inaktivText,
 }: {
   beitrag: Beitrag;
   isLive: boolean;
@@ -63,6 +71,7 @@ function PipelineMeta({
   startMs: number | undefined;
   fensterStart: string;
   fensterEnde: string;
+  inaktivText?: string | null;
 }) {
   const info = pipelineStatus(beitrag);
   const plan = renderPlanText(beitrag, fensterStart, fensterEnde);
@@ -84,6 +93,12 @@ function PipelineMeta({
           <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] text-amber-200">
             <span className="size-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden="true" />
             <span>Notfall</span>
+          </span>
+        )}
+        {inaktivText && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[11px] text-zinc-300">
+            <span className="size-1.5 shrink-0 rounded-full bg-zinc-500" aria-hidden="true" />
+            <span>{inaktivText}</span>
           </span>
         )}
       </div>
@@ -393,13 +408,15 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                     startMs={view.etaById.get(b.id)}
                     fensterStart={view.fensterStart}
                     fensterEnde={view.fensterEnde}
+                    inaktivText={abspielBadgeText(b, view.abspielStatusById.get(b.id))}
                   />
 
                   <div className="flex items-center gap-2">
                     {b.renderStatus === 'fertig' && (
                       <button
                         type="button"
-                        disabled={controller.busy}
+                        disabled={controller.busy || view.abspielStatusById.get(b.id) !== 'aktiv'}
+                        title={view.abspielStatusById.get(b.id) !== 'aktiv' ? ABSPIEL_INACTIVE_HINT : undefined}
                         onClick={() => setConfirmTarget({ kind: 'play', beitrag: b })}
                         className={cn('flex-1', adminMobileUi.btnPrimary)}
                       >

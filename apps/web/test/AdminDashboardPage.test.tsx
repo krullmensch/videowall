@@ -227,7 +227,7 @@ describe('AdminDashboardPage', () => {
     const eingang = screen.getByRole('region', { name: /Eingang/ });
     expect(within(eingang).getByText('Bernd Eingang')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Freigeben' }));
-    await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in'));
+    await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in', '2026-12-09T10:00:00.000Z'));
 
     // Warteschlange -> Jetzt abspielen
     const queue = screen.getByRole('region', { name: /Warteschlange/ });
@@ -862,8 +862,70 @@ describe('AdminDashboardPage', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(api.getDashboard).toHaveBeenCalledTimes(2);
+    // Erstes Laden, sofortiger Reload nach dem Konflikt, Polling.
+    expect(api.getDashboard).toHaveBeenCalledTimes(3);
     expect(screen.getByRole('alert')).toHaveTextContent('Beitrag ist nicht eingereicht.');
+  });
+
+  it('lädt nach einem 409 beim Freigeben neu und gibt danach den neuen Stand frei', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.freigeben).mockRejectedValueOnce(new api.ApiError(409, 'Beitrag wurde geändert.'));
+    renderAdmin();
+
+    const approve = await screen.findByRole('button', { name: 'Freigeben' });
+    vi.mocked(api.getDashboard).mockClear();
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      eingang: [
+        {
+          beitrag: makeBeitrag({ id: 'b-in', titel: 'Geänderter Entwurf', aktualisiertAm: '2026-12-09T11:00:00.000Z' }),
+          assets: [],
+        },
+      ],
+    });
+    await user.click(approve);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Beitrag wurde geändert.');
+    expect((await screen.findAllByText('Geänderter Entwurf')).length).toBeGreaterThan(0);
+    expect(api.getDashboard).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('button', { name: 'Freigeben' }));
+    await waitFor(() => expect(api.freigeben).toHaveBeenLastCalledWith('b-in', '2026-12-09T11:00:00.000Z'));
+  });
+
+  it('zeigt Abspielzeitraum-Badges und sperrt „Jetzt abspielen“ für inaktive Queue-Beiträge', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    const entry = (id: string, titel: string, dates: Partial<Beitrag>) => ({
+      position: 0,
+      beitrag: makeBeitrag({ id, titel, status: 'freigegeben', renderStatus: 'fertig', ...dates }),
+    });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: {
+        ...SAMPLE_DASHBOARD.jetztLaeuft,
+        playerStatus: { ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!, currentBeitragId: 'q-now' },
+      },
+      queue: [
+        entry('q-now', 'Läuft', {}),
+        entry('q-future', 'Zukunft', { abspielVon: '2099-03-01' }),
+        entry('q-past', 'Vergangen', { abspielBis: '2000-01-01' }),
+        entry('q-ok', 'Aktiv', {}),
+      ],
+    });
+    renderAdmin();
+
+    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+    const row = (titel: string) => within(queue).getByText(titel).closest('li')!;
+    expect(row('Zukunft')).toHaveTextContent('Startet am 01.03.2099');
+    expect(row('Vergangen')).toHaveTextContent('Zeitraum abgelaufen');
+    for (const titel of ['Zukunft', 'Vergangen']) {
+      expect(row(titel)).not.toHaveTextContent('frühestens');
+      const play = within(row(titel)).getByRole('button', { name: 'Jetzt abspielen' });
+      expect(play).toBeDisabled();
+      expect(play).toHaveAttribute('title', 'Beitrag liegt außerhalb seines Abspielzeitraums.');
+    }
+    expect(row('Aktiv')).toHaveTextContent('frühestens');
+    expect(within(row('Aktiv')).getByRole('button', { name: 'Jetzt abspielen' })).toBeEnabled();
   });
 
   it('aktualisiert Instagram Stories bei manuellem Klick auf Aktualisieren und zeichnet Calibration-Canvas mit 2D-Kontext', async () => {

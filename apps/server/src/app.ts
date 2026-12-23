@@ -16,7 +16,7 @@ import { InstagramRepo } from './db/instagramRepo.js';
 import { MediaStorage } from './media/storage.js';
 import { VideoPreviewService } from './media/videoPreview.js';
 import { runCleanup } from './media/cleanupService.js';
-import type { InstagramServerConfig } from './config.js';
+import type { InstagramServerConfig, TrustProxy } from './config.js';
 import { MetaInstagramProvider, type InstagramStoryProvider } from './instagram/provider.js';
 import { InstagramSyncService } from './instagram/syncService.js';
 import { TokenCrypto } from './instagram/tokenCrypto.js';
@@ -53,6 +53,8 @@ export interface BuildAppOptions {
   filebrowserIndexToken?: string | null;
   /** Start the hourly cleanup maintenance timer (default `false`, keeps tests deterministic). */
   enableMaintenanceSchedulers?: boolean;
+  /** Proxies whose `X-Forwarded-*` headers are believed (default `false`: the socket address is the client IP). */
+  trustProxy?: TrustProxy;
 }
 
 /** Pending OAuth `state` values: state → channel, hashed admin session and expiry (epoch ms). */
@@ -130,7 +132,7 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
       filebrowserIndexToken: options.filebrowserIndexToken ?? null,
       log,
     };
-    const app = Fastify({ logger: options.logger ?? false }) as unknown as ServerApp;
+    const app = Fastify({ logger: options.logger ?? false, trustProxy: options.trustProxy ?? false }) as unknown as ServerApp;
     app.decorate('ctx', ctx);
     app.register(cookie);
     const stopSchedulers: Array<() => void> = [];

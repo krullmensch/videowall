@@ -69,3 +69,20 @@ export function parseGermanOrIsoDate(raw: string): string | null {
   if (!isRealCalendarDate(y, m, d)) return null;
   return `${match[3]}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
+
+/** Local calendar day of `date` as `YYYY-MM-DD` (not UTC, so the day changes at local midnight). */
+export function localIsoDate(date: Date = new Date()): string {
+  const y = String(date.getFullYear()).padStart(4, '0');
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Whether `todayIso` lies inside the optional play range; both ends are inclusive, an unset end is open. */
+export function isWithinAbspielzeitraum(
+  von?: string | null,
+  bis?: string | null,
+  todayIso: string = localIsoDate(),
+): boolean {
+  return (!von || todayIso >= von) && (!bis || todayIso <= bis);
+}

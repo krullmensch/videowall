@@ -198,4 +198,52 @@ describe('admin routes', () => {
   it('returns 404 for player preview before heartbeat', async () => {
     expect((await call('GET', '/api/admin/player/preview')).statusCode).toBe(404);
   });
+
+  it('bumps the playlist revision once when the play range of a queued contribution changes', async () => {
+    const playlist = async () => (await t.app.inject({
+      method: 'GET', url: '/api/device/playlist', headers: { authorization: `Bearer ${TEST_DEVICE_TOKEN}` },
+    })).json();
+    const id = rendered();
+    t.app.ctx.queue.appendIfAbsent(id);
+    const before = await playlist();
+    expect(before.items).toEqual([id]);
+
+    expect((await call('PATCH', `/api/admin/beitraege/${id}`, { abspielVon: '9999-01-01' })).statusCode).toBe(200);
+    expect(t.app.ctx.queue.getPlaylistState().revision).toBe(before.revision + 1);
+    expect(await playlist()).toMatchObject({ items: [], keepMediaIds: [id], revision: before.revision + 1 });
+
+    // Same value, or a contribution that is not queued: nothing to announce.
+    await call('PATCH', `/api/admin/beitraege/${id}`, { abspielVon: '9999-01-01' });
+    await call('PATCH', `/api/admin/beitraege/${rendered()}`, { abspielVon: '9999-01-01' });
+    expect(t.app.ctx.queue.getPlaylistState().revision).toBe(before.revision + 1);
+  });
+
+  it('refuses play-now outside the play range', async () => {
+    const id = rendered();
+    t.app.ctx.queue.appendIfAbsent(id);
+    for (const range of [{ abspielVon: '9999-01-01', abspielBis: null }, { abspielVon: null, abspielBis: '2000-01-01' }]) {
+      t.app.ctx.beitraege.updateDraft(id, range);
+      const before = t.app.ctx.queue.getPlaylistState();
+      const res = await call('POST', '/api/admin/queue/play-now', { beitragId: id });
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: 'Beitrag liegt außerhalb seines Abspielzeitraums.' });
+      expect(t.app.ctx.queue.getPlaylistState()).toEqual(before);
+    }
+  });
+
+  it('approves only the version the admin has seen when expectedUpdatedAt is sent', async () => {
+    const id = submitted();
+    const url = `/api/admin/beitraege/${id}/freigeben`;
+    expect((await call('POST', url, { expectedUpdatedAt: 5 })).statusCode).toBe(400);
+    expect((await call('POST', url, { expectedUpdatedAt: null })).statusCode).toBe(400);
+    const stale = await call('POST', url, { expectedUpdatedAt: '2000-01-01T00:00:00.000Z' });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({ error: 'Der Beitrag wurde zwischenzeitlich geändert. Bitte Ansicht aktualisieren und erneut prüfen.' });
+    expect(t.app.ctx.beitraege.findById(id)?.status).toBe('eingereicht');
+
+    const { aktualisiertAm } = (await dashboard()).eingang[0].beitrag;
+    const ok = await call('POST', url, { expectedUpdatedAt: aktualisiertAm });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().beitrag.status).toBe('freigegeben');
+  });
 });

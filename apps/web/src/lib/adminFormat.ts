@@ -1,4 +1,13 @@
-import type { AdminCleanupResult, AdminDashboardResponse, ArchivStatus, Beitrag, PlayerStatus } from '@videowand/shared';
+import {
+  formatGermanDate,
+  isWithinAbspielzeitraum,
+  localIsoDate,
+  type AdminCleanupResult,
+  type AdminDashboardResponse,
+  type ArchivStatus,
+  type Beitrag,
+  type PlayerStatus,
+} from '@videowand/shared';
 
 export type Tab = 'uebersicht' | 'archiv' | 'instagram' | 'einstellungen';
 
@@ -88,6 +97,26 @@ export function formatRelativeHeartbeat(iso: string, nowMs: number = Date.now())
   return `vor ${days} ${days === 1 ? 'Tag' : 'Tagen'}`;
 }
 
+export type AbspielStatus = 'aktiv' | 'geplant' | 'abgelaufen';
+
+export function abspielStatus(
+  b: Pick<Beitrag, 'abspielVon' | 'abspielBis'>,
+  nowMs: number = Date.now(),
+): AbspielStatus {
+  const today = localIsoDate(new Date(nowMs));
+  if (isWithinAbspielzeitraum(b.abspielVon, b.abspielBis, today)) return 'aktiv';
+  return b.abspielVon && today < b.abspielVon ? 'geplant' : 'abgelaufen';
+}
+
+export const ABSPIEL_INACTIVE_HINT = 'Beitrag liegt außerhalb seines Abspielzeitraums.';
+
+/** Badge-Text für Beiträge außerhalb ihres Abspielzeitraums, sonst `null`. */
+export function abspielBadgeText(b: Pick<Beitrag, 'abspielVon'>, status: AbspielStatus | undefined): string | null {
+  if (status === 'abgelaufen') return 'Zeitraum abgelaufen';
+  if (status === 'geplant' && b.abspielVon) return `Startet am ${formatGermanDate(b.abspielVon)}`;
+  return null;
+}
+
 /**
  * Schätzt den frühesten nächsten Abspielzeitpunkt jedes Warteschlangen-Eintrags.
  * Reguläre Beiträge laufen in Warteschlangen-Reihenfolge in Schleife; Instagram-Stories
@@ -152,9 +181,15 @@ export function deriveDashboardView(dashboard: AdminDashboardResponse, nowMs: nu
     playbackDuration > 0 ? Math.min(100, Math.max(0, (playbackPos / playbackDuration) * 100)) : 0;
   const currentPlayingId = playerStatus?.currentBeitragId ?? null;
 
+  const abspielStatusById = new Map(queueItems.map((q) => [q.beitrag.id, abspielStatus(q.beitrag, nowMs)]));
+  // Der laufende Beitrag bleibt als Anker drin, auch wenn sein Zeitraum gerade abgelaufen ist.
+  const playableItems = queueItems.filter(
+    (q) => q.beitrag.id === currentPlayingId || abspielStatusById.get(q.beitrag.id) === 'aktiv',
+  );
+
   const etaById = online
     ? estimateQueueStarts(
-        queueItems,
+        playableItems,
         currentPlayingId,
         playbackPos,
         playerStatus ? Date.parse(playerStatus.updatedAt) : Number.NaN,
@@ -193,6 +228,7 @@ export function deriveDashboardView(dashboard: AdminDashboardResponse, nowMs: nu
       playbackPos,
       playbackPercent,
     },
+    abspielStatusById,
     etaById,
     alsNaechstes,
     fensterStart: dashboard.einstellungen.renderFensterStart,

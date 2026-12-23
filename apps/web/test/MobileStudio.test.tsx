@@ -237,6 +237,26 @@ describe('MobileStudio', () => {
     });
   });
 
+  it('places a retried upload on the originally chosen monitor', async () => {
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: makeDraft(), assets: [] } as BeitragDetailResponse);
+    vi.mocked(api.uploadAssetWithTus)
+      .mockImplementationOnce(() => ({ promise: Promise.reject(new Error('Netz weg')), abort: vi.fn() }))
+      .mockReturnValue({ promise: Promise.resolve(SAMPLE_ASSET.id), abort: vi.fn() });
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: makeDraft(), assets: [SAMPLE_ASSET] } as BeitragDetailResponse);
+    vi.mocked(api.updateBeitrag).mockResolvedValue({ beitrag: DRAFT_WITH_CLIP, assets: [SAMPLE_ASSET] } as BeitragDetailResponse);
+
+    const user = userEvent.setup();
+    renderAt('/');
+    await openMediaSheet();
+    await user.upload(getFileInput(), new File(['jpegdata'], 'foto.jpg', { type: 'image/jpeg' }));
+    await user.click(await screen.findByRole('button', { name: 'Erneut versuchen' }));
+
+    await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 4000 });
+    const body = vi.mocked(api.updateBeitrag).mock.calls[0]![1] as UpdateBeitragRequest;
+    expect(body.timeline?.clips).toHaveLength(1);
+    expect(body.timeline?.clips[0]).toMatchObject({ assetId: SAMPLE_ASSET.id, bereich: 1 });
+  });
+
   it('rejects HEIC files with the German error message and never calls uploadAssetWithTus', async () => {
     const user = userEvent.setup({ applyAccept: false });
     renderAt('/');

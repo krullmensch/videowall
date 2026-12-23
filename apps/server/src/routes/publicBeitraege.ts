@@ -9,7 +9,9 @@ import { pruneLiveVideos } from '../media/liveVideos.js';
 import { streamFileWithRange } from './mediaUtil.js';
 
 const toDetail = ({ assets, ...beitrag }: BeitragMitAssets): BeitragDetailResponse => ({ beitrag, assets });
-const isEditable = (status: Beitrag['status']): boolean => status === 'entwurf' || status === 'eingereicht';
+/** Content is frozen once submitted, so the version an admin reviews is the version that gets approved. */
+const canEdit = (status: Beitrag['status']): boolean => status === 'entwurf';
+const canWithdraw = (status: Beitrag['status']): boolean => status === 'entwurf' || status === 'eingereicht';
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
 const NOT_EDITABLE = { error: 'Beitrag kann nicht mehr bearbeitet werden.' };
 
@@ -82,7 +84,7 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     const { id } = request.params as { id: string };
     const existing = ctx.beitraege.findById(id);
     if (!existing) return reply.code(404).send(NOT_FOUND);
-    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    if (!canEdit(existing.status)) return reply.code(409).send(NOT_EDITABLE);
     const body = (request.body ?? {}) as Record<string, unknown>;
     for (const key of ['titel', 'einreicherName', 'kontakt']) {
       if (body[key] !== undefined && typeof body[key] !== 'string') return reply.code(400).send({ error: `${key} muss ein Text sein.` });
@@ -116,7 +118,7 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     const { id } = request.params as { id: string };
     const existing = ctx.beitraege.findById(id);
     if (!existing) return reply.code(404).send(NOT_FOUND);
-    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    if (!canEdit(existing.status)) return reply.code(409).send(NOT_EDITABLE);
     if (existing.titel.trim().length === 0) return reply.code(400).send({ error: 'Bitte einen Titel angeben.' });
     if (existing.einreicherName.trim().length === 0) return reply.code(400).send({ error: 'Bitte deinen Namen angeben.' });
     if (existing.timeline.clips.length === 0) return reply.code(400).send({ error: 'Die Timeline enthält keine Clips.' });
@@ -133,7 +135,17 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     const { id } = request.params as { id: string };
     const existing = ctx.beitraege.findById(id);
     if (!existing) return reply.code(404).send(NOT_FOUND);
-    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    // Withdrawing deletes for good: a stale tab that still shows a draft must not delete what was submitted since.
+    const { expectedStatus } = (request.body ?? {}) as { expectedStatus?: unknown };
+    if (expectedStatus !== undefined) {
+      if (expectedStatus !== 'entwurf' && expectedStatus !== 'eingereicht') {
+        return reply.code(400).send({ error: 'expectedStatus muss "entwurf" oder "eingereicht" sein.' });
+      }
+      if (existing.status !== expectedStatus) {
+        return reply.code(409).send({ error: 'Der Status des Beitrags hat sich inzwischen geändert.' });
+      }
+    }
+    if (!canWithdraw(existing.status)) return reply.code(409).send(NOT_EDITABLE);
     for (const a of existing.assets) {
       removeFile(ctx, a.pfad);
       ctx.videoPreviews.cancelAndDelete(a.id);
@@ -150,7 +162,7 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     if (!existing) return reply.code(404).send(NOT_FOUND);
     const asset = ctx.beitraege.findAssetById(assetId);
     if (!asset || asset.beitragId !== id) return reply.code(404).send({ error: 'Datei nicht gefunden.' });
-    if (!isEditable(existing.status)) return reply.code(409).send(NOT_EDITABLE);
+    if (!canEdit(existing.status)) return reply.code(409).send(NOT_EDITABLE);
     if (existing.timeline.clips.some((c) => c.assetId === assetId)) {
       return reply.code(409).send({ error: 'Datei wird noch in der Timeline verwendet.' });
     }

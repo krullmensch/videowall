@@ -93,9 +93,23 @@ describe('tus uploads', () => {
 
   it('rejects upload creation for non-editable beitrag', async () => {
     const id = draft();
-    t.app.ctx.beitraege.setStatus(id, 'freigegeben');
-    const res = await create(id, 'a.mp4', 10);
-    expect(res.status).toBe(409);
+    for (const status of ['eingereicht', 'freigegeben'] as const) {
+      t.app.ctx.beitraege.setStatus(id, status);
+      expect((await create(id, 'a.mp4', 10)).status, status).toBe(409);
+    }
+  });
+
+  it('discards an upload that finishes after the beitrag was submitted', async () => {
+    const png = join(t.tempDir, 'late.png');
+    execFileSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x48:d=1', '-frames:v', '1', png], { stdio: 'ignore' });
+    const buf = readFileSync(png);
+    const id = draft();
+    const created = await create(id, 'late.png', buf.length);
+    expect(created.status).toBe(201);
+    t.app.ctx.beitraege.setStatus(id, 'eingereicht');
+    expect((await patch(location(created), 0, buf)).status).toBe(409);
+    expect(t.app.ctx.beitraege.findById(id)!.assets).toHaveLength(0);
+    expect(readdirSync(t.app.ctx.storage.uploadsDir)).toEqual([]);
   });
 
   it('uses X-Forwarded-Proto and X-Forwarded-Host for Location behind proxy', async () => {

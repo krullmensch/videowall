@@ -45,10 +45,19 @@ function stillOrientation(asset: Asset, path: string): number {
   }
 }
 
+function isGif(asset: Asset, path: string): boolean {
+  return asset.mimeType === 'image/gif' || /\.gif$/i.test(path) || /\.gif$/i.test(asset.originalName);
+}
+
 function buildClipInput(clip: Clip, asset: Asset, path: string, fps: number, orientation: number): string[] {
   if (asset.typ === 'bild') {
     // Autorotate is pinned off (`-noautorotate`: `-autorotate 0` would swallow "0" as an output file); the orientation is applied explicitly in the filter chain instead.
     const rotate = orientation > 1 ? ['-noautorotate'] : [];
+    if (isGif(asset, path)) {
+      // The gif demuxer has no `-loop`/`-framerate`. `-stream_loop` repeats static, animated and play-once GIFs
+      // alike and, unlike `-ignore_loop`, also accepts another image format that merely carries a .gif name.
+      return [...rotate, '-stream_loop', '-1', '-t', clip.dauer.toFixed(3), '-i', path];
+    }
     return [...rotate, '-loop', '1', '-framerate', String(fps), '-t', clip.dauer.toFixed(3), '-i', path];
   }
   const inPunkt = Math.max(0, clip.inPunkt ?? 0);

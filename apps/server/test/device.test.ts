@@ -167,4 +167,66 @@ describe('device routes', () => {
     expect(part.body).toBe('hello');
     expect((await dev('GET', '/api/device/assets/nope')).statusCode).toBe(404);
   });
+
+  describe('play range', () => {
+    const playlist = async () => (await dev('GET', '/api/device/playlist')).json();
+    function queued(range: { abspielVon?: string; abspielBis?: string } = {}): string {
+      const id = planned();
+      t.app.ctx.beitraege.setRenderState(id, { renderStatus: 'fertig' });
+      t.app.ctx.beitraege.updateDraft(id, range);
+      t.app.ctx.queue.appendIfAbsent(id);
+      return id;
+    }
+
+    it('leaves out contributions outside their play range but keeps their files', async () => {
+      const always = queued();
+      const future = queued({ abspielVon: '2026-01-02' });
+      const expired = queued({ abspielBis: '2025-12-31' });
+      const today = queued({ abspielVon: '2026-01-01', abspielBis: '2026-01-01' });
+      t.app.ctx.queue.setPlayNow(expired);
+      const p = await playlist();
+      expect(p.items).toEqual([always, today]);
+      expect(p.keepMediaIds).toEqual([future, expired]);
+      expect(p.playNow).toBeNull();
+      expect(t.app.ctx.queue.list()).toEqual([always, future, expired, today]);
+
+      t.app.ctx.queue.setPlayNow(today);
+      expect((await playlist()).playNow).toBe(today);
+    });
+
+    it('switches at local midnight and bumps the revision exactly once', async () => {
+      current = new Date(2026, 0, 1, 23, 59, 59);
+      const ending = queued({ abspielBis: '2026-01-01' });
+      const starting = queued({ abspielVon: '2026-01-02' });
+      const before = await playlist();
+      expect(before).toMatchObject({ items: [ending], keepMediaIds: [starting] });
+      expect((await playlist()).revision).toBe(before.revision);
+
+      current = new Date(2026, 0, 2, 0, 0, 0);
+      const after = await playlist();
+      expect(after).toMatchObject({ items: [starting], keepMediaIds: [ending], revision: before.revision + 1 });
+      expect((await playlist()).revision).toBe(before.revision + 1);
+    });
+
+    it('still bumps at midnight after a mutation that left the active items unchanged', async () => {
+      const always = queued();
+      const starting = queued({ abspielVon: '2026-01-02' });
+      await playlist();
+      t.app.ctx.queue.setPlayNow(always);
+      const before = await playlist();
+
+      current = new Date(2026, 0, 2, 0, 0, 0);
+      expect(await playlist()).toMatchObject({ items: [always, starting], revision: before.revision + 1 });
+    });
+
+    it('does not bump twice when a queue mutation changed the active items', async () => {
+      queued();
+      const before = await playlist();
+      const id = queued();
+      const after = await playlist();
+      expect(after.items).toContain(id);
+      expect(after.revision).toBe(before.revision + 1);
+      expect((await playlist()).revision).toBe(before.revision + 1);
+    });
+  });
 });

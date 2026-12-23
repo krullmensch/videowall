@@ -10,6 +10,9 @@ export interface InstagramServerConfig {
   configId?: string;
 }
 
+/** Fastify `trustProxy`: which proxies may set the client IP via `X-Forwarded-For`. */
+export type TrustProxy = boolean | string | string[];
+
 export interface ServerConfig {
   host: string;
   port: number;
@@ -22,6 +25,7 @@ export interface ServerConfig {
   archiveRoot: string | null;
   filebrowserIndexUrl: string | null;
   filebrowserIndexToken: string | null;
+  trustProxy: TrustProxy;
 }
 
 const INSTAGRAM_VARIABLES = ['IG_APP_ID', 'IG_APP_SECRET', 'IG_TOKEN_ENCRYPTION_KEY', 'PUBLIC_BASE_URL'] as const;
@@ -44,6 +48,22 @@ function readInstagramConfig(env: NodeJS.ProcessEnv): InstagramServerConfig | nu
   if (protocol !== 'https:') throw new Error('PUBLIC_BASE_URL must use https');
   const configId = env.IG_CONFIG_ID?.trim() || undefined;
   return { appId, appSecret, encryptionKey, publicBaseUrl, ...(configId ? { configId } : {}) };
+}
+
+/**
+ * `TRUST_PROXY`: empty/`false`/`0` = off, else the proxy's IPs, CIDRs or names like `loopback`
+ * (comma-separated). `true` trusts every sender, so clients could then forge their IP.
+ * Hop counts are refused: Fastify accepts them but then trusts nobody, which would go unnoticed.
+ */
+function readTrustProxy(env: NodeJS.ProcessEnv): TrustProxy {
+  const value = env.TRUST_PROXY?.trim() ?? '';
+  if (value === '' || value === '0' || value.toLowerCase() === 'false') return false;
+  if (value.toLowerCase() === 'true') return true;
+  if (/^\d+$/.test(value)) {
+    throw new Error('TRUST_PROXY does not support hop counts; use the IP or CIDR of the reverse proxy (e.g. 127.0.0.1)');
+  }
+  const entries = value.split(',').map((entry) => entry.trim()).filter(Boolean);
+  return entries.length === 1 ? entries[0]! : entries;
 }
 
 /** Read and validate server configuration from environment variables. */
@@ -71,5 +91,6 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     archiveRoot: env.ARCHIVE_ROOT?.trim() ? resolve(env.ARCHIVE_ROOT.trim()) : null,
     filebrowserIndexUrl: env.FILEBROWSER_INDEX_URL?.trim() || null,
     filebrowserIndexToken: env.FILEBROWSER_INDEX_TOKEN?.trim() || null,
+    trustProxy: readTrustProxy(env),
   };
 }

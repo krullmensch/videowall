@@ -49,6 +49,15 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
   useEffect(() => () => controller.setMobilePreviewOpen(false), [controller.setMobilePreviewOpen]);
 
   const dashboard = controller.dashboard;
+
+  // Nach einer Änderung (z. B. Konflikt beim Freigeben) zeigt das Sheet den neuen Stand.
+  useEffect(() => {
+    setOpenEntry((cur) => {
+      const fresh = cur && dashboard?.eingang.find((e) => e.beitrag.id === cur.beitrag.id);
+      return fresh && fresh.beitrag.aktualisiertAm !== cur.beitrag.aktualisiertAm ? fresh : cur;
+    });
+  }, [dashboard]);
+
   if (!dashboard) return null;
 
   const openDetail = (entry: BeitragDetailResponse) => {
@@ -159,6 +168,12 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
       >
         {openEntry && (
           <div className="flex flex-col gap-3.5">
+            {/* Das Fehlerbanner der Shell liegt hinter dem Sheet. */}
+            {controller.error && (
+              <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/15 px-3 py-2 text-[13px] text-red-200">
+                {controller.error}
+              </p>
+            )}
             {previewLoaded ? (
               <AdminMobileWallPreview
                 bezelPx={dashboard.einstellungen.bezelPx}

@@ -10,9 +10,11 @@ if (typeof localStorage === 'undefined') {
 }
 
 // Tour nur in eigenen Tests aktiv: Merker vor jedem Test setzen.
+// Gespeicherte Entwurfs-IDs dürfen nicht in den nächsten Test durchsickern.
 beforeEach(() => {
   try {
     localStorage.setItem('videowand.tutorial.v1', 'done');
+    localStorage.removeItem('videowand.mobileDraftId.v1');
   } catch {
     // ignorieren
   }

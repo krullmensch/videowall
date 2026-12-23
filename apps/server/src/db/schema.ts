@@ -92,7 +92,9 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
       revision INTEGER NOT NULL DEFAULT 0,
       play_now_beitrag_id TEXT REFERENCES beitraege(id) ON DELETE SET NULL,
       calibration_active INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1)),
-      play_now_revision INTEGER NOT NULL DEFAULT 0
+      play_now_revision INTEGER NOT NULL DEFAULT 0,
+      last_active_items_json TEXT,
+      last_active_revision INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS player_status (
@@ -183,6 +185,8 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
   ensureColumn(db, 'beitraege', 'abspiel_bis', 'TEXT');
   ensureColumn(db, 'playlist_meta', 'calibration_active', 'INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1))');
   ensureColumn(db, 'playlist_meta', 'play_now_revision', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'playlist_meta', 'last_active_items_json', 'TEXT');
+  ensureColumn(db, 'playlist_meta', 'last_active_revision', 'INTEGER');
 
   ensureColumn(db, 'einstellungen', 'laufzeitbalken', 'INTEGER NOT NULL DEFAULT 1');
 

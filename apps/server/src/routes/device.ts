@@ -6,6 +6,8 @@ import {
   MAX_UPLOAD_BYTES,
   buildInterleavedPlaylist,
   buildStoryRenderId,
+  isWithinAbspielzeitraum,
+  localIsoDate,
   type Beitrag,
   type DeviceArchiveUploadJobResponse,
   type DeviceHeartbeatRequest,
@@ -139,17 +141,28 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     const p = ctx.queue.getPlaylistState();
     const ig = ctx.instagram.getSettings();
     const stories = ctx.instagram.listPlayableStoryRenderIds(ctx.now().toISOString());
-    const items = buildInterleavedPlaylist(p.items, stories, ig.insertEveryNBeitraege, ig.storiesPerSlot);
+    const todayIso = localIsoDate(ctx.now());
+    const activeQueueIds: string[] = [];
+    // Queued but not playable today: the Mac must keep these renders, it would delete them as orphans.
+    const keepMediaIds: string[] = [];
+    for (const id of p.items) {
+      const b = ctx.beitraege.findById(id);
+      if (!b) continue;
+      (isWithinAbspielzeitraum(b.abspielVon, b.abspielBis, todayIso) ? activeQueueIds : keepMediaIds).push(id);
+    }
+    const revision = ctx.queue.syncActiveItemsRevision(activeQueueIds);
+    const items = buildInterleavedPlaylist(activeQueueIds, stories, ig.insertEveryNBeitraege, ig.storiesPerSlot);
     return {
       items,
       fallbackId: e.notfallBeitragId,
-      playNow: p.playNow,
+      playNow: p.playNow !== null && activeQueueIds.includes(p.playNow) ? p.playNow : null,
       playNowRevision: ctx.queue.getPlayNowRevision(),
-      revision: p.revision,
+      revision,
       rotations: e.drehungProMonitor,
       fps: e.fps,
       calibration: { active: ctx.queue.getCalibrationActive(), bezelPx: e.bezelPx },
       keepArchiveIds: ctx.beitraege.listPendingArchiveUploads(),
+      keepMediaIds,
       laufzeitbalken: e.laufzeitbalken,
     };
   });

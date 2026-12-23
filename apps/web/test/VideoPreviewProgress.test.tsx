@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { Asset, Timeline } from '@videowand/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MediaLibrary } from '../src/components/MediaLibrary';
+import type { UploadQueue } from '../src/hooks/useUploadQueue';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 import { Toaster } from '../src/components/ui/Toaster';
 
@@ -24,15 +25,24 @@ function videoAsset(id: string): Asset {
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
+const idleQueue: UploadQueue = {
+  items: [],
+  hasActiveUploads: false,
+  activeCount: 0,
+  enqueueFiles: async () => undefined,
+  cancelUpload: () => undefined,
+  retryUpload: () => undefined,
+  dismissUpload: () => undefined,
+  clearAll: () => undefined,
+};
+
 function renderLibrary(assets: Asset[]) {
   return render(
     <MediaLibrary
-      beitragId="b1"
-      ensureBeitrag={async () => 'b1'}
+      uploadQueue={idleQueue}
       assets={assets}
       selectedAssetIds={[]}
       onToggleSelect={() => undefined}
-      onUploaded={async () => undefined}
     />,
   );
 }

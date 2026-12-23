@@ -38,14 +38,17 @@ function formatBytes(bytes: number): string {
 function UploadQueueRow({
   item,
   onCancel,
+  onRetry,
   onDismiss,
 }: {
   item: UploadQueueItem;
   onCancel: (uploadId: string) => void;
+  onRetry: (uploadId: string) => void;
   onDismiss: (uploadId: string) => void;
 }) {
   const active = item.status === 'queued' || item.status === 'uploading';
   const showProgress = active;
+  const canRetry = (item.status === 'error' || item.status === 'aborted') && item.retryable !== false;
   return (
     <li className="rounded-lg border border-white/10 bg-[#111114] p-3">
       <div className="flex items-center gap-2">
@@ -89,6 +92,15 @@ function UploadQueueRow({
           )}
           {item.error && (
             <p className="mt-1.5 text-[12px] leading-snug text-red-400">{item.error}</p>
+          )}
+          {canRetry && (
+            <button
+              type="button"
+              onClick={() => onRetry(item.id)}
+              className="mt-2 inline-flex min-h-[44px] cursor-pointer touch-manipulation items-center justify-center rounded-lg border border-white/15 px-4 text-[13px] font-medium text-zinc-100 active:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+            >
+              Erneut versuchen
+            </button>
           )}
         </div>
         <button
@@ -255,6 +267,7 @@ export function MobileMediaSheet({
                   key={item.id}
                   item={item}
                   onCancel={uploadQueue.cancelUpload}
+                  onRetry={uploadQueue.retryUpload}
                   onDismiss={uploadQueue.dismissUpload}
                 />
               ))}

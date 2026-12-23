@@ -2,11 +2,12 @@ import type { ComponentProps } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import type { Asset } from '@videowand/shared';
 import { MobileMediaSheet } from '../src/components/mobile/MobileMediaSheet';
 import { MobileSubmitSheet } from '../src/components/mobile/MobileSubmitSheet';
 import { Toaster, clearToasts, showToast } from '../src/components/ui/Toaster';
-import type { UploadQueue, UploadQueueItem } from '../src/hooks/useUploadQueue';
+import { HEIC_ERROR_MESSAGE, type UploadQueue, type UploadQueueItem } from '../src/hooks/useUploadQueue';
 
 /** React synthesises pointerenter/leave from pointerover/pointerout; jsdom lacks PointerEvent. */
 function firePointer(el: Element, type: 'pointerover' | 'pointerout', pointerType: string) {
@@ -212,6 +213,7 @@ function makeQueue(items: UploadQueueItem[]): UploadQueue {
     enqueueFiles: vi.fn(async () => undefined),
     cancelUpload: vi.fn(),
     dismissUpload: vi.fn(),
+    retryUpload: vi.fn(),
     clearAll: vi.fn(),
   };
 }
@@ -232,6 +234,30 @@ function renderMediaSheet(assets: Asset[], queue: UploadQueue) {
 }
 
 describe('MobileMediaSheet upload queue', () => {
+  it('bietet „Erneut versuchen“ für fehlgeschlagene und abgebrochene Uploads, nicht für HEIC', async () => {
+    const user = userEvent.setup();
+    const item = (id: string, status: UploadQueueItem['status'], error?: string): UploadQueueItem => ({
+      id,
+      name: `${id}.jpg`,
+      sizeBytes: 1,
+      progress: 0,
+      status,
+      error,
+    });
+    const queue = makeQueue([
+      item('fehler', 'error', 'Netz weg'),
+      item('abbruch', 'aborted'),
+      { ...item('heic', 'error', HEIC_ERROR_MESSAGE), retryable: false },
+    ]);
+    renderMediaSheet([], queue);
+
+    const retry = screen.getAllByRole('button', { name: 'Erneut versuchen' });
+    expect(retry).toHaveLength(2);
+    expect(retry[0]).toHaveClass('min-h-[44px]');
+    await user.click(retry[0]!);
+    expect(queue.retryUpload).toHaveBeenCalledWith('fehler');
+  });
+
   it('hides completed uploads while keeping active and failed rows plus asset thumbnails', () => {
     renderMediaSheet(
       [SAMPLE_ASSET],

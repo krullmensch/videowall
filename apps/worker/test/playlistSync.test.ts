@@ -224,6 +224,17 @@ describe('PlaylistSyncManager', () => {
     });
   });
 
+  it('keeps files of queued contributions outside their play range (keepMediaIds) without playing them', () => {
+    for (const name of ['b1.mp4', 'future.mp4', 'orphan.mp4']) touch(name);
+    manager.syncFromServer(serverPlaylist({ items: ['b1'], keepMediaIds: ['future'] }));
+    expect(readPlaylist().items).toEqual(['b1.mp4']);
+    expect(existsSync(join(mediaDir, 'future.mp4'))).toBe(true);
+    expect(existsSync(join(mediaDir, 'orphan.mp4'))).toBe(false);
+
+    manager.syncFromServer(serverPlaylist({ items: ['b1'], keepMediaIds: [] }));
+    expect(existsSync(join(mediaDir, 'future.mp4'))).toBe(false);
+  });
+
   it('cleans up orphaned regular .mp4 files while sparing items, fallback, keepArchiveIds, activePlayback, dotfiles and .tmp files', () => {
     touch('b1.mp4');
     touch('old-beitrag.mp4');

@@ -156,6 +156,27 @@ describe('public beitraege routes', () => {
     expect((await t.app.inject({ method: 'DELETE', url: `/api/beitraege/${id}/assets/${a.id}` })).statusCode).toBe(409);
   });
 
+  it('freezes the content once eingereicht', async () => {
+    const id = await draft();
+    const a = addImage(id);
+    const unused = addImage(id);
+    await t.app.inject({ method: 'PATCH', url: `/api/beitraege/${id}`, payload: { timeline: timeline(a.id) } });
+    expect((await t.app.inject({ method: 'POST', url: `/api/beitraege/${id}/einreichen` })).statusCode).toBe(200);
+    const before = t.app.ctx.beitraege.findById(id);
+
+    for (const [method, url, payload] of [
+      ['PATCH', `/api/beitraege/${id}`, { titel: 'x' }],
+      ['POST', `/api/beitraege/${id}/einreichen`, undefined],
+      ['DELETE', `/api/beitraege/${id}/assets/${unused.id}`, undefined],
+    ] as const) {
+      const res = await t.app.inject({ method, url, payload });
+      expect(res.statusCode, `${method} ${url}`).toBe(409);
+      expect(res.json()).toEqual({ error: 'Beitrag kann nicht mehr bearbeitet werden.' });
+    }
+    expect(t.app.ctx.beitraege.findById(id)).toEqual(before);
+    expect(existsSync(unused.pfad)).toBe(true);
+  });
+
   it('zurueckziehen deletes row and files', async () => {
     const id = await draft();
     const a = addImage(id);
@@ -165,6 +186,40 @@ describe('public beitraege routes', () => {
     const res = await t.app.inject({ method: 'POST', url: `/api/beitraege/${id}/zurueckziehen` });
     expect(res.statusCode).toBe(200);
     expect((await t.app.inject({ url: `/api/beitraege/${id}` })).statusCode).toBe(404);
+    expect(existsSync(a.pfad)).toBe(false);
+  });
+
+  it('zurueckziehen with expectedStatus never deletes a beitrag whose status changed meanwhile', async () => {
+    const id = await draft();
+    const a = addImage(id);
+    const withdraw = (expectedStatus: unknown) =>
+      t.app.inject({ method: 'POST', url: `/api/beitraege/${id}/zurueckziehen`, payload: { expectedStatus } });
+    for (const invalid of ['freigegeben', '', null, 5]) {
+      const res = await withdraw(invalid);
+      expect(res.statusCode, String(invalid)).toBe(400);
+      expect(res.json()).toEqual({ error: 'expectedStatus muss "entwurf" oder "eingereicht" sein.' });
+    }
+    expect((await withdraw('eingereicht')).statusCode).toBe(409);
+
+    await t.app.inject({ method: 'PATCH', url: `/api/beitraege/${id}`, payload: { timeline: timeline(a.id) } });
+    expect((await t.app.inject({ method: 'POST', url: `/api/beitraege/${id}/einreichen` })).statusCode).toBe(200);
+    const before = t.app.ctx.beitraege.findById(id);
+    const stale = await withdraw('entwurf');
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({ error: 'Der Status des Beitrags hat sich inzwischen geändert.' });
+    expect(t.app.ctx.beitraege.findById(id)).toEqual(before);
+    expect(existsSync(a.pfad)).toBe(true);
+
+    expect((await withdraw('eingereicht')).statusCode).toBe(200);
+    expect(t.app.ctx.beitraege.findById(id)).toBeNull();
+  });
+
+  it('zurueckziehen with expectedStatus entwurf deletes a draft', async () => {
+    const id = await draft();
+    const a = addImage(id);
+    const res = await t.app.inject({ method: 'POST', url: `/api/beitraege/${id}/zurueckziehen`, payload: { expectedStatus: 'entwurf' } });
+    expect(res.statusCode).toBe(200);
+    expect(t.app.ctx.beitraege.findById(id)).toBeNull();
     expect(existsSync(a.pfad)).toBe(false);
   });
 

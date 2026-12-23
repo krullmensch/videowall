@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Asset } from '@videowand/shared';
 import { Check, Trash, Upload, WarningTriangle } from 'iconoir-react';
-import { ApiError, uploadAssetWithTus } from '../api/client';
+import type { UploadQueue, UploadQueueItem } from '../hooks/useUploadQueue';
 import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
 import { fileTypeLabel } from '../lib/browserPlayback';
 import {
@@ -32,27 +32,92 @@ function isExternalFileDrag(dt: DataTransfer | null | undefined): boolean {
 }
 
 export interface MediaLibraryProps {
-  beitragId: string | null;
-  ensureBeitrag: () => Promise<string>;
+  uploadQueue: UploadQueue;
   assets: Asset[];
   selectedAssetIds: string[];
   onToggleSelect: (id: string) => void;
-  onUploaded: () => Promise<void>;
   onDeleteAsset?: (assetId: string) => Promise<void>;
   readOnly?: boolean;
   /** Hinweis samt Hervorhebung, z. B. wenn beim Einfügen nichts angehakt ist. */
   prompt?: MediaPrompt | null;
 }
 
-interface ActiveUpload {
-  name: string;
-  percent: number;
-}
-
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds - m * 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** One unfinished upload: progress, warning/error and cancel/retry/dismiss. */
+function UploadRow({ item, queue }: { item: UploadQueueItem; queue: UploadQueue }) {
+  const active = item.status === 'queued' || item.status === 'uploading';
+  const canRetry = (item.status === 'error' || item.status === 'aborted') && item.retryable !== false;
+  const percent = Math.round(item.progress);
+  const stateLabel = active
+    ? item.status === 'queued'
+      ? 'Warteschlange'
+      : 'Wird hochgeladen'
+    : item.status === 'aborted'
+      ? 'Abgebrochen'
+      : 'Fehlgeschlagen';
+  return (
+    <div className="flex flex-col gap-1 rounded-md border border-white/10 bg-[#111114] p-2">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="flex min-w-0 items-center gap-1">
+          <span className="shrink-0 font-medium text-zinc-400">{stateLabel}</span>
+          <span className="text-zinc-600" aria-hidden="true">·</span>
+          <span className="truncate text-zinc-200" title={item.name}>{item.name}</span>
+        </span>
+        {active && <span className="ml-2 font-mono text-zinc-400 tabular-nums">{percent} %</span>}
+      </div>
+      {active && (
+        <div
+          className="h-1 overflow-hidden rounded-full bg-white/10"
+          role="progressbar"
+          aria-label={`Upload-Fortschritt für ${item.name}`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+        >
+          <div className="h-full bg-white transition-[width]" style={{ width: `${item.progress}%` }} />
+        </div>
+      )}
+      {item.warning && <p className="text-[11px] leading-snug text-amber-300">{item.warning}</p>}
+      {item.error && <p className="text-[11px] leading-snug text-red-300">{item.error}</p>}
+      <div className="flex justify-end gap-1">
+        {active ? (
+          <button
+            type="button"
+            aria-label={`Upload „${item.name}“ abbrechen`}
+            onClick={() => queue.cancelUpload(item.id)}
+            className={cn(ui.ghost, 'h-7 px-2 text-[11px]')}
+          >
+            Abbrechen
+          </button>
+        ) : (
+          <>
+            {canRetry && (
+              <button
+                type="button"
+                onClick={() => queue.retryUpload(item.id)}
+                className={cn(ui.ghost, 'h-7 px-2 text-[11px]')}
+              >
+                Erneut versuchen
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={`Eintrag „${item.name}“ schließen`}
+              onClick={() => queue.dismissUpload(item.id)}
+              className={cn(ui.ghost, 'h-7 px-2 text-[11px]')}
+            >
+              Schließen
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Proxy/preview generation state for a video asset row: progress while processing, warning on failure. */
@@ -113,17 +178,14 @@ function AssetPreviewState({ asset }: { asset: Asset }) {
 }
 
 export function MediaLibrary({
-  beitragId,
-  ensureBeitrag,
+  uploadQueue,
   assets,
   selectedAssetIds,
   onToggleSelect,
-  onUploaded,
   onDeleteAsset,
   readOnly = false,
   prompt = null,
 }: MediaLibraryProps) {
-  const [uploads, setUploads] = useState<ActiveUpload[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [pageDragActive, setPageDragActive] = useState(false);
@@ -143,34 +205,10 @@ export function MediaLibrary({
     return () => window.clearTimeout(timer);
   }, [prompt?.nonce]);
 
-  const uploadFiles = async (files: File[]) => {
+  const uploadFiles = (files: File[]) => {
     if (files.length === 0) return;
     setError(null);
-    let id = beitragId;
-    try {
-      id = id ?? (await ensureBeitrag());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Beitrag konnte nicht angelegt werden.');
-      return;
-    }
-    for (const file of files) {
-      setUploads((u) => [...u, { name: file.name, percent: 0 }]);
-      try {
-        const { promise } = uploadAssetWithTus({
-          beitragId: id,
-          file,
-          onProgress: (percent) =>
-            setUploads((u) => u.map((x) => (x.name === file.name ? { ...x, percent } : x))),
-        });
-        await promise;
-        await onUploaded();
-      } catch (e) {
-        const msg = e instanceof ApiError || e instanceof Error ? e.message : 'Upload fehlgeschlagen.';
-        setError(`„${file.name}“ konnte nicht hochgeladen werden: ${msg}`);
-      } finally {
-        setUploads((u) => u.filter((x) => x.name !== file.name));
-      }
-    }
+    void uploadQueue.enqueueFiles(files);
   };
 
   const uploadFilesRef = useRef(uploadFiles);
@@ -220,7 +258,7 @@ export function MediaLibrary({
       if (!external || e.defaultPrevented || hasOpenDialog()) return;
       e.preventDefault();
       const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length > 0) void uploadFilesRef.current(files);
+      if (files.length > 0) uploadFilesRef.current(files);
     };
 
     window.addEventListener('dragenter', onWindowDragEnter);
@@ -248,7 +286,7 @@ export function MediaLibrary({
     setPageDragActive(false);
     endDrag();
     const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0) void uploadFiles(files);
+    if (files.length > 0) uploadFiles(files);
   };
 
   return (
@@ -294,7 +332,7 @@ export function MediaLibrary({
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               e.target.value = '';
-              void uploadFiles(files);
+              uploadFiles(files);
             }}
           />
         </div>
@@ -306,27 +344,10 @@ export function MediaLibrary({
         </div>
       )}
 
-      {uploads.map((u) => (
-        <div key={u.name} className="flex flex-col gap-1 rounded-md border border-white/10 bg-[#111114] p-2">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="flex min-w-0 items-center gap-1">
-              <span className="shrink-0 font-medium text-zinc-400">Wird hochgeladen</span>
-              <span className="text-zinc-600" aria-hidden="true">·</span>
-              <span className="truncate text-zinc-200">{u.name}</span>
-            </span>
-            <span className="ml-2 font-mono text-zinc-400 tabular-nums">{Math.round(u.percent)} %</span>
-          </div>
-          <div
-            className="h-1 overflow-hidden rounded-full bg-white/10"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(u.percent)}
-          >
-            <div className="h-full bg-white transition-[width]" style={{ width: `${u.percent}%` }} />
-          </div>
-        </div>
-      ))}
+      {!readOnly &&
+        uploadQueue.items
+          .filter((item) => item.status !== 'done')
+          .map((item) => <UploadRow key={item.id} item={item} queue={uploadQueue} />)}
 
       <div ref={listRef} className="flex flex-col gap-3">
         {/* Die Live-Region bleibt stehen, damit Screenreader den Text melden; die Rolle nur mit Inhalt. */}

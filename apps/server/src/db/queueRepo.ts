@@ -87,6 +87,32 @@ export class QueueRepo {
     this.incrementRevision();
   }
 
+  /**
+   * Records the queue entries that may play today and returns the current revision. When only the date
+   * changed them (midnight rollover) the revision is bumped once; a queue or settings mutation has
+   * already bumped it, so that change is recorded without a second bump.
+   */
+  syncActiveItemsRevision(activeItems: string[]): number {
+    return this.db.transaction((): number => {
+      const last = this.db.prepare(
+        'SELECT revision, last_active_items_json AS json, last_active_revision AS seen FROM playlist_meta WHERE singleton = 1',
+      ).get() as { revision: number; json: string | null; seen: number | null };
+      const nextJson = JSON.stringify(activeItems);
+      let revision = last.revision;
+      if (last.json !== null && last.json !== nextJson && last.seen === last.revision) {
+        this.incrementRevision();
+        revision += 1;
+      }
+      // Also remember the revision while the items stay the same (play-now, settings): otherwise the
+      // next rollover would mistake that earlier bump for its own.
+      if (last.json !== nextJson || last.seen !== revision) {
+        this.db.prepare('UPDATE playlist_meta SET last_active_items_json = ?, last_active_revision = ? WHERE singleton = 1')
+          .run(nextJson, revision);
+      }
+      return revision;
+    })();
+  }
+
   getPlaylistState(): PlaylistState {
     const meta = this.readMeta();
     return { items: this.list(), playNow: meta.play_now_beitrag_id, revision: meta.revision };

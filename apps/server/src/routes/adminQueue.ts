@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { isWithinAbspielzeitraum, localIsoDate } from '@videowand/shared';
 import type { AppContext } from '../app.js';
 import { requireAdmin } from '../auth/guards.js';
 
@@ -32,6 +33,10 @@ export function registerAdminQueue(app: FastifyInstance, ctx: AppContext): void 
     const id = ((request.body ?? {}) as { beitragId?: unknown }).beitragId;
     if (typeof id !== 'string' || !ctx.queue.list().includes(id)) {
       return reply.code(400).send({ error: 'Beitrag ist nicht in der Warteschlange.' });
+    }
+    const b = ctx.beitraege.findById(id);
+    if (b && !isWithinAbspielzeitraum(b.abspielVon, b.abspielBis, localIsoDate(ctx.now()))) {
+      return reply.code(409).send({ error: 'Beitrag liegt außerhalb seines Abspielzeitraums.' });
     }
     ctx.queue.setPlayNow(id);
     ctx.events.emitAdmin('dashboard');

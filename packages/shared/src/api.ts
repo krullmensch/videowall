@@ -129,6 +129,8 @@ export interface DevicePlaylistResponse {
   fps: number;
   calibration?: CalibrationState;
   keepArchiveIds?: string[];
+  /** Queued contributions outside their play range: not in `items`, but their rendered files must be kept. */
+  keepMediaIds?: string[];
   /** Missing on older servers; treat as enabled. */
   laufzeitbalken?: boolean;
 }

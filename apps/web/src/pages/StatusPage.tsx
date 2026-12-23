@@ -22,6 +22,7 @@ import {
   Trash,
 } from 'iconoir-react';
 import { ApiError, beitragPreviewUrl, zurueckziehen } from '../api/client';
+import { AutosaveStatus } from '../components/AutosaveStatus';
 import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
@@ -131,7 +132,7 @@ export function StatusPage() {
   const controller = useStudioController({
     initialBeitragId: id,
     persistDraft: false,
-    autoSaveEnabled: isMobile,
+    autoSaveEnabled: true,
   });
   const uploadQueue = useUploadQueue({
     ensureBeitrag: controller.ensureBeitrag,
@@ -332,6 +333,7 @@ export function StatusPage() {
     setWithdrawBusy(true);
     try {
       await zurueckziehen(beitrag.id);
+      controller.discardLocalChanges();
       uploadQueue.clearAll();
       setWithdrawn(true);
     } catch (err) {
@@ -439,6 +441,11 @@ export function StatusPage() {
         )}
         {isDraft && (
           <>
+            <AutosaveStatus
+              status={controller.saveStatus}
+              error={controller.saveError}
+              onRetry={() => void controller.flushSave()}
+            />
             <button
               type="button"
               onClick={handleSave}
@@ -529,14 +536,10 @@ export function StatusPage() {
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <aside className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-52 md:overflow-y-auto md:border-r md:border-t-0 lg:w-64 xl:w-72">
             <MediaLibrary
-              beitragId={beitrag.id}
-              ensureBeitrag={controller.ensureBeitrag}
+              uploadQueue={uploadQueue}
               assets={assets}
               selectedAssetIds={selectedAssetIds}
               onToggleSelect={toggleSelectAsset}
-              onUploaded={async () => {
-                await reloadBeitrag();
-              }}
               onDeleteAsset={handleDeleteAsset}
               prompt={mediaPrompt}
             />
@@ -747,7 +750,12 @@ export function StatusPage() {
       )}
 
       <div className="shrink-0 border-t border-white/10 bg-[#09090b] px-4 py-2">
-        <Link to="/datenschutz" className="text-[11px] text-zinc-500 underline">
+        <Link
+          to="/datenschutz"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[11px] text-zinc-500 underline"
+        >
           Datenschutz
         </Link>
       </div>
