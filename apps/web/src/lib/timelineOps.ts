@@ -1,10 +1,12 @@
 import {
+  DEFAULT_IMAGE_DURATION_SECONDS,
   clipsOverlap,
   createThreeMonitorClips,
   defaultAssetDuration,
   defaultProjektionForAsset,
   domainsCollide,
   normalizeDrehung,
+  isVideoClipLooped,
   resolveClipLayout,
   videoLoopCycleDuration,
   type Asset,
@@ -16,7 +18,7 @@ import {
 
 export type TrackTarget = 1 | 2 | 3 | 'alle';
 
-export const MOBILE_IMAGE_DURATION = 10;
+export const MOBILE_IMAGE_DURATION = DEFAULT_IMAGE_DURATION_SECONDS;
 export const MIN_DAUER = 0.1;
 
 const EPS = 1e-6;
@@ -116,10 +118,16 @@ export function resolveDrop(
 /** Feste Einrastpunkte: Anfang und die 1-Minuten-Grenze. */
 export const FIXED_SNAP_POINTS = [0, 60] as const;
 
-export function collectSnapPoints(clips: readonly Clip[], excludeId: string | null, playhead: number): number[] {
+/** Edges of all clips except `excludeIds` (the clip or clips being edited), the playhead and the fixed points. */
+export function collectSnapPoints(
+  clips: readonly Clip[],
+  excludeIds: string | readonly string[] | null,
+  playhead: number,
+): number[] {
+  const excluded = new Set(typeof excludeIds === 'string' ? [excludeIds] : excludeIds);
   const points = new Set<number>([...FIXED_SNAP_POINTS, ms(playhead)]);
   for (const c of clips) {
-    if (c.id === excludeId) continue;
+    if (excluded.has(c.id)) continue;
     points.add(ms(c.start));
     points.add(ms(c.start + c.dauer));
   }
@@ -182,6 +190,146 @@ export function placeAssets(
   return { timeline: { ...timeline, clips }, placedClipIds };
 }
 
+/** Aspect ratio (either way) from which a medium counts as portrait or landscape. */
+const ORIENTATION_RATIO = 1.2;
+
+function isLandscapeAsset(asset: Pick<Asset, 'breite' | 'hoehe'>): boolean {
+  return asset.hoehe > 0 && asset.breite / asset.hoehe >= ORIENTATION_RATIO;
+}
+
+/** Portrait medium filling the whole wall: only a narrow strip of it stays visible. */
+export function isPortraitOnWallCropped(clip: Clip, asset: Asset | undefined): boolean {
+  return clip.bereich === 'alle' && clip.einpassung === 'füllen' && asset !== undefined && isPortraitAsset(asset);
+}
+
+/** Progress of one automatically laid out multi-file batch. */
+export interface SmartBatchState {
+  /** The next wall medium or row of portraits goes here or later. */
+  cursor: number;
+  /** Portraits side by side on the first `size` monitors, `used` of them taken by `clipIds`. */
+  row: { start: number; used: number; size: number; clipIds?: string[] } | null;
+}
+
+/** Earliest start >= `at` at which a clip of `dauer` fits on every one of the monitors. */
+function findRowStart(clips: readonly Clip[], monitors: readonly (1 | 2 | 3)[], dauer: number, at: number): number {
+  let start = Math.max(0, at);
+  for (;;) {
+    const next = monitors.reduce((s, m) => findInsertStart(clips, m, dauer, s), start);
+    if (next === start) return start;
+    start = next;
+  }
+}
+
+/**
+ * Lays out the next medium of a multi-file batch by its aspect ratio: portraits side by side on
+ * monitors 1, 2, 3 from a common start, everything else on the whole wall, one after another.
+ * Works file by file because uploads finish one by one. `rowSize`: portraits that can still follow
+ * (including this one); `rowDauer`: longest of them, if already known.
+ */
+export function placeSmartBatchAsset(
+  timeline: Timeline,
+  state: SmartBatchState,
+  asset: Asset,
+  rowSize: number,
+  rowDauer = 0,
+): { timeline: Timeline; clip: Clip; state: SmartBatchState } {
+  const { clips } = timeline;
+  const dauer = assetDauer(asset);
+  let row = state.row;
+  let clip: Clip;
+  if (isPortraitAsset(asset)) {
+    if (!row || row.used >= row.size) {
+      const size = Math.max(1, Math.min(MONITORS.length, rowSize));
+      const start = findRowStart(clips, MONITORS.slice(0, size), Math.max(dauer, rowDauer), state.cursor);
+      row = { start, used: 0, size, clipIds: [] };
+    }
+    const bereich = MONITORS[row.used];
+    clip = buildMobileClip(asset, bereich, findInsertStart(clips, bereich, dauer, row.start), dauer);
+    row = { ...row, used: row.used + 1, clipIds: [...(row.clipIds ?? []), clip.id] };
+  } else {
+    clip = buildWallClip(asset, findInsertStart(clips, 'alle', dauer, state.cursor), dauer);
+  }
+  return {
+    timeline: { ...timeline, clips: [...clips, clip] },
+    clip,
+    state: { cursor: Math.max(state.cursor, clip.start + clip.dauer), row },
+  };
+}
+
+/** End of the batch clips that still exist, as they are now; `baseAt` when none is left. */
+export function batchCursor(timeline: Timeline, batchClipIds: readonly string[], baseAt: number): number {
+  const ids = new Set(batchClipIds);
+  const alive = timeline.clips.filter((c) => ids.has(c.id));
+  return alive.length > 0 ? Math.max(baseAt, ...alive.map((c) => c.start + c.dauer)) : Math.max(0, baseAt);
+}
+
+/**
+ * Brings a batch state up to date with the timeline: the user may have trimmed, moved or deleted
+ * clips of the batch while its next file was still uploading.
+ */
+export function reconcileSmartBatchState(
+  timeline: Timeline,
+  state: SmartBatchState,
+  batchClipIds: readonly string[],
+  baseAt: number,
+): SmartBatchState {
+  const cursor = batchCursor(timeline, batchClipIds, baseAt);
+  const { row } = state;
+  if (!row?.clipIds || row.clipIds.length === 0) return { cursor, row };
+  const rowIds = new Set(row.clipIds);
+  const aliveRow = timeline.clips.filter((c) => rowIds.has(c.id));
+  if (aliveRow.length === 0) return { cursor, row: null };
+  return {
+    cursor,
+    row: { ...row, start: Math.min(...aliveRow.map((c) => c.start)), clipIds: aliveRow.map((c) => c.id) },
+  };
+}
+
+/** Wall clip; near-square media are shown completely instead of being cropped to a strip. */
+function buildWallClip(asset: Asset, start: number, dauer: number): Clip {
+  return {
+    ...buildMobileClip(asset, 'alle', start, dauer),
+    einpassung: isLandscapeAsset(asset) ? 'füllen' : 'einpassen',
+  };
+}
+
+/**
+ * Places media where their format fits best, unless the user chose a target (`explicitTarget`):
+ * one landscape → whole wall, one portrait → synchronous on 1·2·3, one near-square → whole wall
+ * uncropped, several files → see `placeSmartBatchAsset`. `chosenTarget` is where the first one went.
+ */
+export function smartPlaceAssets(
+  timeline: Timeline,
+  assets: Asset[],
+  at: number,
+  opts?: { explicitTarget?: TrackTarget | 'sync' | null },
+): { timeline: Timeline; placedClipIds: string[]; chosenTarget: TrackTarget | 'sync' } {
+  const explicit = opts?.explicitTarget;
+  if (explicit !== null && explicit !== undefined) {
+    return { ...placeAssets(timeline, assets, explicit, at), chosenTarget: explicit };
+  }
+  if (assets.length === 0) return { timeline, placedClipIds: [], chosenTarget: 'alle' };
+  if (assets.length === 1 && isPortraitAsset(assets[0])) {
+    return { ...placeAssets(timeline, assets, 'sync', at), chosenTarget: 'sync' };
+  }
+
+  const portraits = assets.filter(isPortraitAsset);
+  let current = timeline;
+  let state: SmartBatchState = { cursor: Math.max(0, at), row: null };
+  let portraitsPlaced = 0;
+  const placed: Clip[] = [];
+  for (const asset of assets) {
+    const upcoming = portraits.slice(portraitsPlaced, portraitsPlaced + MONITORS.length);
+    const longest = Math.max(0, ...upcoming.map(assetDauer));
+    const result = placeSmartBatchAsset(current, state, asset, upcoming.length, longest);
+    if (isPortraitAsset(asset)) portraitsPlaced += 1;
+    current = result.timeline;
+    state = result.state;
+    placed.push(result.clip);
+  }
+  return { timeline: current, placedClipIds: placed.map((c) => c.id), chosenTarget: placed[0].bereich };
+}
+
 function replaceClip(timeline: Timeline, clipId: string, next: Clip): Timeline {
   return { ...timeline, clips: timeline.clips.map((c) => (c.id === clipId ? next : c)) };
 }
@@ -200,27 +348,159 @@ export function moveClip(
   return replaceClip(timeline, clipId, { ...clip, bereich, start });
 }
 
+/** New length for a right-edge trim to `t`: up to the next neighbour, at least MIN_DAUER. */
+function trimClipEnd(timeline: Timeline, clip: Clip, t: number): Timeline {
+  const end = clip.start + clip.dauer;
+  const limit = Math.min(
+    Infinity,
+    ...timeline.clips
+      .filter((c) => c.id !== clip.id && domainsCollide(clip.bereich, c.bereich) && c.start >= end - EPS)
+      .map((c) => c.start),
+  );
+  const newEnd = Math.min(Math.max(t, clip.start + MIN_DAUER), Math.max(limit, clip.start + MIN_DAUER));
+  let dauer = Math.max(MIN_DAUER, floorMs(newEnd - clip.start));
+  // Rounded values must never overlap the neighbour.
+  while (dauer > MIN_DAUER && hasClipConflict({ ...clip, dauer }, timeline.clips)) dauer = ms(dauer - 0.001);
+  return replaceClip(timeline, clip.id, { ...clip, dauer });
+}
+
+/** Earliest start a left-edge trim can reach: the end of the previous neighbour, or 0. */
+function trimStartLimit(timeline: Timeline, clip: Clip): number {
+  return Math.max(
+    0,
+    ...timeline.clips
+      .filter((c) => c.id !== clip.id && domainsCollide(clip.bereich, c.bereich))
+      .map((c) => c.start + c.dauer)
+      .filter((end) => end <= clip.start + EPS),
+  );
+}
+
 export function trimImageClip(timeline: Timeline, clipId: string, edge: 'start' | 'end', t: number): Timeline {
   const clip = timeline.clips.find((c) => c.id === clipId);
   if (!clip || clip.inPunkt !== undefined) return timeline;
-  const others = timeline.clips.filter((c) => c.id !== clipId && domainsCollide(clip.bereich, c.bereich));
+  if (edge === 'end') return trimClipEnd(timeline, clip, t);
+
   const end = clip.start + clip.dauer;
-
-  const fits = (c: Clip) => !hasClipConflict(c, timeline.clips);
-
-  if (edge === 'end') {
-    const limit = Math.min(Infinity, ...others.filter((c) => c.start >= end - EPS).map((c) => c.start));
-    const newEnd = Math.min(Math.max(t, clip.start + MIN_DAUER), Math.max(limit, clip.start + MIN_DAUER));
-    let dauer = Math.max(MIN_DAUER, floorMs(newEnd - clip.start));
-    // Rounded values must never overlap the neighbour.
-    while (dauer > MIN_DAUER && !fits({ ...clip, dauer })) dauer = ms(dauer - 0.001);
-    return replaceClip(timeline, clipId, { ...clip, dauer });
-  }
-  const limit = Math.max(0, ...others.filter((c) => c.start + c.dauer <= clip.start + EPS).map((c) => c.start + c.dauer));
-  let start = ceilMs(Math.max(limit, Math.min(t, end - MIN_DAUER)));
+  let start = ceilMs(Math.max(trimStartLimit(timeline, clip), Math.min(t, end - MIN_DAUER)));
   const build = (st: number): Clip => ({ ...clip, start: st, dauer: Math.max(MIN_DAUER, floorMs(end - st)) });
-  while (start < end - MIN_DAUER && !fits(build(start))) start = ms(start + 0.001);
+  while (start < end - MIN_DAUER && hasClipConflict(build(start), timeline.clips)) start = ms(start + 0.001);
   return replaceClip(timeline, clipId, build(start));
+}
+
+/** Source length of a video, or null while it is unknown (still probing). */
+function sourceDauer(asset: Asset): number | null {
+  return typeof asset.dauer === 'number' && Number.isFinite(asset.dauer) && asset.dauer > 0 ? asset.dauer : null;
+}
+
+/** Latest in-point that still leaves MIN_DAUER of the source. */
+function maxInPunkt(asset: Asset): number {
+  const source = sourceDauer(asset);
+  return source === null ? Infinity : Math.max(0, floorMs(source - MIN_DAUER));
+}
+
+/**
+ * Trims a video clip. The left edge moves `start` and `inPunkt` together, so the picture under the
+ * remaining part stays put; the right edge changes the length and may loop past the source end.
+ */
+export function trimVideoClip(
+  timeline: Timeline,
+  clipId: string,
+  asset: Asset,
+  edge: 'start' | 'end',
+  t: number,
+): Timeline {
+  const clip = timeline.clips.find((c) => c.id === clipId);
+  if (!clip || asset.typ !== 'video' || !Number.isFinite(t)) return timeline;
+  if (edge === 'end') return trimClipEnd(timeline, clip, t);
+
+  const end = clip.start + clip.dauer;
+  const inPunkt = Math.max(0, clip.inPunkt ?? 0);
+  const min = ceilMs(Math.max(trimStartLimit(timeline, clip), clip.start - inPunkt));
+  const max = floorMs(Math.min(end - MIN_DAUER, clip.start + maxInPunkt(asset) - inPunkt));
+  if (min > max) return timeline;
+  const build = (start: number): Clip => ({
+    ...clip,
+    start,
+    inPunkt: Math.max(0, ms(inPunkt + start - clip.start)),
+    dauer: Math.max(MIN_DAUER, floorMs(end - start)),
+  });
+  let start = clamp(ms(t), min, max);
+  if (Math.abs(start - clip.start) < EPS) return timeline;
+  while (start < max && hasClipConflict(build(start), timeline.clips)) start = ms(start + 0.001);
+  return replaceClip(timeline, clipId, build(start));
+}
+
+/** Trims an image or video clip, whichever `asset` is. */
+export function trimClip(
+  timeline: Timeline,
+  clipId: string,
+  asset: Asset | undefined,
+  edge: 'start' | 'end',
+  t: number,
+): Timeline {
+  return asset?.typ === 'video'
+    ? trimVideoClip(timeline, clipId, asset, edge, t)
+    : trimImageClip(timeline, clipId, edge, t);
+}
+
+/** Trims clips of a Synchron group to the same edge: the most restricted one sets the limit for all. */
+export function trimClipsTogether(
+  timeline: Timeline,
+  clipIds: readonly string[],
+  asset: Asset | undefined,
+  edge: 'start' | 'end',
+  t: number,
+): Timeline {
+  if (clipIds.length === 1) return trimClip(timeline, clipIds[0], asset, edge, t);
+  const edges = clipIds.flatMap((id) => {
+    const c = trimClip(timeline, id, asset, edge, t).clips.find((x) => x.id === id);
+    return c ? [edge === 'start' ? c.start : c.start + c.dauer] : [];
+  });
+  const common = edge === 'start' ? Math.max(...edges) : Math.min(...edges);
+  return clipIds.reduce((acc, id) => trimClip(acc, id, asset, edge, common), timeline);
+}
+
+/** Cuts a video clip to at most `maxSec` from its current beginning; shorter clips stay unchanged. */
+export function shortenVideoTo(timeline: Timeline, clipId: string, asset: Asset, maxSec: number): Timeline {
+  const clip = timeline.clips.find((c) => c.id === clipId);
+  if (!clip || asset.typ !== 'video' || !Number.isFinite(maxSec) || clip.dauer <= maxSec) return timeline;
+  return replaceClip(timeline, clipId, { ...clip, dauer: Math.max(MIN_DAUER, floorMs(maxSec)) });
+}
+
+/**
+ * Starts the video at another point of its source; the clip stays at its place on the timeline.
+ * An unlooped clip gets shorter when it would run past the source end; the length never grows.
+ */
+export function setVideoInPunkt(timeline: Timeline, clipId: string, asset: Asset, inPunkt: number): Timeline {
+  const clip = timeline.clips.find((c) => c.id === clipId);
+  const source = sourceDauer(asset);
+  if (!clip || asset.typ !== 'video' || source === null || !Number.isFinite(inPunkt)) return timeline;
+  const current = Math.max(0, clip.inPunkt ?? 0);
+  const nextIn = clamp(ms(inPunkt), 0, maxInPunkt(asset));
+  if (nextIn === current) return timeline;
+  const next: Clip = { ...clip, inPunkt: nextIn };
+  if (isVideoClipLooped(clip, asset)) return replaceClip(timeline, clipId, next);
+
+  const remaining = Math.max(MIN_DAUER, floorMs(source - nextIn));
+  return replaceClip(timeline, clipId, clip.dauer > remaining ? { ...next, dauer: remaining } : next);
+}
+
+/** `setVideoInPunkt` for a Synchron group: all clips get the same in-point and the shortest resulting length. */
+export function setVideoInPunktTogether(
+  timeline: Timeline,
+  clipIds: readonly string[],
+  asset: Asset,
+  inPunkt: number,
+): Timeline {
+  if (clipIds.length <= 1) {
+    return clipIds.length === 0 ? timeline : setVideoInPunkt(timeline, clipIds[0], asset, inPunkt);
+  }
+  const candidates = clipIds.flatMap((id) => {
+    const c = setVideoInPunkt(timeline, id, asset, inPunkt).clips.find((x) => x.id === id);
+    return c ? [c] : [];
+  });
+  const commonDauer = Math.min(...candidates.map((c) => c.dauer));
+  return candidates.reduce((acc, c) => replaceClip(acc, c.id, { ...c, dauer: commonDauer }), timeline);
 }
 
 export function videoLoopCount(clip: Clip, asset: Asset | undefined): number | null {
@@ -246,7 +526,7 @@ export function deleteClip(timeline: Timeline, clipId: string): Timeline {
 }
 
 export function isPortraitAsset(asset: Pick<Asset, 'breite' | 'hoehe'>): boolean {
-  return asset.breite > 0 && asset.hoehe / asset.breite >= 1.2;
+  return asset.breite > 0 && asset.hoehe / asset.breite >= ORIENTATION_RATIO;
 }
 
 /** Patches one clip; a zero rotation is stored as "no rotation" (field removed). */
@@ -346,6 +626,37 @@ export function isSyncGroup(clips: readonly Clip[], clip: Clip): boolean {
   return MONITORS.every((m) =>
     clips.some((c) => c.bereich === m && c.assetId === clip.assetId && Math.abs(c.start - clip.start) < 1e-3),
   );
+}
+
+/**
+ * Clips a length edit of `clip` applies to: all three of a Synchron group that is still identical
+ * (same length and in-point), otherwise just the clip itself.
+ */
+export function lengthEditClipIds(clips: readonly Clip[], clip: Clip): string[] {
+  if (!isSyncGroup(clips, clip)) return [clip.id];
+  const group = clips.filter(
+    (c) => c.bereich !== 'alle' && c.assetId === clip.assetId && Math.abs(c.start - clip.start) < 1e-3,
+  );
+  const same = group.every(
+    (c) => Math.abs(c.dauer - clip.dauer) < 2e-3 && Math.abs((c.inPunkt ?? 0) - (clip.inPunkt ?? 0)) < 2e-3,
+  );
+  return same ? group.map((c) => c.id) : [clip.id];
+}
+
+/** Keeps only `clipId` of its Synchron group (the layout changes from 1·2·3 to a single place). */
+export function collapseSyncGroup(timeline: Timeline, clipId: string): Timeline {
+  const clip = timeline.clips.find((c) => c.id === clipId);
+  if (!clip || !isSyncGroup(timeline.clips, clip)) return timeline;
+  return {
+    ...timeline,
+    clips: timeline.clips.filter(
+      (c) =>
+        c.id === clipId ||
+        c.bereich === 'alle' ||
+        c.assetId !== clip.assetId ||
+        Math.abs(c.start - clip.start) >= 1e-3,
+    ),
+  };
 }
 
 /**

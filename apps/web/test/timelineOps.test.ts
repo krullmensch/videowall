@@ -26,6 +26,21 @@ import { collectSnapPoints, FIXED_SNAP_POINTS,
   moveClips,
   setClipsBereich,
   snapDelta,
+  collapseSyncGroup,
+  isPortraitOnWallCropped,
+  lengthEditClipIds,
+  MOBILE_IMAGE_DURATION,
+  placeSmartBatchAsset,
+  batchCursor,
+  reconcileSmartBatchState,
+  setVideoInPunkt,
+  setVideoInPunktTogether,
+  shortenVideoTo,
+  smartPlaceAssets,
+  trimClip,
+  trimClipsTogether,
+  trimVideoClip,
+  type SmartBatchState,
 } from '../src/lib/timelineOps';
 
 const clip = (id: string, bereich: Clip['bereich'], start: number, dauer: number, extra: Partial<Clip> = {}): Clip => ({
@@ -79,7 +94,7 @@ describe('timelineOps', () => {
     const imgs = [asset('i1', 'bild'), asset('i2', 'bild'), asset('i3', 'bild')];
     const { timeline, placedClipIds } = placeAssets(tl(), imgs, 2, 0);
     expect(timeline.clips.map((c) => c.bereich)).toEqual([2, 3, 1]);
-    expect(timeline.clips.every((c) => c.start === 0 && c.dauer === 10)).toBe(true);
+    expect(timeline.clips.every((c) => c.start === 0 && c.dauer === 15)).toBe(true);
     expect(placedClipIds).toHaveLength(3);
   });
   it('placeAssets sync places a video on all three tracks at one start', () => {
@@ -417,9 +432,9 @@ describe('timelineOps: setClipsBereich', () => {
 });
 
 describe('timelineOps: insert and templates', () => {
-  it('insertAssets lines up two 30s images', () => {
+  it('insertAssets lines up two 15s images', () => {
     const r = insertAssets(tl(), [asset('a', 'bild'), asset('b', 'bild')], 1, 0);
-    expect(r.timeline.clips.map((c) => [c.assetId, c.start, c.dauer])).toEqual([['a', 0, 30], ['b', 30, 30]]);
+    expect(r.timeline.clips.map((c) => [c.assetId, c.start, c.dauer])).toEqual([['a', 0, 15], ['b', 15, 15]]);
     expect(r.clipIds).toEqual(r.timeline.clips.map((c) => c.id));
     expect(r.start).toBe(0);
   });
@@ -476,9 +491,251 @@ describe('60-s-Einrastpunkt', () => {
     expect(collectSnapPoints([], null, 12)).toEqual([0, 12, 60]);
   });
 
+  it('lässt eine, mehrere oder keine Clip-Kanten aus', () => {
+    const clips = [clip('a', 1, 1, 2), clip('b', 2, 5, 2), clip('c', 3, 10, 2)];
+    expect(collectSnapPoints(clips, ['a', 'b'], 0)).toEqual([0, 10, 12, 60]);
+    expect(collectSnapPoints(clips, 'a', 0)).toEqual([0, 5, 7, 10, 12, 60]);
+    expect(collectSnapPoints(clips, null, 0)).toEqual([0, 1, 3, 5, 7, 10, 12, 60]);
+  });
+
   it('rastet Anfang und Ende auf genau 60 s ein', () => {
     const points = collectSnapPoints([], null, 0);
     expect(snapTime(59.8, points, 0.3)).toBe(60);
     expect(snapDelta([59.8], 0, points, 0.3)).toEqual({ delta: 60 - 59.8, guide: 60 });
+  });
+});
+
+describe('timelineOps: smartPlaceAssets', () => {
+  const landscape = asset('l', 'bild');
+  const portrait = (id: string, typ: Asset['typ'] = 'bild', dauer?: number) => asset(id, typ, dauer, 1080, 1920);
+  const square = asset('q', 'bild', undefined, 1080, 1080);
+  const summary = (t: Timeline) => t.clips.map((c) => [c.assetId, c.bereich, c.start, c.dauer]);
+
+  it('uses one image length on every device', () => {
+    expect(MOBILE_IMAGE_DURATION).toBe(15);
+  });
+  it('does nothing without assets', () => {
+    const t = tl();
+    expect(smartPlaceAssets(t, [], 0)).toEqual({ timeline: t, placedClipIds: [], chosenTarget: 'alle' });
+  });
+  it('puts one landscape on the whole wall, filled', () => {
+    const r = smartPlaceAssets(tl(), [landscape], 0);
+    expect(r.chosenTarget).toBe('alle');
+    expect(r.timeline.clips).toHaveLength(1);
+    expect(r.timeline.clips[0]).toMatchObject({ bereich: 'alle', projektion: 'wand', einpassung: 'füllen' });
+  });
+  it.each(['bild', 'video'] as const)('puts one portrait %s on 1·2·3', (typ) => {
+    const r = smartPlaceAssets(tl(), [portrait('p', typ, 8)], 0);
+    expect(r.chosenTarget).toBe('sync');
+    expect(r.timeline.clips.map((c) => [c.bereich, c.start, c.projektion])).toEqual([
+      [1, 0, 'monitor'],
+      [2, 0, 'monitor'],
+      [3, 0, 'monitor'],
+    ]);
+    expect(r.placedClipIds).toHaveLength(3);
+  });
+  it('shows a near-square medium completely on the wall', () => {
+    const r = smartPlaceAssets(tl(), [square], 0);
+    expect(r.chosenTarget).toBe('alle');
+    expect(r.timeline.clips[0]).toMatchObject({ bereich: 'alle', einpassung: 'einpassen' });
+  });
+  it('puts two or three portraits side by side at one start', () => {
+    const three = smartPlaceAssets(tl(), [portrait('a'), portrait('b'), portrait('c')], 0);
+    expect(three.chosenTarget).toBe(1);
+    expect(summary(three.timeline)).toEqual([['a', 1, 0, 15], ['b', 2, 0, 15], ['c', 3, 0, 15]]);
+    expect(three.timeline.clips.every((c) => c.projektion === 'monitor')).toBe(true);
+    const two = smartPlaceAssets(tl(), [portrait('a'), portrait('b')], 0);
+    expect(two.timeline.clips.map((c) => c.bereich)).toEqual([1, 2]);
+  });
+  it('finds a common start that also fits the longest portrait', () => {
+    // Monitor 2 is free for 20 s only: enough for the image, not for the 40 s video.
+    const t = tl(clip('x', 2, 20, 5));
+    const r = smartPlaceAssets(t, [portrait('a'), portrait('v', 'video', 40)], 0);
+    expect(summary(r.timeline).slice(1)).toEqual([['a', 1, 25, 15], ['v', 2, 25, 40]]);
+  });
+  it('lays mixed files out one after another by format', () => {
+    const r = smartPlaceAssets(tl(), [landscape, portrait('a'), portrait('b'), square], 0);
+    expect(summary(r.timeline)).toEqual([
+      ['l', 'alle', 0, 15],
+      ['a', 1, 15, 15],
+      ['b', 2, 15, 15],
+      ['q', 'alle', 30, 15],
+    ]);
+    expect(r.chosenTarget).toBe('alle');
+    expect(validateTimeline(r.timeline, [landscape, portrait('a'), portrait('b'), square]).errors).toEqual([]);
+  });
+  it('starts a new row after three portraits', () => {
+    const r = smartPlaceAssets(tl(), ['a', 'b', 'c', 'd', 'e'].map((id) => portrait(id)), 0);
+    expect(summary(r.timeline).map((x) => [x[1], x[2]])).toEqual([[1, 0], [2, 0], [3, 0], [1, 15], [2, 15]]);
+  });
+  it('placing file by file (uploads) gives the same layout as all at once', () => {
+    const files = [landscape, portrait('a'), square, portrait('b'), portrait('c'), portrait('d')];
+    let t = tl();
+    let state: SmartBatchState = { cursor: 0, row: null };
+    files.forEach((file, i) => {
+      const r = placeSmartBatchAsset(t, state, file, files.length - i);
+      t = r.timeline;
+      state = r.state;
+    });
+    expect(summary(t)).toEqual(summary(smartPlaceAssets(tl(), files, 0).timeline));
+  });
+  it('respects an explicit target', () => {
+    const r = smartPlaceAssets(tl(), [portrait('p')], 0, { explicitTarget: 2 });
+    expect(r.chosenTarget).toBe(2);
+    expect(summary(r.timeline)).toEqual([['p', 2, 0, 15]]);
+    expect(smartPlaceAssets(tl(), [portrait('p')], 0, { explicitTarget: null }).chosenTarget).toBe('sync');
+  });
+  it('isPortraitOnWallCropped: filled portrait images and videos on the wall only', () => {
+    const wall = clip('w', 'alle', 0, 5);
+    expect(isPortraitOnWallCropped(wall, portrait('p'))).toBe(true);
+    expect(isPortraitOnWallCropped(wall, portrait('p', 'video', 5))).toBe(true);
+    expect(isPortraitOnWallCropped({ ...wall, einpassung: 'einpassen' }, portrait('p'))).toBe(false);
+    expect(isPortraitOnWallCropped({ ...wall, bereich: 1 }, portrait('p'))).toBe(false);
+    expect(isPortraitOnWallCropped(wall, landscape)).toBe(false);
+    expect(isPortraitOnWallCropped(wall, undefined)).toBe(false);
+  });
+});
+
+describe('timelineOps: video trimming', () => {
+  const v = asset('v', 'video', 20);
+  const vc = (start: number, dauer: number, inPunkt = 0) => clip('c', 1, start, dauer, { assetId: 'v', inPunkt });
+  const errors = (t: Timeline) => validateTimeline(t, [v, asset('a', 'bild')]).errors;
+
+  it('left edge moves start and inPunkt together', () => {
+    const next = trimVideoClip(tl(vc(5, 20)), 'c', v, 'start', 8);
+    expect(next.clips[0]).toMatchObject({ start: 8, inPunkt: 3, dauer: 17 });
+    // ... and back again, but not before the beginning of the source.
+    expect(trimVideoClip(next, 'c', v, 'start', 0).clips[0]).toMatchObject({ start: 5, inPunkt: 0, dauer: 20 });
+  });
+  it('left edge keeps the minimum length and an in-point inside the source', () => {
+    const short = trimVideoClip(tl(vc(0, 4)), 'c', v, 'start', 99);
+    expect(short.clips[0]).toMatchObject({ start: 3.9, inPunkt: 3.9, dauer: 0.1 });
+    const looped = trimVideoClip(tl(vc(0, 60)), 'c', v, 'start', 50);
+    expect(looped.clips[0]).toMatchObject({ start: 19.9, inPunkt: 19.9 });
+    expect(errors(short)).toEqual([]);
+    expect(errors(looped)).toEqual([]);
+  });
+  it('left edge stops at the previous neighbour', () => {
+    const t = tl(clip('p', 1, 0, 4), vc(6, 10, 5));
+    const next = trimVideoClip(t, 'c', v, 'start', 1);
+    expect(next.clips[1]).toMatchObject({ start: 4, inPunkt: 3, dauer: 12 });
+    expect(errors(next)).toEqual([]);
+  });
+  it('left edge works without a known source length', () => {
+    const probing = asset('v', 'video');
+    expect(trimVideoClip(tl(vc(0, 10)), 'c', probing, 'start', 4).clips[0]).toMatchObject({ start: 4, inPunkt: 4, dauer: 6 });
+  });
+  it('right edge shortens, loops past the source end and stops at the next neighbour', () => {
+    expect(trimVideoClip(tl(vc(0, 20)), 'c', v, 'end', 12).clips[0]).toMatchObject({ start: 0, inPunkt: 0, dauer: 12 });
+    expect(trimVideoClip(tl(vc(0, 20)), 'c', v, 'end', 50).clips[0]!.dauer).toBe(50);
+    expect(trimVideoClip(tl(vc(0, 20), clip('n', 1, 30, 5)), 'c', v, 'end', 50).clips[0]!.dauer).toBe(30);
+    expect(trimVideoClip(tl(vc(0, 20)), 'c', v, 'end', -3).clips[0]!.dauer).toBe(0.1);
+  });
+  it('trimClip picks the operation by the asset type', () => {
+    expect(trimClip(tl(vc(0, 20)), 'c', v, 'start', 2).clips[0]).toMatchObject({ start: 2, inPunkt: 2 });
+    const image = trimClip(tl(clip('i', 1, 0, 10)), 'i', asset('a', 'bild'), 'start', 2).clips[0]!;
+    expect(image).toMatchObject({ start: 2, dauer: 8 });
+    expect(image.inPunkt).toBeUndefined();
+  });
+  it('shortenVideoTo keeps start and inPunkt and never makes a clip longer', () => {
+    expect(shortenVideoTo(tl(vc(3, 90, 2)), 'c', v, 45).clips[0]).toMatchObject({ start: 3, inPunkt: 2, dauer: 45 });
+    const t = tl(vc(0, 20));
+    expect(shortenVideoTo(t, 'c', v, 45)).toBe(t);
+    expect(shortenVideoTo(t, 'c', v, 0).clips[0]!.dauer).toBe(0.1);
+  });
+  it('setVideoInPunkt keeps the place, only shortens at the source end and never grows', () => {
+    const later = setVideoInPunkt(tl(vc(3, 20)), 'c', v, 5);
+    expect(later.clips[0]).toMatchObject({ start: 3, inPunkt: 5, dauer: 15 });
+    expect(setVideoInPunkt(later, 'c', v, 0).clips[0]).toMatchObject({ start: 3, inPunkt: 0, dauer: 15 });
+    // A cut clip that does not reach the end keeps its length, a looped one too.
+    expect(setVideoInPunkt(tl(vc(0, 8)), 'c', v, 5).clips[0]).toMatchObject({ inPunkt: 5, dauer: 8 });
+    expect(setVideoInPunkt(tl(vc(0, 60)), 'c', v, 5).clips[0]).toMatchObject({ inPunkt: 5, dauer: 60 });
+    const max = setVideoInPunkt(tl(vc(0, 20)), 'c', v, 99);
+    expect(max.clips[0]!.inPunkt).toBe(19.9);
+    expect(errors(max)).toEqual([]);
+  });
+});
+
+describe('timelineOps: in-point after shortening', () => {
+  it('a clip cut to 45 s stays at 45 s when its in-point moves back from the source end', () => {
+    const long = asset('v', 'video', 120);
+    const cut = shortenVideoTo(tl(clip('c', 1, 0, 120, { assetId: 'v', inPunkt: 0 })), 'c', long, 45);
+    const atEnd = setVideoInPunkt(cut, 'c', long, 75);
+    expect(atEnd.clips[0]).toMatchObject({ inPunkt: 75, dauer: 45 });
+    expect(setVideoInPunkt(atEnd, 'c', long, 70).clips[0]).toMatchObject({ inPunkt: 70, dauer: 45 });
+    expect(setVideoInPunkt(atEnd, 'c', long, 0).clips[0]).toMatchObject({ inPunkt: 0, dauer: 45 });
+  });
+});
+
+describe('timelineOps: batch state after user edits', () => {
+  const v1 = asset('v1', 'video', 120);
+  const v2 = asset('v2', 'video', 30);
+  const portrait = (id: string) => asset(id, 'bild', undefined, 1080, 1920);
+
+  it('batchCursor follows the current ends of the batch clips', () => {
+    const t = tl(clip('a', 'alle', 10, 45), clip('foreign', 'alle', 200, 5));
+    expect(batchCursor(t, ['a', 'gone'], 10)).toBe(55);
+    expect(batchCursor(t, ['gone'], 10)).toBe(10);
+    expect(batchCursor(t, ['a'], 80)).toBe(80);
+  });
+  it('the next wall medium moves up behind a shortened or deleted predecessor', () => {
+    const first = placeSmartBatchAsset(tl(), { cursor: 0, row: null }, v1, 2);
+    const ids = [first.clip.id];
+    const cut = shortenVideoTo(first.timeline, first.clip.id, v1, 45);
+    const placeNext = (t: Timeline) =>
+      placeSmartBatchAsset(t, reconcileSmartBatchState(t, first.state, ids, 0), v2, 1).clip.start;
+    expect(placeNext(first.timeline)).toBe(120);
+    expect(placeNext(cut)).toBe(45);
+    expect(placeNext(deleteClip(first.timeline, first.clip.id))).toBe(0);
+  });
+  it('a portrait row follows its moved clips and restarts when they are gone', () => {
+    const first = placeSmartBatchAsset(tl(), { cursor: 0, row: null }, portrait('p1'), 2);
+    const ids = [first.clip.id];
+    const moved = updateClip(first.timeline, first.clip.id, { start: 20 });
+    const next = placeSmartBatchAsset(moved, reconcileSmartBatchState(moved, first.state, ids, 0), portrait('p2'), 1);
+    expect(next.clip).toMatchObject({ bereich: 2, start: 20 });
+    expect(next.state.row?.clipIds).toEqual([first.clip.id, next.clip.id]);
+
+    const empty = reconcileSmartBatchState(tl(), first.state, ids, 0);
+    expect(empty).toEqual({ cursor: 0, row: null });
+    expect(placeSmartBatchAsset(tl(), empty, portrait('p2'), 1).clip).toMatchObject({ bereich: 1, start: 0 });
+  });
+});
+
+describe('timelineOps: Synchron groups', () => {
+  const v = asset('v', 'video', 20);
+  const group = ([1, 2, 3] as const).map((m) => clip(`s${m}`, m, 0, 20, { assetId: 'v', inPunkt: 0 }));
+
+  it('length edits cover an identical group, otherwise only the clip', () => {
+    expect(lengthEditClipIds(group, group[1]!)).toEqual(['s1', 's2', 's3']);
+    const uneven = [group[0]!, group[1]!, { ...group[2]!, dauer: 5 }];
+    expect(lengthEditClipIds(uneven, group[0]!)).toEqual(['s1']);
+  });
+  it('trimClipsTogether stays in sync when one monitor is blocked', () => {
+    const t = tl(...group, clip('n', 2, 25, 5));
+    const next = trimClipsTogether(t, ['s1', 's2', 's3'], v, 'end', 40);
+    expect(next.clips.slice(0, 3).map((c) => c.dauer)).toEqual([25, 25, 25]);
+  });
+  it('setVideoInPunktTogether keeps the group identical next to a neighbour', () => {
+    const cut = group.map((c) => ({ ...c, inPunkt: 5, dauer: 15 }));
+    const ids = cut.map((c) => c.id);
+    for (const [inPunkt, dauer] of [[0, 15], [12, 8]] as const) {
+      const next = setVideoInPunktTogether(tl(...cut, clip('n', 1, 15, 5)), ids, v, inPunkt);
+      expect(next.clips.slice(0, 3).map((c) => [c.inPunkt, c.dauer])).toEqual(Array(3).fill([inPunkt, dauer]));
+      expect(lengthEditClipIds(next.clips, next.clips[1]!)).toEqual(ids);
+      expect(validateTimeline(next, [v, asset('a', 'bild')]).errors).toEqual([]);
+    }
+    expect(setVideoInPunktTogether(tl(...cut), ['s2'], v, 12).clips.map((c) => c.inPunkt)).toEqual([5, 12, 5]);
+  });
+  it('setVideoInPunktTogether gives clips of different length the shortest one', () => {
+    const uneven = [{ ...group[0]!, dauer: 6 }, group[1]!, group[2]!];
+    const next = setVideoInPunktTogether(tl(...uneven), ['s1', 's2', 's3'], v, 4);
+    expect(next.clips.map((c) => [c.inPunkt, c.dauer])).toEqual([[4, 6], [4, 6], [4, 6]]);
+  });
+  it('collapseSyncGroup keeps only the given clip and foreign clips', () => {
+    const t = tl(...group, clip('x', 2, 30, 5, { assetId: 'v' }));
+    expect(collapseSyncGroup(t, 's1').clips.map((c) => c.id)).toEqual(['s1', 'x']);
+    const single = tl(group[0]!);
+    expect(collapseSyncGroup(single, 's1')).toBe(single);
   });
 });

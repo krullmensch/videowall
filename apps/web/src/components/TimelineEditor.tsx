@@ -55,6 +55,7 @@ import {
   collectSnapPoints,
   deleteClips,
   hasClipConflict,
+  isPortraitOnWallCropped,
   MIN_DAUER,
   moveClips,
   setClipsBereich,
@@ -101,17 +102,29 @@ export const CONFLICT_MESSAGE =
 /** Sichtbare Basisbreite der Zeitleiste: 1 Minute füllt den Viewport. */
 export const TIMELINE_BASE_DURATION = 60;
 /** Feste Breite der Monitor-Beschriftungsspalte. */
-export const TIMELINE_LABEL_WIDTH_PX = 136;
+export const TIMELINE_LABEL_WIDTH_PX = 92;
 
 /** Rasterbreite: nur die Spuren skalieren mit der Ansicht, damit Pixel pro Sekunde konstant bleiben. */
-export function timelineContentWidth(viewDuration: number): string {
+export function timelineContentWidth(viewDuration: number, zoom = 1): string {
   const label = `${TIMELINE_LABEL_WIDTH_PX}px`;
-  return `calc(${label} + (100% - ${label}) * ${viewDuration / TIMELINE_BASE_DURATION})`;
+  return `calc(${label} + (100% - ${label}) * ${(viewDuration / TIMELINE_BASE_DURATION) * zoom})`;
 }
+const ZOOM_STEPS = [0.5, 1, 1.5, 2, 3, 4];
+const MIN_ZOOM = ZOOM_STEPS[0]!;
+const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1]!;
+const clampZoom = (zoom: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+const SHORTCUTS: [string, string][] = [
+  ['Leertaste', 'Abspielen / Pause'],
+  ['Entf / Backspace', 'Löschen'],
+  ['Cmd/Ctrl + Z', 'Rückgängig'],
+  ['Alt', 'Beim Kürzen nicht einrasten'],
+  ['Shift', 'In 15°-Schritten drehen / auf die ganze Wand ziehen'],
+  ['Cmd/Ctrl + Scroll', 'Zoom'],
+];
 /** Empfohlene Maximaldauer eines Beitrags; darüber erscheint ein Hinweis. */
 export const MAX_RECOMMENDED_DURATION = 60;
 export const DURATION_WARNING_TEXT =
-  'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Wir bevorzugen 30–45 Sekunden.';
+  'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Empfohlen sind 30–45 Sekunden (max. 60 Sekunden).';
 /** Einrast-Abstand in Bildschirmpixeln. */
 const SNAP_PX = 8;
 const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
@@ -206,6 +219,9 @@ export function LayoutTemplates({ onFullWall, onThreeMonitors, disabled = false 
   );
 }
 
+const WARNING_FIX =
+  'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded bg-white px-2.5 text-[12px] font-medium text-black hover:bg-zinc-200';
+
 function ProjectionMiniDiagram({ mode }: { mode: ClipProjektion }) {
   return (
     <svg width="26" height="14" viewBox="0 0 26 14" aria-hidden="true" className="shrink-0">
@@ -249,7 +265,7 @@ export function ClipInspector({
       <div className="flex flex-col gap-2 p-4 text-[12px] text-zinc-500">
         <p className="font-medium text-zinc-300">Kein Clip ausgewählt</p>
         <p className="text-pretty">
-          Wähle einen Clip in der Zeitleiste aus, um Projektion, Startzeit, Dauer oder Einpassung anzupassen.
+          Wähle einen Clip in der Zeitleiste aus, um Startzeit, Dauer oder Einpassung anzupassen.
         </p>
       </div>
     );
@@ -281,6 +297,8 @@ export function ClipInspector({
   const shiftX = clip.verschiebung?.x ?? 0;
   const shiftY = clip.verschiebung?.y ?? 0;
   const drehung = normalizeDrehung(clip.drehung);
+  const cutsPortrait = isPortraitOnWallCropped(clip, asset);
+  const rotateQuarter = () => onUpdate({ ...clip, drehung: normalizeDrehung((Math.floor(drehung / 90) + 1) * 90) });
 
   const editPlacement = (field: 'x' | 'y' | 'drehung', raw: string) => {
     const value = Number(raw);
@@ -319,58 +337,41 @@ export function ClipInspector({
         </div>
       </div>
 
-      {/* Projektion (nur bei Einzelmonitor) */}
-      {clip.bereich !== 'alle' && (
-        <div className="flex flex-col gap-2 p-3">
-          <span className={ui.label}>Projektion</span>
-          <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Projektion">
-            <button
-              type="button"
-              disabled={readOnly}
-              aria-pressed={layout.effectiveProjektion === 'wand'}
-              onClick={() => onUpdate({ ...clip, projektion: 'wand' })}
-              className={cn(
-                ui.chip,
-                'h-9 justify-start px-2.5 text-[12px]',
-                layout.effectiveProjektion === 'wand' && ui.chipActive,
-              )}
-            >
-              <ProjectionMiniDiagram mode="wand" />
-              <span className="truncate">Wand-Ausschnitt</span>
-            </button>
-            <button
-              type="button"
-              disabled={readOnly}
-              aria-pressed={layout.effectiveProjektion === 'monitor'}
-              onClick={() => onUpdate({ ...clip, projektion: 'monitor' })}
-              className={cn(
-                ui.chip,
-                'h-9 justify-start px-2.5 text-[12px]',
-                layout.effectiveProjektion === 'monitor' && ui.chipActive,
-              )}
-            >
-              <ProjectionMiniDiagram mode="monitor" />
-              <span className="truncate">Monitor füllen</span>
-            </button>
+      {cutsPortrait && (
+        <div className="p-3">
+          <div
+            data-testid="portrait-wall-warning"
+            className="flex flex-col items-start gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-2 text-[11px] text-amber-200"
+          >
+            <span className="flex items-start gap-1.5">
+              <WarningTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              Hochformat über alle 3 Monitore schneidet ~⅔ ab.
+            </span>
+            {!readOnly && (
+              <button type="button" onClick={() => onUpdate({ ...clip, einpassung: 'einpassen' })} className={WARNING_FIX}>
+                Ganz sichtbar
+              </button>
+            )}
           </div>
+        </div>
+      )}
 
-          {isInvisibleOnMonitor && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <WarningTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                Im Ausschnitt nichts sichtbar
-              </span>
-              {!readOnly && (
-                <button
-                  type="button"
-                  onClick={() => onUpdate({ ...clip, projektion: 'monitor' })}
-                  className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded bg-white px-2.5 text-[12px] font-medium text-black hover:bg-zinc-200"
-                >
-                  Monitor füllen
-                </button>
-              )}
-            </div>
-          )}
+      {isInvisibleOnMonitor && (
+        <div className="p-3">
+          <div
+            data-testid="invisible-warning"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <WarningTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              Im Ausschnitt nichts sichtbar
+            </span>
+            {!readOnly && (
+              <button type="button" onClick={() => onUpdate({ ...clip, projektion: 'monitor' })} className={WARNING_FIX}>
+                Monitor füllen
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -416,7 +417,7 @@ export function ClipInspector({
         </div>
       </div>
 
-      {/* Bildausschnitt & Versatz */}
+      {/* Bildausschnitt */}
       <div className="flex flex-col gap-2 p-3">
         <span className={ui.label}>Bildausschnitt</span>
         <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Einpassung">
@@ -424,155 +425,209 @@ export function ClipInspector({
             type="button"
             disabled={readOnly}
             aria-pressed={clip.einpassung === 'füllen'}
+            title="Füllt die Fläche komplett, überstehende Ränder werden abgeschnitten"
             onClick={() => onUpdate({ ...clip, einpassung: 'füllen' })}
             className={cn(ui.chip, clip.einpassung === 'füllen' && ui.chipActive)}
           >
-            Füllen
+            Bildschirmfüllend
           </button>
           <button
             type="button"
             disabled={readOnly}
             aria-pressed={clip.einpassung === 'einpassen'}
+            title="Zeigt das ganze Medium, ggf. mit schwarzen Rändern"
             onClick={() => onUpdate({ ...clip, einpassung: 'einpassen' })}
             className={cn(ui.chip, clip.einpassung === 'einpassen' && ui.chipActive)}
           >
-            Einpassen
+            Ganz sichtbar
           </button>
         </div>
-
-        <PopoverPanel
-          disabled={readOnly || clip.einpassung !== 'füllen'}
-          triggerClassName={cn(ui.secondary, 'w-full justify-between px-3 text-[13px]')}
-          trigger={
-            <>
-              <span className="inline-flex items-center gap-1.5">
-                <ControlSlider className="size-3.5 text-zinc-400" aria-hidden="true" />
-                Versatz anpassen
-              </span>
-              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                {versatzX.toFixed(1)}, {versatzY.toFixed(1)}
-              </span>
-            </>
-          }
-        >
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className={ui.label}>Versatz</span>
-              <button
-                type="button"
-                onClick={() => onUpdate({ ...clip, versatz: { x: 0, y: 0 } })}
-                className={cn(ui.ghost, 'h-8 px-2 text-[12px]')}
-              >
-                <Undo className="size-3.5" aria-hidden="true" />
-                Zentrieren
-              </button>
-            </div>
-            <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-              <span className="flex items-center justify-between">
-                <span className={ui.label}>Versatz X</span>
-                <span className="font-mono tabular-nums">{versatzX.toFixed(2)}</span>
-              </span>
-              <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.05}
-                value={versatzX}
-                onChange={(e) =>
-                  onUpdate({
-                    ...clip,
-                    versatz: { x: Number(e.target.value), y: versatzY },
-                  })
-                }
-                className="accent-white"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
-              <span className="flex items-center justify-between">
-                <span className={ui.label}>Versatz Y</span>
-                <span className="font-mono tabular-nums">{versatzY.toFixed(2)}</span>
-              </span>
-              <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.05}
-                value={versatzY}
-                onChange={(e) =>
-                  onUpdate({
-                    ...clip,
-                    versatz: { x: versatzX, y: Number(e.target.value) },
-                  })
-                }
-                className="accent-white"
-              />
-            </label>
-          </div>
-        </PopoverPanel>
-      </div>
-
-      {/* Freie Position & Drehung (auch direkt auf der Leinwand ziehbar) */}
-      <div className="flex flex-col gap-2 p-3">
-        <div className="flex items-center justify-between">
-          <span className={ui.label}>Position &amp; Drehung</span>
-          {!readOnly && (shiftX !== 0 || shiftY !== 0 || drehung !== 0) && (
-            <button
-              type="button"
-              onClick={() => onUpdate({ ...clip, verschiebung: { x: 0, y: 0 }, drehung: 0 })}
-              className={cn(ui.ghost, 'h-7 px-2 text-[12px]')}
-            >
-              <Undo className="size-3.5" aria-hidden="true" />
-              Zurücksetzen
-            </button>
-          )}
-        </div>
-        <div className="grid grid-cols-3 gap-2">
-          <label className="flex flex-col gap-1">
-            <span className={ui.label}>X (px)</span>
-            <input
-              type="number"
-              step={1}
-              min={-MAX_VERSCHIEBUNG_PX}
-              max={MAX_VERSCHIEBUNG_PX}
-              disabled={readOnly}
-              value={shiftX}
-              onChange={(e) => editPlacement('x', e.target.value)}
-              className={cn(ui.inputSm, 'font-mono tabular-nums')}
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className={ui.label}>Y (px)</span>
-            <input
-              type="number"
-              step={1}
-              min={-MAX_VERSCHIEBUNG_PX}
-              max={MAX_VERSCHIEBUNG_PX}
-              disabled={readOnly}
-              value={shiftY}
-              onChange={(e) => editPlacement('y', e.target.value)}
-              className={cn(ui.inputSm, 'font-mono tabular-nums')}
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className={ui.label}>Drehung (°)</span>
-            <input
-              type="number"
-              step={1}
-              min={-180}
-              max={180}
-              disabled={readOnly}
-              value={drehung}
-              onChange={(e) => editPlacement('drehung', e.target.value)}
-              className={cn(ui.inputSm, 'font-mono tabular-nums')}
-            />
-          </label>
-        </div>
         {!readOnly && (
-          <p className="text-[11px] text-zinc-500 text-pretty">
-            Tipp: Medium in der Vorschau ziehen zum Verschieben, runden Griff ziehen zum Drehen.
-          </p>
+          <button type="button" onClick={rotateQuarter} className={cn(ui.secondary, 'w-full justify-start px-3 text-[13px]')}>
+            <Redo className="size-3.5 text-zinc-400" aria-hidden="true" />
+            90° drehen
+          </button>
         )}
       </div>
+
+      <details>
+        <summary className="cursor-pointer select-none px-3 py-2.5 text-[12px] font-medium text-zinc-300 hover:text-white">
+          Erweitert (Position, Drehung, Projektion)
+        </summary>
+        <div className="flex flex-col divide-y divide-white/[0.08] border-t border-white/[0.08]">
+          {/* Projektion (nur bei Einzelmonitor) */}
+          {clip.bereich !== 'alle' && (
+            <div className="flex flex-col gap-2 p-3">
+              <span className={ui.label}>Projektion</span>
+              <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Projektion">
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  aria-pressed={layout.effectiveProjektion === 'wand'}
+                  onClick={() => onUpdate({ ...clip, projektion: 'wand' })}
+                  className={cn(
+                    ui.chip,
+                    'h-9 justify-start px-2.5 text-[12px]',
+                    layout.effectiveProjektion === 'wand' && ui.chipActive,
+                  )}
+                >
+                  <ProjectionMiniDiagram mode="wand" />
+                  <span className="truncate">Wand-Ausschnitt</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  aria-pressed={layout.effectiveProjektion === 'monitor'}
+                  onClick={() => onUpdate({ ...clip, projektion: 'monitor' })}
+                  className={cn(
+                    ui.chip,
+                    'h-9 justify-start px-2.5 text-[12px]',
+                    layout.effectiveProjektion === 'monitor' && ui.chipActive,
+                  )}
+                >
+                  <ProjectionMiniDiagram mode="monitor" />
+                  <span className="truncate">Monitor füllen</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+            <div className="flex flex-col p-3">
+            <PopoverPanel
+              disabled={readOnly || clip.einpassung !== 'füllen'}
+              triggerClassName={cn(ui.secondary, 'w-full justify-between px-3 text-[13px]')}
+              trigger={
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <ControlSlider className="size-3.5 text-zinc-400" aria-hidden="true" />
+                    Versatz anpassen
+                  </span>
+                  <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                    {versatzX.toFixed(1)}, {versatzY.toFixed(1)}
+                  </span>
+                </>
+              }
+            >
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className={ui.label}>Versatz</span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({ ...clip, versatz: { x: 0, y: 0 } })}
+                    className={cn(ui.ghost, 'h-8 px-2 text-[12px]')}
+                  >
+                    <Undo className="size-3.5" aria-hidden="true" />
+                    Zentrieren
+                  </button>
+                </div>
+                <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                  <span className="flex items-center justify-between">
+                    <span className={ui.label}>Versatz X</span>
+                    <span className="font-mono tabular-nums">{versatzX.toFixed(2)}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={versatzX}
+                    onChange={(e) =>
+                      onUpdate({
+                        ...clip,
+                        versatz: { x: Number(e.target.value), y: versatzY },
+                      })
+                    }
+                    className="accent-white"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                  <span className="flex items-center justify-between">
+                    <span className={ui.label}>Versatz Y</span>
+                    <span className="font-mono tabular-nums">{versatzY.toFixed(2)}</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={versatzY}
+                    onChange={(e) =>
+                      onUpdate({
+                        ...clip,
+                        versatz: { x: versatzX, y: Number(e.target.value) },
+                      })
+                    }
+                    className="accent-white"
+                  />
+                </label>
+              </div>
+            </PopoverPanel>
+            </div>
+
+          {/* Freie Position & Drehung (auch direkt auf der Leinwand ziehbar) */}
+          <div className="flex flex-col gap-2 p-3">
+            <div className="flex items-center justify-between">
+              <span className={ui.label}>Position &amp; Drehung</span>
+              {!readOnly && (shiftX !== 0 || shiftY !== 0 || drehung !== 0) && (
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ ...clip, verschiebung: { x: 0, y: 0 }, drehung: 0 })}
+                  className={cn(ui.ghost, 'h-7 px-2 text-[12px]')}
+                >
+                  <Undo className="size-3.5" aria-hidden="true" />
+                  Zurücksetzen
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="flex flex-col gap-1">
+                <span className={ui.label}>X (px)</span>
+                <input
+                  type="number"
+                  step={1}
+                  min={-MAX_VERSCHIEBUNG_PX}
+                  max={MAX_VERSCHIEBUNG_PX}
+                  disabled={readOnly}
+                  value={shiftX}
+                  onChange={(e) => editPlacement('x', e.target.value)}
+                  className={cn(ui.inputSm, 'font-mono tabular-nums')}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className={ui.label}>Y (px)</span>
+                <input
+                  type="number"
+                  step={1}
+                  min={-MAX_VERSCHIEBUNG_PX}
+                  max={MAX_VERSCHIEBUNG_PX}
+                  disabled={readOnly}
+                  value={shiftY}
+                  onChange={(e) => editPlacement('y', e.target.value)}
+                  className={cn(ui.inputSm, 'font-mono tabular-nums')}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className={ui.label}>Drehung (°)</span>
+                <input
+                  type="number"
+                  step={1}
+                  min={-180}
+                  max={180}
+                  disabled={readOnly}
+                  value={drehung}
+                  onChange={(e) => editPlacement('drehung', e.target.value)}
+                  className={cn(ui.inputSm, 'font-mono tabular-nums')}
+                />
+              </label>
+            </div>
+            {!readOnly && (
+              <p className="text-[11px] text-zinc-500 text-pretty">
+                Tipp: Medium in der Vorschau ziehen zum Verschieben, runden Griff ziehen zum Drehen.
+              </p>
+            )}
+          </div>
+        </div>
+      </details>
 
       {!readOnly && (
         <div className="p-3">
@@ -709,6 +764,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropTarget, setDropTarget] = useState<ClipBereich | null>(null);
   const [magnet, setMagnet] = useState(true);
+  const [zoom, setZoom] = useState(1);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
   /** Unterdrückt das Klick-Ereignis, das nach dem Aufziehen eines Rahmens folgt. */
   const marqueeDraggedRef = useRef(false);
@@ -783,6 +839,19 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       scroller.scrollLeft = Math.max(0, x - visible * 0.1);
     }
   }, [reveal]);
+  // Nativ statt onWheel: nur ein nicht-passiver Listener verhindert den Seitenzoom des Browsers.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = Math.max(-50, Math.min(50, e.deltaY));
+      setZoom((z) => clampZoom(z * Math.exp(-delta * 0.005)));
+    };
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onWheel);
+  }, [collapsed]);
   const playheadPercent = Math.min(100, Math.max(0, (playback.currentTime / viewDuration) * 100));
   const ticks = useMemo(() => buildTicks(viewDuration), [viewDuration]);
 
@@ -1340,6 +1409,13 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
       switch (e.key) {
         case ' ':
+          // Auf Bedienelementen gehört die Leertaste dem Element selbst; Clip-Blöcke geben sie an die Wiedergabe weiter.
+          if (
+            active?.matches('button, a, summary') ||
+            (active?.matches("[role='button']") && !active.hasAttribute('data-clip-id'))
+          ) {
+            break;
+          }
           e.preventDefault();
           playback.togglePlay();
           break;
@@ -1500,6 +1576,12 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
           {!readOnly && (
             <div className="mx-auto flex items-center gap-1.5">
+              <span
+                className="whitespace-nowrap text-[12px] text-zinc-400"
+                title={selectedIds.length === 0 ? 'Monitor für Einfügen' : 'Ausgewählte Clips verschieben'}
+              >
+                {selectedIds.length === 0 ? 'Ziel:' : 'Monitor:'}
+              </span>
               <BereichPicker value={pickerValue} onChange={chooseBereich} />
               {onInsert && (
                 <button
@@ -1516,6 +1598,38 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
           {/* Als Block, damit die Werkzeuge gemeinsam in die zweite Zeile wandern. */}
           <div className="ml-auto flex items-center gap-1">
+            <button
+              type="button"
+              className={ui.icon}
+              aria-label="Herauszoomen"
+              title="Herauszoomen"
+              disabled={zoom <= MIN_ZOOM}
+              onClick={() => setZoom((z) => [...ZOOM_STEPS].reverse().find((step) => step < z - 0.01) ?? MIN_ZOOM)}
+            >
+              −
+            </button>
+            <span data-testid="timeline-zoom-level" className="w-9 text-center font-mono text-[11px] tabular-nums text-zinc-400">
+              {String(Math.round(zoom * 10) / 10).replace('.', ',')}×
+            </span>
+            <button
+              type="button"
+              className={ui.icon}
+              aria-label="Hineinzoomen"
+              title="Hineinzoomen (Cmd/Ctrl + Scroll)"
+              disabled={zoom >= MAX_ZOOM}
+              onClick={() => setZoom((z) => ZOOM_STEPS.find((step) => step > z + 0.01) ?? MAX_ZOOM)}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className={cn(ui.ghost, 'h-8 px-2 text-[12px]')}
+              title="Gesamte Timeline einpassen"
+              onClick={() => setZoom(clampZoom(TIMELINE_BASE_DURATION / viewDuration))}
+            >
+              Einpassen
+            </button>
+            <div className="h-4 w-px shrink-0 bg-white/10" />
             {!readOnly && (
               <button
                 type="button"
@@ -1555,6 +1669,23 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
               </>
             )}
 
+            <PopoverPanel
+              triggerLabel="Tastenkürzel anzeigen"
+              triggerClassName={ui.icon}
+              side="top"
+              align="end"
+              trigger={<span aria-hidden="true">?</span>}
+            >
+              <dl data-testid="shortcut-help" className="flex flex-col gap-1.5 text-[12px]">
+                {SHORTCUTS.map(([key, label]) => (
+                  <div key={key} className="flex items-baseline justify-between gap-3">
+                    <dt className="shrink-0 font-mono text-[11px] text-zinc-200">{key}</dt>
+                    <dd className="text-right text-zinc-400">{label}</dd>
+                  </div>
+                ))}
+              </dl>
+            </PopoverPanel>
+
             <div className="h-4 w-px shrink-0 bg-white/10" />
             <button
               type="button"
@@ -1580,16 +1711,16 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
           >
             <div
               data-testid="timeline-grid"
-              className="relative grid h-full min-w-full"
+              className={cn('relative grid h-full', zoom >= 1 && 'min-w-full')}
               style={{
-                width: timelineContentWidth(viewDuration),
+                width: timelineContentWidth(viewDuration, zoom),
                 gridTemplateColumns: `${TIMELINE_LABEL_WIDTH_PX}px 1fr`,
                 gridTemplateRows: '30px repeat(3, minmax(0, 1fr))',
               }}
             >
               {/* Kopfzelle über Monitor-Spalte */}
               <div
-                className="sticky left-0 z-30 flex items-center justify-between border-b border-r border-white/10 bg-[#09090b] px-3 text-[11px] font-medium text-zinc-400"
+                className="sticky left-0 z-30 flex items-center justify-between border-b border-r border-white/10 bg-[#09090b] px-2 text-[11px] font-medium text-zinc-400"
                 style={{ gridColumn: 1, gridRow: 1 }}
               >
                 <span>Monitore</span>
@@ -1653,7 +1784,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                 <div key={m} className="contents">
                   <div
                     className={cn(
-                      'sticky left-0 z-30 flex items-center justify-between border-r border-white/10 bg-[#09090b] px-3 text-[12px] font-medium text-zinc-300',
+                      'sticky left-0 z-30 flex items-center justify-between border-r border-white/10 bg-[#09090b] px-2 text-[12px] font-medium text-zinc-300',
                       idx < 2 && 'border-b border-b-white/[0.06]',
                     )}
                     style={{ gridColumn: 1, gridRow: idx + 2 }}
@@ -1757,8 +1888,11 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                         if (e.ctrlKey) e.preventDefault();
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        const modified = e.shiftKey || e.metaKey || e.ctrlKey;
+                        // Die nackte Leertaste steuert die Wiedergabe (globaler Handler).
+                        if (e.key === 'Enter' || (e.key === ' ' && modified)) {
                           e.preventDefault();
+                          e.stopPropagation();
                           if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelected(c.id);
                           else setSelectedClipId(c.id);
                         }
@@ -1792,7 +1926,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
                       {!readOnly && (
                         <span
-                          className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-ew-resize bg-transparent group-hover:bg-white/25"
+                          className="absolute inset-y-0 left-0 z-10 w-2.5 max-w-[30%] cursor-ew-resize bg-transparent group-hover:bg-white/25"
                           aria-hidden="true"
                           onPointerDown={(e) => {
                             const rawClip = timeline.clips.find((x) => x.id === c.id) ?? c;
@@ -1855,7 +1989,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
                       {!readOnly && (
                         <span
-                          className="trim absolute inset-y-0 right-0 z-10 w-2 cursor-ew-resize bg-white/10 opacity-60 transition-opacity group-hover:bg-white/35 group-hover:opacity-100"
+                          className="trim absolute inset-y-0 right-0 z-10 w-2.5 max-w-[30%] cursor-ew-resize bg-white/10 opacity-60 transition-opacity group-hover:bg-white/35 group-hover:opacity-100"
                           title="Ziehen zum Kürzen oder Loopen (Alt: ohne Einrasten)"
                           aria-hidden="true"
                           onPointerDown={(e) => {

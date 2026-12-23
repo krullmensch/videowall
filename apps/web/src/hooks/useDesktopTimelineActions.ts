@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Asset, ClipBereich } from '@videowand/shared';
 import type { TimelineEditorHandle } from '../components/TimelineEditor';
+import { showToast } from '../components/ui/Toaster';
 import {
   arrangeOnMonitors,
+  collapseSyncGroup,
   convertToFullWall,
   insertAssets,
   insertThreeMonitors,
+  smartPlaceAssets,
   type PlacementResult,
 } from '../lib/timelineOps';
 import type { StudioController } from './useStudioController';
@@ -16,12 +19,19 @@ export interface MediaPrompt {
   nonce: number;
 }
 
-/** Einfügen und Vorlagen auf dem Desktop: nur Ausgewähltes oder Angehaktes, sonst Hinweis an der Medien-Leiste. */
+/** Einfügen und Vorlagen auf dem Desktop: Ausgewähltes oder Angehaktes, bei eindeutiger Wahl alle Medien, sonst Hinweis. */
 export function useDesktopTimelineActions(
   controller: StudioController,
   editorRef: RefObject<TimelineEditorHandle | null>,
+  /** `paused`: Tutorial oder nur lesend – später ausgelöste Toast-Aktionen ändern dann nichts. */
+  options?: { paused?: boolean },
 ) {
+  const pausedRef = useRef(false);
+  pausedRef.current = options?.paused ?? false;
   const { assets, selectedAssetIds } = controller;
+  /** Für später ausgelöste Toast-Aktionen: immer der aktuelle Stand. */
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
   const [mediaPrompt, setMediaPrompt] = useState<MediaPrompt | null>(null);
   const nonceRef = useRef(0);
   /** Stand beim Auslösen: kommt ein Haken oder Upload dazu, ist der Hinweis erledigt. */
@@ -39,6 +49,8 @@ export function useDesktopTimelineActions(
     (count: 1 | 3): Asset[] | null => {
       const checked = selectedAssetIds.flatMap((id) => assets.find((a) => a.id === id) ?? []);
       if (checked.length >= count) return checked;
+      // Ohne Haken ist die Wahl eindeutig, wenn genau so viele Medien da sind wie gebraucht.
+      if (checked.length === 0 && assets.length === count) return [...assets];
       const message =
         assets.length === 0
           ? 'Lade zuerst ein Medium hoch.'
@@ -74,6 +86,36 @@ export function useDesktopTimelineActions(
     if (checked) apply(insertAssets(controller.timeline, checked, bereich, playheadTime()));
   };
 
+  /** Nimmt ein automatisches 1·2·3 bis auf Monitor 1 zurück. */
+  const keepOnlyMonitor1 = (clipId: string) => {
+    if (pausedRef.current) return;
+    const current = controllerRef.current;
+    if (!current.timeline.clips.some((c) => c.id === clipId)) return;
+    current.setTimeline(collapseSyncGroup(current.timeline, clipId));
+    current.setSelectedClipIds([clipId]);
+  };
+
+  /** „Auf Wand legen“ an einem Medium: Platz richtet sich nach dem Format. */
+  const quickInsert = (asset: Asset) => {
+    setMediaPrompt(null);
+    const at = playheadTime();
+    const result = smartPlaceAssets(controller.timeline, [asset], at);
+    const starts = result.timeline.clips.filter((c) => result.placedClipIds.includes(c.id)).map((c) => c.start);
+    apply({
+      timeline: result.timeline,
+      clipIds: result.placedClipIds,
+      start: starts.length > 0 ? Math.min(...starts) : at,
+    });
+    const first = result.placedClipIds[0];
+    if (result.chosenTarget !== 'sync' || !first) return;
+    showToast({
+      id: 'desktop-auto-sync',
+      title: 'Hochformat synchron auf allen 3 Monitoren platziert',
+      durationMs: 9000,
+      actions: [{ label: 'Nur Monitor 1', onClick: () => keepOnlyMonitor1(first) }],
+    });
+  };
+
   /** „Querformat über alle drei verteilen“: Auswahl umwandeln, sonst Angehaktes einfügen. */
   const applyFullWall = () => {
     const ids = selectedClipsInTimeline();
@@ -94,5 +136,5 @@ export function useDesktopTimelineActions(
     apply(insertThreeMonitors(controller.timeline, three, playheadTime()));
   };
 
-  return { insertChecked, applyFullWall, applyThreeMonitors, mediaPrompt, requireChecked };
+  return { insertChecked, quickInsert, applyFullWall, applyThreeMonitors, mediaPrompt, requireChecked };
 }

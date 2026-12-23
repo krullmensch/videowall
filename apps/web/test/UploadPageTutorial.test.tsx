@@ -132,7 +132,7 @@ describe('UploadPage tutorial', () => {
       document.querySelector('input[type="file"]') as HTMLInputElement,
       new File(['x'], 'plakat.png', { type: 'image/png' }),
     );
-    await screen.findByText('plakat.png');
+    await screen.findByRole('checkbox', { name: 'plakat.png auswählen' });
     await user.click(screen.getByRole('checkbox', { name: 'plakat.png auswählen' }));
     await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
     expect(screen.queryByText('Kein Clip ausgewählt')).not.toBeInTheDocument();

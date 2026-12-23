@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { localIsoDate } from '@videowand/shared';
 import { DateRangePicker } from '../src/components/DateRangePicker';
 
 type Range = { von: string; bis: string };
@@ -230,5 +231,61 @@ describe('DateRangePicker', () => {
     expect(dialog()).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'außen' }));
     expect(dialog()).toBeNull();
+  });
+
+  it('über das Enddatum geöffnet setzt der erste Klick das Enddatum und behält das Startdatum', async () => {
+    const spy = vi.fn();
+    const user = userEvent.setup();
+    render(<Harness initial={{ von: '2027-01-05', bis: '' }} spy={spy} />);
+    await user.click(bis());
+    await user.click(screen.getByRole('button', { name: '20.01.2027' }));
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenLastCalledWith({ von: '2027-01-05', bis: '2027-01-20' });
+    expect(dialog()).toBeNull();
+  });
+
+  it('wechselt bei offenem Kalender mit dem Feld zwischen Start- und Endauswahl', async () => {
+    const spy = vi.fn();
+    const user = userEvent.setup();
+    render(<Harness initial={{ von: '2027-01-05', bis: '2027-01-08' }} spy={spy} />);
+    await user.click(von());
+    await user.click(bis());
+    await user.click(screen.getByRole('button', { name: '20.01.2027' }));
+    expect(spy).toHaveBeenLastCalledWith({ von: '2027-01-05', bis: '2027-01-20' });
+
+    await user.click(bis());
+    await user.click(von());
+    await user.click(screen.getByRole('button', { name: '12.01.2027' }));
+    expect(spy).toHaveBeenLastCalledWith({ von: '2027-01-12', bis: '' });
+  });
+
+  it('nimmt ein kurz getipptes Startdatum als Anker, wenn danach das Enddatum gewählt wird', async () => {
+    const spy = vi.fn();
+    const user = userEvent.setup();
+    render(<Harness initial={{ von: '2027-01-05', bis: '' }} spy={spy} />);
+    await user.clear(von());
+    await user.type(von(), '9.1.2027');
+    await user.click(bis());
+    await user.click(screen.getByRole('button', { name: '20.01.2027' }));
+    expect(spy).toHaveBeenLastCalledWith({ von: '2027-01-09', bis: '2027-01-20' });
+  });
+
+  it('ohne Startdatum wählt der erste Klick auch über das Enddatum den Start', async () => {
+    const spy = vi.fn();
+    const user = userEvent.setup();
+    render(<Harness initial={{ von: '', bis: '2027-01-08' }} spy={spy} />);
+    await user.click(bis());
+    await user.click(screen.getByRole('button', { name: '03.01.2027' }));
+    expect(spy).toHaveBeenLastCalledWith({ von: '2027-01-03', bis: '' });
+  });
+
+  it('meldet ein vergangenes Enddatum nur mit disallowPastEnd', () => {
+    const { rerender } = render(<DateRangePicker von="2020-01-01" bis="2020-01-02" onChange={() => {}} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    rerender(<DateRangePicker von="2020-01-01" bis="2020-01-02" onChange={() => {}} disallowPastEnd />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Das Enddatum liegt in der Vergangenheit');
+    expect(bis()).toHaveAttribute('aria-invalid', 'true');
+    rerender(<DateRangePicker von="2020-01-01" bis={localIsoDate()} onChange={() => {}} disallowPastEnd />);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

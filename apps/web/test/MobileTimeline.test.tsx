@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asset, Clip, Timeline } from '@videowand/shared';
 import { MobileTimeline, snapClipStart, type MobileTimelineProps } from '../src/components/mobile/MobileTimeline';
+import { lengthEditClipIds, trimClipsTogether } from '../src/lib/timelineOps';
 import { __resetFilmstripCacheForTests } from '../src/components/ClipFilmstrip';
 import { createPlaybackClock, type PlaybackClock } from '../src/hooks/usePlaybackClock';
 
@@ -173,11 +175,19 @@ describe('MobileTimeline', () => {
     fire(window, 'pointerUp', { clientX: 200, clientY: 100 });
   });
 
-  it('trim handles appear only on selected image clips and report the edge time', () => {
-    const video = setup({ selectedClipId: 'b' });
+  it('trim handles appear on selected image and video clips and report the edge time', () => {
+    const none = setup();
     expect(screen.queryByRole('button', { name: 'Anfang trimmen' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Ende trimmen' })).toBeNull();
-    video.unmount();
+    none.unmount();
+
+    const onVideo = setup({ selectedClipId: 'b' });
+    const videoEnd = screen.getByRole('button', { name: 'Ende trimmen' });
+    fire(videoEnd, 'pointerDown', { clientX: 200, clientY: 100 });
+    fire(window, 'pointerMove', { clientX: 120, clientY: 100 });
+    fire(window, 'pointerUp', { clientX: 120, clientY: 100 });
+    expect(onVideo.props.onTrimImage).toHaveBeenLastCalledWith('b', 'end', 3);
+    expect(screen.getByRole('button', { name: 'Anfang trimmen' })).toBeInTheDocument();
+    onVideo.unmount();
 
     const { props } = setup({ selectedClipId: 'a' });
     const end = screen.getByRole('button', { name: 'Ende trimmen' });
@@ -192,6 +202,42 @@ describe('MobileTimeline', () => {
     fire(window, 'pointerUp', { clientX: 60, clientY: 100 });
     expect(props.onTrimImage).toHaveBeenLastCalledWith('a', 'start', 3);
     expect(props.onMoveClip).not.toHaveBeenCalled();
+  });
+
+  it('a slow trim of a Synchron group is not held back by the edges of its other clips', () => {
+    const trims: number[] = [];
+    function Harness() {
+      const [current, setCurrent] = useState<Timeline>({
+        version: 1,
+        clips: ([1, 2, 3] as const).map((m) => ({ ...clipB, id: `s${m}`, bereich: m })),
+      });
+      return (
+        <MobileTimeline
+          timeline={current}
+          assets={[video]}
+          clock={clock}
+          selectedClipId="s1"
+          onSelectClip={vi.fn()}
+          onMoveClip={vi.fn()}
+          onDeleteClip={vi.fn()}
+          onTrimImage={(id, edge, t) => {
+            trims.push(t);
+            setCurrent((tl) => {
+              const ids = lengthEditClipIds(tl.clips, tl.clips.find((c) => c.id === id)!);
+              return trimClipsTogether(tl, ids, video, edge, t);
+            });
+          }}
+        />
+      );
+    }
+    const { container } = render(<Harness />);
+    fire(screen.getByRole('button', { name: 'Ende trimmen' }), 'pointerDown', { clientX: 200, clientY: 100 });
+    for (const x of [198, 196, 194, 192, 190, 188]) fire(window, 'pointerMove', { clientX: x, clientY: 100 });
+    fire(window, 'pointerUp', { clientX: 188, clientY: 100 });
+    expect(trims).toEqual([4.95, 4.9, 4.85, 4.8, 4.75, 4.7]);
+    for (const id of ['s1', 's2', 's3']) {
+      expect(parseFloat((container.querySelector(`[data-clip-id="${id}"]`) as HTMLElement).style.width)).toBeCloseTo(188);
+    }
   });
 
   it('zoom buttons rescale clip positions', () => {

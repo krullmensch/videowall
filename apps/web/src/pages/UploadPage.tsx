@@ -19,6 +19,7 @@ import {
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { showToast } from '../components/ui/Toaster';
 import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
+import { useDesktopUploadPlacement } from '../hooks/useDesktopUploadPlacement';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useStudioController } from '../hooks/useStudioController';
 import { useUploadQueue } from '../hooks/useUploadQueue';
@@ -82,10 +83,6 @@ export function UploadPage() {
   } = controller;
 
   const editorRef = useRef<TimelineEditorHandle>(null);
-  const { insertChecked, applyFullWall, applyThreeMonitors, mediaPrompt } = useDesktopTimelineActions(
-    controller,
-    editorRef,
-  );
 
   useEffect(() => {
     setHasActiveUploads(uploadQueue.hasActiveUploads);
@@ -126,6 +123,21 @@ export function UploadPage() {
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   const tourActive = tutorial.active;
+  const { insertChecked, quickInsert, applyFullWall, applyThreeMonitors, mediaPrompt } = useDesktopTimelineActions(
+    controller,
+    editorRef,
+    { paused: tourActive },
+  );
+  const { handleUploadFiles, clearPendingUploads } = useDesktopUploadPlacement({
+    uploadQueue,
+    assets,
+    beitragId,
+    timeline,
+    setTimeline,
+    setSelectedClipIds,
+    paused: tourActive,
+    editorRef,
+  });
   const demo = useMemo(() => {
     if (!tourActive || isMobile) return null;
     const asset = createTutorialDemoAsset(bezelPx);
@@ -188,6 +200,7 @@ export function UploadPage() {
     setResetBusy(true);
     try {
       uploadQueue.clearAll();
+      clearPendingUploads();
       await controller.resetDraft();
     } finally {
       setResetBusy(false);
@@ -350,9 +363,9 @@ export function UploadPage() {
       )}
 
       {/* 3-Spalten Studio-Workbench */}
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* Linke Spalte: Medien */}
-        <aside data-tour="medien" className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-52 md:overflow-y-auto md:border-r md:border-t-0 lg:w-64 xl:w-72">
+        <aside data-tour="medien" className="w-full shrink-0 border-b border-white/10 bg-[#09090b] lg:w-56 lg:overflow-y-auto lg:border-b-0 lg:border-r xl:w-64">
           <MediaLibrary
             uploadQueue={uploadQueue}
             assets={shownAssets}
@@ -360,12 +373,14 @@ export function UploadPage() {
             selectedAssetIds={shownSelectedAssetIds}
             onToggleSelect={toggleSelectAsset}
             onDeleteAsset={handleDeleteAsset}
+            onQuickInsert={tourActive ? undefined : quickInsert}
+            onUploadFiles={tourActive ? undefined : handleUploadFiles}
             prompt={demo ? null : mediaPrompt}
           />
         </aside>
 
         {/* Mitte: Unified 3-Monitor-Bühne + 3-Zeilen-Timeline-Dock */}
-        <section className="order-3 flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:order-2">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:max-lg:h-[max(34rem,80dvh)] md:max-lg:flex-none">
           <TimelineEditor
             ref={editorRef}
             onInsert={tourActive ? undefined : insertChecked}
@@ -388,8 +403,8 @@ export function UploadPage() {
           />
         </section>
 
-        {/* Rechte Spalte: Beitrag-Details, Clip-Parameter und Vorlagen in einer Ansicht */}
-        <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-64 md:border-b-0 md:border-l lg:w-80">
+        {/* Rechte Spalte: Beitrag-Details, Vorlagen und ausgewähltes Medium in einer Ansicht */}
+        <aside className="flex w-full shrink-0 flex-col border-t border-white/10 bg-[#09090b] lg:w-64 lg:border-l lg:border-t-0 xl:w-80">
           <div className="min-h-0 flex-1 divide-y divide-white/[0.08] overflow-y-auto">
             <div data-tour="details" className="flex flex-col gap-3 p-4">
               <h1 className="sr-only">Beitrag einreichen</h1>
@@ -446,12 +461,22 @@ export function UploadPage() {
                 }}
                 disabled={busy || tourActive}
                 popoverAlign="end"
+                disallowPastEnd
+              />
+              <p className="text-[11px] text-zinc-500">Hinweis: Die Videowand spielt keinen Ton ab.</p>
+            </div>
+
+            <div className="p-4">
+              <LayoutTemplates
+                onFullWall={handleFullWallTemplate}
+                onThreeMonitors={handleThreeMonitorTemplate}
+                disabled={busy || tourActive}
               />
             </div>
 
-            <section aria-label="Clip-Parameter">
+            <section aria-label="Ausgewähltes Medium">
               <div className="px-4 pt-3">
-                <span className={ui.label}>Clip-Parameter</span>
+                <span className={ui.label}>Ausgewähltes Medium</span>
               </div>
               {shownSelectedClipIds.length > 1 ? (
                 <MultiClipInspector count={shownSelectedClipIds.length} onRemove={removeInspectorClips} />
@@ -465,16 +490,8 @@ export function UploadPage() {
                 />
               )}
             </section>
-
-            <div className="p-4">
-              <LayoutTemplates
-                onFullWall={handleFullWallTemplate}
-                onThreeMonitors={handleThreeMonitorTemplate}
-                disabled={busy || tourActive}
-              />
-            </div>
           </div>
-          <div className="shrink-0 border-t border-white/[0.08] px-4 py-2">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.08] px-4 py-2">
             <Link
               to="/datenschutz"
               target="_blank"
@@ -482,6 +499,9 @@ export function UploadPage() {
               className="text-[11px] text-zinc-500 underline"
             >
               Datenschutz
+            </Link>
+            <Link to="/admin" className="text-[11px] text-zinc-500 underline">
+              Admin
             </Link>
           </div>
         </aside>

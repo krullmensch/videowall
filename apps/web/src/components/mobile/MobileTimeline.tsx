@@ -13,7 +13,7 @@ import { Menu, Minus, Pause, Play, Plus, Xmark } from 'iconoir-react';
 import { computeTimelineDuration, type Asset, type Clip, type ClipBereich, type Timeline } from '@videowand/shared';
 import { ClipFilmstrip } from '../ClipFilmstrip';
 import { useClockPlaying, useClockTime, type PlaybackClock } from '../../hooks/usePlaybackClock';
-import { collectSnapPoints, resolveDrop, snapTime } from '../../lib/timelineOps';
+import { collectSnapPoints, lengthEditClipIds, resolveDrop, snapTime } from '../../lib/timelineOps';
 import { cn } from '../../lib/ui';
 import { formatClockDuration } from '../../lib/timecode';
 
@@ -24,6 +24,7 @@ export interface MobileTimelineProps {
   selectedClipId: string | null;
   onSelectClip: (clipId: string | null) => void;
   onMoveClip: (clipId: string, desiredStart: number, bereich: ClipBereich) => void;
+  /** Edge drag of an image or video clip. */
   onTrimImage: (clipId: string, edge: 'start' | 'end', t: number) => void;
   onDeleteClip: (clipId: string) => void;
   onUserScrub?: () => void;
@@ -172,7 +173,7 @@ const TimelineRuler = memo(function TimelineRuler({ duration, pxPerSec }: { dura
       {ticks.map((t) => (
         <div key={t} className="absolute bottom-0 top-0" style={{ left: t * pxPerSec }}>
           <div className="absolute bottom-0 h-1.5 w-px bg-white/25" />
-          <span className="absolute left-1 top-0.5 font-mono text-[9px] tabular-nums text-zinc-500">
+          <span className="absolute left-1 top-0.5 font-mono text-[10px] tabular-nums text-zinc-500">
             {formatClockDuration(t)}
           </span>
           <div className="absolute bottom-0 h-1 w-px bg-white/15" style={{ left: (step * pxPerSec) / 2 }} />
@@ -221,6 +222,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
   const widthPx = clip.dauer * pxPerSec;
   const isImage = asset?.typ === 'bild' && clip.inPunkt === undefined;
   const editable = selected && !readOnly;
+  const isTrimmable = editable && (isImage || asset?.typ === 'video');
 
   // Keep the grip inside the visible part of the clip (imperatively on scroll, no re-render).
   useLayoutEffect(() => {
@@ -234,7 +236,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
       const a = Math.max(leftPx, viewLeft);
       const b = Math.min(leftPx + widthPx, viewRight);
       const centre = a <= b ? (a + b) / 2 : viewRight < leftPx ? leftPx : leftPx + widthPx;
-      const margin = GRIP_WIDTH / 2 + (isImage ? 8 : 0);
+      const margin = GRIP_WIDTH / 2 + (isTrimmable ? 8 : 0);
       const x =
         widthPx <= 2 * margin ? widthPx / 2 : Math.min(widthPx - margin, Math.max(margin, centre - leftPx));
       grip.style.left = `${x}px`;
@@ -242,7 +244,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
     update();
     scroller?.addEventListener('scroll', update, { passive: true });
     return () => scroller?.removeEventListener('scroll', update);
-  }, [editable, actions, leftPx, widthPx, isImage]);
+  }, [editable, actions, leftPx, widthPx, isTrimmable]);
 
   const startGesture = (pointerId: number, onMove: (e: PointerEvent) => void, onEnd: (cancelled: boolean) => void) => {
     actions.setGestureActive(true);
@@ -298,7 +300,10 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
       e.pointerId,
       (ev) => {
         const dx = ev.clientX - x0 + ((actions.getScroller()?.scrollLeft ?? 0) - scroll0);
-        const points = collectSnapPoints(actions.getClips(), clip.id, actions.getPlayhead());
+        // A Synchron group is trimmed as one: its own edges must not hold the drag back.
+        const clips = actions.getClips();
+        const current = clips.find((c) => c.id === clip.id) ?? clip;
+        const points = collectSnapPoints(clips, lengthEditClipIds(clips, current), actions.getPlayhead());
         const t = snapTime(origin + dx / pxPerSec, points, SNAP_PX / pxPerSec);
         actions.trim(clip.id, edge, ms(Math.max(0, t)));
       },
@@ -342,7 +347,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
           className="flex shrink-0 items-center border-t border-white/15 bg-[#16161a] px-1"
           style={{ height: LABEL_BAR_HEIGHT }}
         >
-          <span className="min-w-0 truncate text-[9px] font-medium leading-none text-zinc-200">
+          <span className="min-w-0 truncate text-[10px] font-medium leading-none text-zinc-200">
             {asset?.originalName ?? ''}
           </span>
         </div>
@@ -361,20 +366,20 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
           aria-label="Clip verschieben"
           onPointerDown={onGripPointerDown}
           onClick={stop}
-          className="absolute top-1/2 z-30 flex h-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-black/40 text-black shadow"
+          className="absolute top-1/2 z-30 flex h-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-black/40 text-black shadow after:absolute after:-inset-x-1.5 after:-bottom-2.5 after:-top-1 after:content-['']"
           style={{ width: GRIP_WIDTH, backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
         >
           <Menu className="size-3.5" aria-hidden="true" />
         </button>
       )}
-      {editable && isImage && (
+      {isTrimmable && (
         <>
           <button
             type="button"
             aria-label="Anfang trimmen"
             onPointerDown={onHandlePointerDown('start')}
             onClick={stop}
-            className="absolute -left-3.5 top-0 flex h-full w-5 items-center justify-center rounded-l-md text-sm font-bold text-black"
+            className="absolute -left-3.5 top-0 flex h-full w-5 items-center justify-center rounded-l-md text-sm font-bold text-black after:absolute after:inset-y-0 after:-left-5 after:-right-1 after:content-['']"
             style={{ backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
           >
             ‹
@@ -384,7 +389,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
             aria-label="Ende trimmen"
             onPointerDown={onHandlePointerDown('end')}
             onClick={stop}
-            className="absolute -right-3.5 top-0 flex h-full w-5 items-center justify-center rounded-r-md text-sm font-bold text-black"
+            className="absolute -right-3.5 top-0 flex h-full w-5 items-center justify-center rounded-r-md text-sm font-bold text-black after:absolute after:inset-y-0 after:-left-1 after:-right-5 after:content-['']"
             style={{ backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
           >
             ›
@@ -401,8 +406,9 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
             actions.remove(clip.id);
           }}
           className={cn(
-            'absolute -top-2 z-30 flex size-6 items-center justify-center rounded-full border border-black/40 text-black',
-            isImage ? 'right-2' : '-right-2',
+            // The larger touch area only grows up and outwards, never over the move grip.
+            "absolute -top-2 z-30 flex size-7 items-center justify-center rounded-full border border-black/40 text-black after:absolute after:-right-2 after:-top-2 after:bottom-0 after:left-0 after:content-['']",
+            isTrimmable ? 'right-2' : '-right-2',
           )}
           style={{ backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
         >

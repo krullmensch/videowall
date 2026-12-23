@@ -11,8 +11,8 @@ import { MobileBottomSheet } from './MobileBottomSheet';
 export interface MobileMediaSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** e.g. "Monitor 1" or "Ganze Wand" */
-  targetLabel: string;
+  /** e.g. "Monitor 1" or "Ganze Wand"; null: placed automatically by format */
+  targetLabel: string | null;
   assets: Asset[];
   uploadQueue: UploadQueue;
   onUploadFiles: (files: FileList | File[]) => void;
@@ -231,15 +231,19 @@ export function MobileMediaSheet({
     <MobileBottomSheet
       open={open}
       onOpenChange={onOpenChange}
-      title={`Medium für ${targetLabel}`}
-      subtitle="Tippe auf ein Medium zum Platzieren"
+      title={targetLabel === null ? 'Medium hinzufügen' : `Medium für ${targetLabel}`}
+      subtitle={
+        targetLabel === null
+          ? 'Wird passend zum Format platziert'
+          : 'Tippe auf ein Medium zum Platzieren'
+      }
     >
       <div className="flex flex-col gap-4">
         <input
           ref={fileInputRef}
           type="file"
           multiple
-          accept="image/jpeg,image/png,image/webp,video/*"
+          accept="image/jpeg,image/png,image/webp,image/gif,video/*"
           className="hidden"
           tabIndex={-1}
           aria-hidden="true"
@@ -253,6 +257,9 @@ export function MobileMediaSheet({
           <Upload className="size-4" aria-hidden="true" />
           Foto oder Video wählen
         </button>
+        <p className="-mt-2 text-center text-[12px] leading-snug text-zinc-400">
+          JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren
+        </p>
 
         {visibleQueueItems.length > 0 && (
           <section className="flex flex-col gap-2" aria-label="Uploads">

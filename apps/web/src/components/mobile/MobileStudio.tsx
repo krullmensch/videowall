@@ -5,15 +5,19 @@ import type { StudioController } from '../../hooks/useStudioController';
 import type { UploadQueue } from '../../hooks/useUploadQueue';
 import { usePlaybackClock, type PlaybackClock } from '../../hooks/usePlaybackClock';
 import {
+  collapseSyncGroup,
   deleteClip,
-  isPortraitAsset,
+  isPortraitOnWallCropped,
   isSyncGroup,
+  lengthEditClipIds,
   moveClip,
-  placeAssets,
   replaceWithSync,
+  setVideoInPunktTogether,
   setVideoLoops,
+  shortenVideoTo,
+  smartPlaceAssets,
   switchClipBereich,
-  trimImageClip,
+  trimClipsTogether,
   updateClip,
 } from '../../lib/timelineOps';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -65,6 +69,7 @@ const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
 /** Same distance the timeline uses for its drop preview (s). */
 const MOVE_MAX_DISTANCE = 2;
 const PORTRAIT_WALL_TOAST = 'Hochformat passt genau auf einen Bildschirm';
+const AUTO_SYNC_TOAST = 'Hochformat läuft auf allen 3 Monitoren';
 
 function targetLabel(target: PlacementTarget): string {
   if (target === 'alle') return 'Ganze Wand';
@@ -87,10 +92,6 @@ function clipOnFocus(active: ActiveClips, focus: Focus): Clip | null {
   if (active.alle) return active.alle;
   if (focus === 'all') return active[1] ?? active[2] ?? active[3];
   return active[focus];
-}
-
-function isPortraitImage(asset: Asset | undefined): asset is Asset {
-  return Boolean(asset && asset.typ === 'bild' && isPortraitAsset(asset));
 }
 
 /** Seeks into `clip` unless the playhead already shows it. */
@@ -117,12 +118,17 @@ export function MobileStudio({
 
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [target, setTarget] = useState<PlacementTarget>(1);
+  /** The user picked `target`; until then new media are placed by their format. */
+  const [targetExplicit, setTargetExplicit] = useState(false);
   const [focus, setFocus] = useState<Focus>(1);
   const lastMonitorRef = useRef<1 | 2 | 3>(1);
   const [panMode, setPanMode] = useState(false);
   const [activeSheet, setActiveSheet] = useState<SheetId | null>(null);
 
   const tourActive = Boolean(tutorial?.active);
+  // Toast buttons can outlive the render they were created in, e.g. when the tour starts meanwhile.
+  const tourActiveRef = useRef(tourActive);
+  tourActiveRef.current = tourActive;
   const tourStepIndex = tutorial?.stepIndex ?? 0;
   const shownActiveSheet = tourActive ? null : activeSheet;
 
@@ -233,6 +239,11 @@ export function MobileStudio({
     }
   }, [selectedClipId, selectedClip]);
 
+  const chooseTarget = useCallback((next: PlacementTarget) => {
+    setTarget(next);
+    setTargetExplicit(true);
+  }, []);
+
   const applyFocus = useCallback((next: Focus) => {
     setFocus(next);
     if (next !== 'all') lastMonitorRef.current = next;
@@ -255,13 +266,16 @@ export function MobileStudio({
 
   const handleSelectClip = (clipId: string | null) => {
     if (tourActive) return;
-    selectClip(clipId ? (timelineRef.current.clips.find((c) => c.id === clipId) ?? null) : null);
+    const clip = clipId ? (timelineRef.current.clips.find((c) => c.id === clipId) ?? null) : null;
+    selectClip(clip);
+    // Tapping a clip on another monitor switches the monitor, like tapping the monitor itself.
+    if (clip && clip.bereich !== 'alle' && clip.bereich !== focus) chooseTarget(clip.bereich);
   };
 
   const handleRequestFocus = (next: Focus) => {
     if (tourActive) return;
     applyFocus(next);
-    if (next !== 'all') setTarget(next);
+    if (next !== 'all' && next !== focus) chooseTarget(next);
   };
 
   const handleToggleGesamt = () => {
@@ -286,6 +300,7 @@ export function MobileStudio({
 
   // --- placement -------------------------------------------------------------------------------------
   const syncFromWallClip = (clipId: string) => {
+    if (tourActiveRef.current) return;
     const clip = timelineRef.current.clips.find((c) => c.id === clipId);
     const asset = clip ? assetByIdRef.current.get(clip.assetId) : undefined;
     if (!clip || clip.bereich !== 'alle' || !asset) return;
@@ -297,7 +312,7 @@ export function MobileStudio({
     });
     const first = next.clips.find((c) => c.id === placed[0]) ?? null;
     selectClip(first, false);
-    setTarget('sync');
+    chooseTarget('sync');
     if (first) revealClip(clock, next, first);
   };
 
@@ -311,7 +326,8 @@ export function MobileStudio({
         {
           label: 'Weitere Medien wählen',
           onClick: () => {
-            setTarget(1);
+            if (tourActiveRef.current) return;
+            chooseTarget(1);
             applyFocus(1);
             clock.pause();
             setActiveSheet('media');
@@ -321,19 +337,54 @@ export function MobileStudio({
     });
   };
 
-  /** Places assets at the playhead on the current target and selects the first new clip. */
+  /** Undoes an automatic 1·2·3 placement down to its Monitor 1 clip. */
+  const keepOnlyMonitor1 = (clipId: string) => {
+    if (tourActiveRef.current) return;
+    if (!timelineRef.current.clips.some((c) => c.id === clipId)) return;
+    const next = commitTimeline((t) => collapseSyncGroup(t, clipId));
+    selectClip(next.clips.find((c) => c.id === clipId) ?? null, false);
+    chooseTarget(1);
+  };
+
+  /** One portrait went to 1·2·3 on its own accord: say so and offer the way back. */
+  const showAutoSyncToast = (clipId: string) => {
+    showToast({
+      id: 'mobile-auto-sync',
+      title: AUTO_SYNC_TOAST,
+      durationMs: 9000,
+      actions: [
+        { label: 'Nur Monitor 1', onClick: () => keepOnlyMonitor1(clipId) },
+        {
+          label: 'Layout ändern',
+          onClick: () => {
+            if (tourActiveRef.current) return;
+            const clip = timelineRef.current.clips.find((c) => c.id === clipId);
+            if (!clip) return;
+            selectClip(clip, false);
+            clock.pause();
+            setActiveSheet('layout');
+          },
+        },
+      ],
+    });
+  };
+
+  /** Places assets at the playhead (chosen target or automatic layout) and selects the first new clip. */
   const placeAndSelect = (assets: Asset[], at: number) => {
     let placed: string[] = [];
+    let chosen: PlacementTarget = target;
     const next = commitTimeline((t) => {
-      const result = placeAssets(t, assets, target, at);
+      const result = smartPlaceAssets(t, assets, at, { explicitTarget: targetExplicit ? target : null });
       placed = result.placedClipIds;
+      chosen = result.chosenTarget;
       return result.timeline;
     });
     const first = next.clips.find((c) => c.id === placed[0]);
     if (!first) return;
     selectClip(first, false);
     revealClip(clock, next, first);
-    if (target === 'alle' && isPortraitImage(assetById.get(first.assetId))) showPortraitWallToast(first.id);
+    if (!targetExplicit && chosen === 'sync') showAutoSyncToast(first.id);
+    else if (isPortraitOnWallCropped(first, assetById.get(first.assetId))) showPortraitWallToast(first.id);
   };
 
   const handleSelectAsset = (asset: Asset) => {
@@ -345,7 +396,7 @@ export function MobileStudio({
     uploadQueue,
     assetById,
     paused: tourActive,
-    target,
+    target: targetExplicit ? target : null,
     clock,
     commitTimeline,
     onPlaced: (clip, timeline, isFirstOfBatch) => {
@@ -354,6 +405,7 @@ export function MobileStudio({
       revealClip(clock, timeline, clip);
     },
     onPortraitWall: showPortraitWallToast,
+    onAutoSync: showAutoSyncToast,
   });
 
   const handleDeleteAsset = async (assetId: string): Promise<boolean> => {
@@ -367,17 +419,54 @@ export function MobileStudio({
   // --- timeline edits ----------------------------------------------------------------------------------
   const handleMoveClip = (clipId: string, desiredStart: number, bereich: ClipBereich) => {
     if (tourActive) return;
+    const before = timelineRef.current.clips.find((c) => c.id === clipId);
     const next = commitTimeline((t) => moveClip(t, clipId, desiredStart, bereich, MOVE_MAX_DISTANCE));
     const moved = next.clips.find((c) => c.id === clipId);
     if (moved && clipId === selectedClipId) {
       applyFocus(focusForBereich(moved.bereich));
-      setTarget(moved.bereich);
+      if (moved.bereich !== before?.bereich) chooseTarget(moved.bereich);
+      else setTarget(moved.bereich);
     }
   };
 
-  const handleTrimImage = (clipId: string, edge: 'start' | 'end', t: number) => {
+  /** Length edit of a clip; an intact Synchron group stays in sync (all three clips change). */
+  const editLength = (clipId: string, edit: (t: Timeline, ids: string[], asset: Asset | undefined) => Timeline) =>
+    commitTimeline((t) => {
+      const clip = t.clips.find((c) => c.id === clipId);
+      if (!clip) return t;
+      return edit(t, lengthEditClipIds(t.clips, clip), assetByIdRef.current.get(clip.assetId));
+    });
+
+  const handleTrimClip = (clipId: string, edge: 'start' | 'end', t: number) => {
     if (tourActive) return;
-    commitTimeline((tl) => trimImageClip(tl, clipId, edge, t));
+    editLength(clipId, (tl, ids, asset) => trimClipsTogether(tl, ids, asset, edge, t));
+  };
+
+  const handleSetDauer = (clipId: string, dauer: number) => {
+    if (tourActive) return;
+    const clip = timelineRef.current.clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    const next = editLength(clipId, (tl, ids, asset) =>
+      trimClipsTogether(tl, ids, asset, 'end', clip.start + dauer),
+    );
+    const after = next.clips.find((c) => c.id === clipId);
+    if (after && dauer > clip.dauer && after.dauer < dauer - 0.002) {
+      showToast({ id: 'mobile-length-blocked', title: 'Länger geht nicht: Danach folgt ein anderer Clip', durationMs: 3000 });
+    }
+  };
+
+  const handleSetInPunkt = (clipId: string, inPunkt: number) => {
+    if (tourActive) return;
+    editLength(clipId, (tl, ids, asset) =>
+      asset ? setVideoInPunktTogether(tl, ids, asset, inPunkt) : tl,
+    );
+  };
+
+  const handleShortenVideo = (clipId: string, maxSec: number) => {
+    if (tourActive) return;
+    editLength(clipId, (tl, ids, asset) =>
+      asset ? ids.reduce((acc, id) => shortenVideoTo(acc, id, asset, maxSec), tl) : tl,
+    );
   };
 
   const handleDeleteClip = (clipId: string) => {
@@ -403,7 +492,16 @@ export function MobileStudio({
     if (!clip || !asset) return;
     const cycle = videoLoopCycleDuration(clip, asset);
     const before = timelineRef.current;
-    const next = commitTimeline((t) => setVideoLoops(t, clipId, asset, loops));
+    const next = commitTimeline((t) => {
+      let current = t;
+      for (const id of lengthEditClipIds(t.clips, clip)) {
+        const looped = setVideoLoops(current, id, asset, loops);
+        // One blocked monitor blocks the whole Synchron group.
+        if (looped === current) return t;
+        current = looped;
+      }
+      return current;
+    });
     // setVideoLoops only refuses a longer clip that would run into its neighbour.
     const wantedLonger = cycle !== null && loops * cycle > clip.dauer + 0.001;
     if (next === before && wantedLonger) {
@@ -414,12 +512,15 @@ export function MobileStudio({
   // --- layout sheet ------------------------------------------------------------------------------------
   const handleLayoutChoice = (choice: PlacementTarget) => {
     if (tourActive) return;
-    setTarget(choice);
+    chooseTarget(choice);
     if (!selectedClip || !selectedAsset) {
       if (choice !== 'sync') applyFocus(focusForBereich(choice));
       return;
     }
+    // The layout sheet treats a Synchron group as one: it is replaced, not left behind.
+    const isSync = isSyncGroup(timelineRef.current.clips, selectedClip);
     if (choice === 'sync') {
+      if (isSync) return;
       let placed: string[] = [];
       const next = commitTimeline((t) => {
         const result = replaceWithSync(t, selectedClip.id, selectedAsset);
@@ -428,16 +529,17 @@ export function MobileStudio({
       });
       const first = next.clips.find((c) => c.id === placed[0]) ?? null;
       selectClip(first, false);
-      setTarget('sync');
       if (first) revealClip(clock, next, first);
       return;
     }
-    const next = commitTimeline((t) => switchClipBereich(t, selectedClip.id, choice));
+    const next = commitTimeline((t) =>
+      switchClipBereich(isSync ? collapseSyncGroup(t, selectedClip.id) : t, selectedClip.id, choice),
+    );
     const switched = next.clips.find((c) => c.id === selectedClip.id);
     if (!switched) return;
     applyFocus(focusForBereich(switched.bereich));
     revealClip(clock, next, switched);
-    if (choice === 'alle' && isPortraitImage(selectedAsset)) showPortraitWallToast(switched.id);
+    if (isPortraitOnWallCropped(switched, selectedAsset)) showPortraitWallToast(switched.id);
   };
 
   const handleEnterPanMode = () => {
@@ -451,6 +553,7 @@ export function MobileStudio({
   const resetEditorState = () => {
     setSelectedClipId(null);
     setTarget(1);
+    setTargetExplicit(false);
     applyFocus(1);
     setPanMode(false);
   };
@@ -776,14 +879,14 @@ export function MobileStudio({
         selectedClipId={shownSelectedClip?.id ?? null}
         onSelectClip={handleSelectClip}
         onMoveClip={handleMoveClip}
-        onTrimImage={handleTrimImage}
+        onTrimImage={handleTrimClip}
         onDeleteClip={handleDeleteClip}
         readOnly={tourActive}
       />
       <MobileToolDock
         activeSheet={shownActiveSheet === 'help' ? null : shownActiveSheet}
         activeUploadCount={tourActive ? 0 : uploadQueue.activeCount}
-        layoutHint={demo ? (demoHasClip ? 'Wand' : '1') : layoutHint(target)}
+        layoutHint={demo ? (demoHasClip ? 'Wand' : '1') : targetExplicit ? layoutHint(target) : 'Auto'}
         canEdit={shownCanEdit}
         onOpenMedia={() => openSheet('media')}
         onOpenLayout={() => openSheet('layout')}
@@ -793,7 +896,7 @@ export function MobileStudio({
       <MobileMediaSheet
         open={!tourActive && activeSheet === 'media'}
         onOpenChange={sheetOpenChange('media')}
-        targetLabel={targetLabel(target)}
+        targetLabel={targetExplicit ? targetLabel(target) : null}
         assets={controller.assets}
         uploadQueue={uploadQueue}
         onUploadFiles={handleUploadFiles}
@@ -817,6 +920,9 @@ export function MobileStudio({
         asset={selectedAsset}
         onUpdateClip={handleUpdateClip}
         onSetLoops={handleSetLoops}
+        onSetDauer={handleSetDauer}
+        onSetInPunkt={handleSetInPunkt}
+        onShortenVideo={handleShortenVideo}
         onEnterPanMode={handleEnterPanMode}
         onOpenLayout={() => openSheet('layout')}
         onDeleteClip={handleDeleteClip}

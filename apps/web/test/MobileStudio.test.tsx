@@ -138,7 +138,7 @@ async function flushWithFakeTimers() {
 async function openMediaSheet() {
   const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: 'Medien' }));
-  return screen.findByRole('dialog', { name: /Medium für Monitor 1/ });
+  return screen.findByRole('dialog', { name: /Medium hinzufügen/ });
 }
 
 function getFileInput(): HTMLInputElement {
@@ -186,7 +186,7 @@ describe('MobileStudio', () => {
     expect(screen.queryByText('Schritt 1 von 5')).not.toBeInTheDocument();
   });
 
-  it('uploads a JPEG from the media sheet and assigns a valid Monitor 1 clip', async () => {
+  it('uploads a portrait JPEG without a chosen layout and places it on 1·2·3 with a way back to Monitor 1', async () => {
     vi.mocked(api.createBeitrag).mockResolvedValue({
       beitrag: makeDraft(),
       assets: [],
@@ -217,7 +217,7 @@ describe('MobileStudio', () => {
       ),
     );
 
-    // The uploaded asset appears in the media sheet and gets placed on Monitor 1.
+    // The uploaded asset appears in the media sheet and gets placed on all three monitors.
     expect(
       await screen.findByRole('button', { name: 'Foto „plakat.png“ platzieren' }),
     ).toBeInTheDocument();
@@ -225,16 +225,23 @@ describe('MobileStudio', () => {
       expect(document.querySelector('button[aria-label="Monitor 1"] img')).not.toBeNull();
     });
 
-    // Autosave (debounced) PATCHes the new timeline with a monitor clip.
+    // Autosave (debounced) PATCHes the new timeline with one clip per monitor.
     await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
-    const body = vi.mocked(api.updateBeitrag).mock.calls[0]![1] as UpdateBeitragRequest;
-    expect(body.timeline?.clips).toHaveLength(1);
-    expect(body.timeline?.clips[0]).toMatchObject({
-      assetId: SAMPLE_ASSET.id,
-      bereich: 1,
-      projektion: 'monitor',
-      dauer: MOBILE_IMAGE_DURATION,
-    });
+    const clips = () => (vi.mocked(api.updateBeitrag).mock.calls.at(-1)![1] as UpdateBeitragRequest).timeline!.clips;
+    expect(clips().map((c) => c.bereich)).toEqual([1, 2, 3]);
+    for (const clip of clips()) {
+      expect(clip).toMatchObject({
+        assetId: SAMPLE_ASSET.id,
+        projektion: 'monitor',
+        start: 0,
+        dauer: MOBILE_IMAGE_DURATION,
+      });
+    }
+
+    const toast = (await screen.findByText('Hochformat läuft auf allen 3 Monitoren')).closest('[role="status"]') as HTMLElement;
+    expect(within(toast).getByRole('button', { name: 'Layout ändern', hidden: true })).toBeInTheDocument();
+    fireEvent.click(within(toast).getByRole('button', { name: 'Nur Monitor 1', hidden: true }));
+    await waitFor(() => expect(clips().map((c) => c.bereich)).toEqual([1]), { timeout: 3000 });
   });
 
   it('places a retried upload on the originally chosen monitor', async () => {
@@ -247,14 +254,16 @@ describe('MobileStudio', () => {
 
     const user = userEvent.setup();
     renderAt('/');
-    await openMediaSheet();
+    await user.click(screen.getByRole('button', { name: 'Monitor 2' }));
+    await user.click(screen.getByRole('button', { name: 'Medien' }));
+    await screen.findByRole('dialog', { name: /Medium für Monitor 2/ });
     await user.upload(getFileInput(), new File(['jpegdata'], 'foto.jpg', { type: 'image/jpeg' }));
     await user.click(await screen.findByRole('button', { name: 'Erneut versuchen' }));
 
     await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 4000 });
     const body = vi.mocked(api.updateBeitrag).mock.calls[0]![1] as UpdateBeitragRequest;
     expect(body.timeline?.clips).toHaveLength(1);
-    expect(body.timeline?.clips[0]).toMatchObject({ assetId: SAMPLE_ASSET.id, bereich: 1 });
+    expect(body.timeline?.clips[0]).toMatchObject({ assetId: SAMPLE_ASSET.id, bereich: 2 });
   });
 
   it('rejects HEIC files with the German error message and never calls uploadAssetWithTus', async () => {
@@ -557,7 +566,7 @@ describe('MobileStudio', () => {
       expect(JSON.stringify(body.timeline)).toBe(JSON.stringify(desktopTimeline));
     });
 
-    it('places two uploaded images with target 1 on tracks 1 and 2 at the playhead', async () => {
+    it('places two uploaded portraits side by side on tracks 1 and 2 at the playhead', async () => {
       const second: Asset = { ...SAMPLE_ASSET, id: 'asset-2', originalName: 'zweit.png' };
       vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: makeDraft(), assets: [] } as BeitragDetailResponse);
       vi.mocked(api.uploadAssetWithTus)
@@ -584,6 +593,103 @@ describe('MobileStudio', () => {
       const clips = lastPatchedClips();
       expect(clips.find((c) => c.assetId === SAMPLE_ASSET.id)).toMatchObject({ bereich: 1, start: 0, dauer: MOBILE_IMAGE_DURATION });
       expect(clips.find((c) => c.assetId === second.id)).toMatchObject({ bereich: 2, start: 0, dauer: MOBILE_IMAGE_DURATION });
+    });
+
+    describe('edits while the next file of the batch is still uploading', () => {
+      const wallVideo = (id: string, dauer: number): Asset => ({
+        ...SAMPLE_ASSET,
+        id,
+        originalName: `${id}.mp4`,
+        typ: 'video',
+        mimeType: 'video/mp4',
+        breite: 1920,
+        hoehe: 1080,
+        dauer,
+      });
+      const v1 = wallVideo('v1', 120);
+      const v2 = wallVideo('v2', 30);
+
+      it.each([
+        ['automatic', 'shortened', 45],
+        ['automatic', 'deleted', 0],
+        ['wall', 'shortened', 45],
+        ['wall', 'deleted', 0],
+      ] as const)('%s layout: video 2 follows a %s video 1 at %i s', async (layoutMode, change, expectedStart) => {
+        const secondUpload = deferred<string>();
+        const detail = (assets: Asset[]) => ({ beitrag: makeDraft(), assets }) as BeitragDetailResponse;
+        vi.mocked(api.createBeitrag).mockResolvedValue(detail([]));
+        vi.mocked(api.uploadAssetWithTus)
+          .mockReturnValueOnce({ promise: Promise.resolve(v1.id), abort: vi.fn() })
+          .mockReturnValueOnce({ promise: secondUpload.promise, abort: vi.fn() });
+        vi.mocked(api.getBeitrag).mockResolvedValue(detail([v1]));
+        vi.mocked(api.updateBeitrag).mockResolvedValue(detail([v1]));
+
+        const user = userEvent.setup();
+        renderAt('/');
+        if (layoutMode === 'wall') {
+          await user.click(await screen.findByRole('button', { name: /Layout/ }));
+          await user.click(await screen.findByRole('button', { name: /Ganze Wand \(alle 3\)/ }));
+          await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        }
+        await user.click(await screen.findByRole('button', { name: 'Medien' }));
+        await screen.findByRole('dialog', { name: /Medium/ });
+        await user.upload(getFileInput(), [
+          new File(['a'], 'v1.mp4', { type: 'video/mp4' }),
+          new File(['b'], 'v2.mp4', { type: 'video/mp4' }),
+        ]);
+        await waitFor(() => expect(document.querySelectorAll('[data-clip-id]')).toHaveLength(1));
+        await user.keyboard('{Escape}');
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+        if (change === 'shortened') {
+          await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+          await user.click(await screen.findByRole('button', { name: 'Auf 45 s kürzen' }));
+        } else {
+          await user.click(screen.getByRole('button', { name: 'Clip löschen' }));
+          expect(document.querySelectorAll('[data-clip-id]')).toHaveLength(0);
+        }
+
+        vi.mocked(api.getBeitrag).mockResolvedValue(detail([v1, v2]));
+        await act(async () => secondUpload.resolve(v2.id));
+        await waitFor(() => expect(lastPatchedClips().some((c) => c.assetId === v2.id)).toBe(true), { timeout: 4000 });
+        expect(lastPatchedClips().find((c) => c.assetId === v2.id)).toMatchObject({ bereich: 'alle', start: expectedStart });
+      });
+    });
+
+    it.each([
+      ['Nur Monitor 1', false],
+      ['Layout ändern', false],
+      ['Synchron auf 1·2·3', true],
+      ['Weitere Medien wählen', true],
+    ])('ignores the toast button „%s“ while the tutorial runs', async (label, onWall) => {
+      localStorage.setItem(MOBILE_DRAFT_STORAGE_KEY, 'b-1');
+      const detail = { beitrag: makeDraft(), assets: [SAMPLE_ASSET] } as BeitragDetailResponse;
+      vi.mocked(api.getBeitrag).mockResolvedValue(detail);
+      vi.mocked(api.updateBeitrag).mockResolvedValue(detail);
+      const clipIds = () => [...document.querySelectorAll('[data-clip-id]')].map((el) => el.getAttribute('data-clip-id'));
+
+      const user = userEvent.setup();
+      renderAt('/');
+      await screen.findByRole('button', { name: 'Medien' });
+      if (onWall) {
+        await user.click(screen.getByRole('button', { name: /Layout/ }));
+        await user.click(await screen.findByRole('button', { name: /Ganze Wand \(alle 3\)/ }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      }
+      await user.click(screen.getByRole('button', { name: 'Medien' }));
+      await user.click(await screen.findByRole('button', { name: 'Foto „plakat.png“ platzieren' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      const before = clipIds();
+      expect(before).toHaveLength(onWall ? 1 : 3);
+
+      const action = await screen.findByRole('button', { name: label });
+      await user.click(screen.getByRole('button', { name: 'Tutorial starten' }));
+      await screen.findByRole('dialog', { name: /Medien hochladen/ });
+      fireEvent.click(action);
+      await user.click(screen.getByRole('button', { name: 'Überspringen', hidden: true }));
+
+      await waitFor(() => expect(clipIds()).toEqual(before));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
     it('removes a clip with ✕ and undo restores it', async () => {
@@ -729,7 +835,7 @@ describe('MobileStudio', () => {
       const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
 
       expect(within(dialog).getByText('Monitor 1 · plakat.png')).toBeInTheDocument();
-      expect(within(dialog).getByText('10,0 s')).toBeInTheDocument();
+      expect(within(dialog).getByText('15,0 s')).toBeInTheDocument();
       expect(within(dialog).getByText('Länge per Griffe in der Timeline')).toBeInTheDocument();
       expect(within(dialog).queryByRole('slider')).not.toBeInTheDocument();
       expect(within(dialog).queryByRole('button', { name: 'Mehr Loops' })).not.toBeInTheDocument();
@@ -749,10 +855,10 @@ describe('MobileStudio', () => {
           version: 1,
           clips: [
             { ...SAMPLE_CLIP, id: 'm2', bereich: 2 },
-            { ...SAMPLE_CLIP, id: 'w', bereich: 'alle', projektion: 'wand', start: 10 },
+            { ...SAMPLE_CLIP, id: 'w', bereich: 'alle', projektion: 'wand', start: MOBILE_IMAGE_DURATION },
           ],
         },
-        dauer: 20,
+        dauer: 2 * MOBILE_IMAGE_DURATION,
       });
       vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: draft, assets: [SAMPLE_ASSET] } as BeitragDetailResponse);
 
@@ -805,6 +911,86 @@ describe('MobileStudio', () => {
       // The placement target stays Synchron for the next medium.
       await user.click(screen.getByRole('button', { name: 'Medien' }));
       expect(await screen.findByRole('dialog', { name: /Medium für Monitor 1·2·3 \(synchron\)/ })).toBeInTheDocument();
+    });
+
+    const portraitVideo: Asset = {
+      ...SAMPLE_ASSET,
+      id: 'video-1',
+      originalName: 'clip.mp4',
+      typ: 'video',
+      mimeType: 'video/mp4',
+      dauer: 90,
+    };
+
+    it('also warns when a portrait video is put on the whole wall', async () => {
+      const videoClip: Clip = { ...SAMPLE_CLIP, id: 'v-1', assetId: portraitVideo.id, dauer: 90, inPunkt: 0 };
+      const detail = {
+        beitrag: makeDraft({ timeline: { version: 1, clips: [videoClip] }, dauer: 90 }),
+        assets: [portraitVideo],
+      } as BeitragDetailResponse;
+      vi.mocked(api.getBeitrag).mockResolvedValue(detail);
+      vi.mocked(api.updateBeitrag).mockResolvedValue(detail);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('v-1'));
+      await user.click(screen.getByRole('button', { name: /Layout/ }));
+      const layout = await screen.findByRole('dialog', { name: /Layout/ });
+      await user.click(within(layout).getByRole('button', { name: /Ganze Wand \(alle 3\)/ }));
+      expect(await screen.findByText('Hochformat passt genau auf einen Bildschirm')).toBeInTheDocument();
+    });
+
+    it('cuts a synchronous video on all monitors from the edit sheet', async () => {
+      const clips = ([1, 2, 3] as const).map(
+        (slot): Clip => ({ ...SAMPLE_CLIP, id: `s-${slot}`, assetId: portraitVideo.id, bereich: slot, dauer: 90, inPunkt: 0 }),
+      );
+      const detail = {
+        beitrag: makeDraft({ timeline: { version: 1, clips }, dauer: 90 }),
+        assets: [portraitVideo],
+      } as BeitragDetailResponse;
+      vi.mocked(api.getBeitrag).mockResolvedValue(detail);
+      vi.mocked(api.updateBeitrag).mockResolvedValue(detail);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('s-1'));
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
+      expect(within(dialog).getByRole('button', { name: 'Startpunkt −1 s' })).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Startpunkt +5 s' })).toHaveClass('min-h-[44px]');
+
+      await user.click(within(dialog).getByRole('button', { name: 'Startpunkt +5 s' }));
+      expect(within(dialog).getByText('5,0 s von 90,0 s')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Auf 45 s kürzen' }));
+      expect(within(dialog).queryByRole('button', { name: 'Auf 45 s kürzen' })).not.toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Dauer −5 s' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Dauer +1 s' }));
+
+      await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
+      expect(lastPatchedClips().map((c) => [c.bereich, c.start, c.inPunkt, c.dauer])).toEqual([
+        [1, 0, 5, 41],
+        [2, 0, 5, 41],
+        [3, 0, 5, 41],
+      ]);
+    });
+
+    it('turns a whole Synchron group into one wall clip via Layout', async () => {
+      const clips = ([1, 2, 3] as const).map((slot) => ({ ...SAMPLE_CLIP, id: `s-${slot}`, bereich: slot }));
+      const detail = { beitrag: makeDraft({ timeline: { version: 1, clips } }), assets: [SAMPLE_ASSET] } as BeitragDetailResponse;
+      vi.mocked(api.getBeitrag).mockResolvedValue(detail);
+      vi.mocked(api.updateBeitrag).mockResolvedValue(detail);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('s-2'));
+      await user.click(screen.getByRole('button', { name: /Layout/ }));
+      const layout = await screen.findByRole('dialog', { name: /Layout/ });
+      await user.click(within(layout).getByRole('button', { name: /Ganze Wand \(alle 3\)/ }));
+      await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
+      expect(lastPatchedClips().map((c) => [c.id, c.bereich, c.start])).toEqual([['s-2', 'alle', 0]]);
     });
 
     it('highlights Synchron in Layout for a clip of a 1·2·3 group', async () => {
@@ -863,7 +1049,7 @@ describe('MobileStudio', () => {
       await user.click(screen.getByRole('button', { name: 'Abspielen' }));
       expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Medien' }));
-      await screen.findByRole('dialog', { name: /Medium für/ });
+      await screen.findByRole('dialog', { name: /Medium hinzufügen/ });
       expect(screen.queryByRole('button', { name: 'Pause', hidden: true })).not.toBeInTheDocument();
     });
 

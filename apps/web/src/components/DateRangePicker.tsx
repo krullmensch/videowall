@@ -1,5 +1,6 @@
 import { Calendar, NavArrowLeft, NavArrowRight } from 'iconoir-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { localIsoDate } from '@videowand/shared';
 import { cn, ui } from '../lib/ui';
 
 export interface DateRangePickerProps {
@@ -13,6 +14,8 @@ export interface DateRangePickerProps {
   label?: string;
   compact?: boolean;
   popoverAlign?: 'start' | 'end';
+  /** Marks an end date before today as an error (the change is still reported via `onChange`). */
+  disallowPastEnd?: boolean;
 }
 
 const MONTHS = [
@@ -33,6 +36,7 @@ const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
 const MSG_INVALID = 'Bitte gültiges Datum im Format TT.MM.JJJJ eingeben.';
 const MSG_ORDER = 'Enddatum darf nicht vor dem Anfangsdatum liegen.';
+const MSG_PAST_END = 'Das Enddatum liegt in der Vergangenheit – der Beitrag würde nie abgespielt.';
 
 // ── lokale Datums-Helfer (kalendarisch validiert, ohne Zeitzonen-Drift) ──────
 
@@ -61,18 +65,13 @@ function parseDate(text: string): string | null {
   return null;
 }
 
-function todayIso(): string {
-  const n = new Date();
-  return `${pad(n.getFullYear(), 4)}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`;
-}
-
 interface ViewMonth {
   y: number;
   m: number; // 0-11
 }
 
 function viewFor(iso: string): ViewMonth {
-  const p = parseDate(iso) ?? todayIso();
+  const p = parseDate(iso) ?? localIsoDate();
   return { y: Number(p.slice(0, 4)), m: Number(p.slice(5, 7)) - 1 };
 }
 
@@ -87,6 +86,7 @@ export function DateRangePicker({
   label,
   compact = false,
   popoverAlign = 'start',
+  disallowPastEnd = false,
 }: DateRangePickerProps) {
   const uid = useId();
   const errorId = `${uid}-error`;
@@ -107,20 +107,39 @@ export function DateRangePicker({
   useEffect(() => {
     setVonText((t) => (parseDate(t) === (von || null) ? t : formatDe(von)));
     if (!von) setTextError((e) => (e === 'von' ? null : e));
+    // A start date typed while the calendar waits for the end date moves the anchor along.
+    if (von) setAnchor((a) => (a ? von : a));
   }, [von]);
   useEffect(() => {
     setBisText((t) => (parseDate(t) === (bis || null) ? t : formatDe(bis)));
     if (!bis) setTextError((e) => (e === 'bis' ? null : e));
   }, [bis]);
 
-  const openCalendar = useCallback(() => {
-    if (disabled || open) return;
-    setView(viewFor(von || bis));
-    setPhase('start');
-    setAnchor('');
-    setHover('');
-    setOpen(true);
-  }, [disabled, open, von, bis]);
+  /** Opened from the end date field with a start date set, the first click picks the end date. */
+  const openCalendar = useCallback(
+    (forField?: Field) => {
+      if (disabled) return;
+      const pickEnd = forField === 'bis' && von !== '';
+      if (open) {
+        // Already open: moving to the other field switches what the next click picks.
+        if (pickEnd && phase === 'start') {
+          setPhase('end');
+          setAnchor(von);
+          setHover('');
+        } else if (forField === 'von' && phase === 'end') {
+          setPhase('start');
+          setHover('');
+        }
+        return;
+      }
+      setView(viewFor(pickEnd ? bis || von : von || bis));
+      setPhase(pickEnd ? 'end' : 'start');
+      setAnchor(pickEnd ? von : '');
+      setHover('');
+      setOpen(true);
+    },
+    [disabled, open, phase, von, bis],
+  );
 
   const closeCalendar = useCallback(() => {
     setOpen(false);
@@ -194,8 +213,8 @@ export function DateRangePicker({
 
   // ── Kalender-Zustand ─────────────────────────────────────────────────────────
   const effVon = phase === 'end' ? anchor : von;
-  const effBis = phase === 'end' ? '' : bis;
-  const today = useMemo(() => todayIso(), []);
+  const effBis = bis;
+  const today = useMemo(() => localIsoDate(), []);
 
   const cells = useMemo(() => {
     const lead = (new Date(Date.UTC(view.y, view.m, 1)).getUTCDay() + 6) % 7; // Montag zuerst
@@ -208,7 +227,7 @@ export function DateRangePicker({
   let rangeLo = '';
   let rangeHi = '';
   if (phase === 'end' && anchor) {
-    const other = hover || anchor;
+    const other = hover || bis || anchor;
     [rangeLo, rangeHi] = anchor <= other ? [anchor, other] : [other, anchor];
   } else if (effVon && effBis && effVon <= effBis) {
     [rangeLo, rangeHi] = [effVon, effBis];
@@ -244,8 +263,9 @@ export function DateRangePicker({
   };
 
   const rangeInverted = Boolean(von && bis && bis < von);
-  const errorMsg = textError ? MSG_INVALID : rangeInverted ? MSG_ORDER : '';
-  const bisInvalid = textError === 'bis' || (!textError && rangeInverted);
+  const endInPast = disallowPastEnd && Boolean(bis) && bis < localIsoDate();
+  const errorMsg = textError ? MSG_INVALID : rangeInverted ? MSG_ORDER : endInPast ? MSG_PAST_END : '';
+  const bisInvalid = textError === 'bis' || (!textError && (rangeInverted || endInPast));
 
   const inputClass = cn(compact ? ui.inputSm : cn(ui.input, 'font-mono text-[12px] tabular-nums'), 'min-w-0');
   const vonId = idPrefix ? `${idPrefix}-von` : undefined;
@@ -268,8 +288,8 @@ export function DateRangePicker({
           aria-describedby={errorMsg ? errorId : undefined}
           className={inputClass}
           onChange={(e) => handleTyping('von', e.target.value)}
-          onFocus={openCalendar}
-          onClick={openCalendar}
+          onFocus={() => openCalendar('von')}
+          onClick={() => openCalendar('von')}
           onBlur={(e) => commit('von', e.target.value)}
           onKeyDown={keyHandler('von')}
         />
@@ -289,8 +309,8 @@ export function DateRangePicker({
           aria-describedby={errorMsg ? errorId : undefined}
           className={inputClass}
           onChange={(e) => handleTyping('bis', e.target.value)}
-          onFocus={openCalendar}
-          onClick={openCalendar}
+          onFocus={() => openCalendar('bis')}
+          onClick={() => openCalendar('bis')}
           onBlur={(e) => commit('bis', e.target.value)}
           onKeyDown={keyHandler('bis')}
         />

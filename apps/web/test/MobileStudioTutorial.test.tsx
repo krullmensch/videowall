@@ -444,7 +444,7 @@ describe('MobileStudio tutorial', () => {
 
     // Start upload in the Media sheet, then close it and open the tutorial before upload finishes.
     await user.click(screen.getByRole('button', { name: 'Medien' }));
-    await screen.findByRole('dialog', { name: /Medium für Monitor 1/ });
+    await screen.findByRole('dialog', { name: /Medium hinzufügen/ });
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     await user.upload(fileInput, new File(['jpegdata'], 'foto.jpg', { type: 'image/jpeg' }));
     await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1));
@@ -464,7 +464,7 @@ describe('MobileStudio tutorial', () => {
     expect(api.updateBeitrag).not.toHaveBeenCalled();
     expect(document.querySelector('button[aria-label="Monitor 1"] img')).toBeNull();
 
-    // Closing the tour places the pending asset cleanly onto Monitor 1.
+    // Closing the tour places the pending asset cleanly (portrait: on 1·2·3).
     await user.click(dialogButton('Überspringen'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await waitFor(() => {

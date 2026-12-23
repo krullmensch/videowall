@@ -2,7 +2,7 @@ import type { MediaPrompt } from '../hooks/useDesktopTimelineActions';
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Asset } from '@videowand/shared';
-import { Check, Trash, Upload, WarningTriangle } from 'iconoir-react';
+import { Check, Plus, Trash, Upload, WarningTriangle } from 'iconoir-react';
 import type { UploadQueue, UploadQueueItem } from '../hooks/useUploadQueue';
 import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
 import { fileTypeLabel } from '../lib/browserPlayback';
@@ -18,6 +18,7 @@ import {
 import { cn, ui } from '../lib/ui';
 import { AssetThumbnail, DragThumbnailOverlay } from './DragThumbnailOverlay';
 import { PreviewProgressBar } from './PreviewProgressBar';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { showToast } from './ui/Toaster';
 
 let conversionToastShown = false;
@@ -37,6 +38,10 @@ export interface MediaLibraryProps {
   selectedAssetIds: string[];
   onToggleSelect: (id: string) => void;
   onDeleteAsset?: (assetId: string) => Promise<void>;
+  /** „Auf Wand legen“ je Medium; ohne Handler gibt es den Button nicht. */
+  onQuickInsert?: (asset: Asset) => void;
+  /** Nimmt gewählte Dateien statt der Warteschlange entgegen (z. B. für Auto-Placement). */
+  onUploadFiles?: (files: File[]) => void;
   readOnly?: boolean;
   /** Hinweis samt Hervorhebung, z. B. wenn beim Einfügen nichts angehakt ist. */
   prompt?: MediaPrompt | null;
@@ -183,11 +188,14 @@ export function MediaLibrary({
   selectedAssetIds,
   onToggleSelect,
   onDeleteAsset,
+  onQuickInsert,
+  onUploadFiles,
   readOnly = false,
   prompt = null,
 }: MediaLibraryProps) {
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Asset | null>(null);
   const [pageDragActive, setPageDragActive] = useState(false);
   const dragDepthRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -208,7 +216,8 @@ export function MediaLibrary({
   const uploadFiles = (files: File[]) => {
     if (files.length === 0) return;
     setError(null);
-    void uploadQueue.enqueueFiles(files);
+    if (onUploadFiles) onUploadFiles(files);
+    else void uploadQueue.enqueueFiles(files);
   };
 
   const uploadFilesRef = useRef(uploadFiles);
@@ -322,10 +331,13 @@ export function MediaLibrary({
             <Upload className="size-4" aria-hidden="true" />
             Dateien auswählen
           </button>
+          <p className="text-[11px] leading-snug text-zinc-500 text-pretty">
+            JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren
+          </p>
           <input
             ref={inputRef}
             type="file"
-            accept="video/*,image/*"
+            accept="image/jpeg,image/png,image/webp,image/gif,video/*"
             multiple
             hidden
             aria-label="Dateien hochladen"
@@ -411,21 +423,32 @@ export function MediaLibrary({
                     </p>
                     <AssetPreviewState asset={asset} />
                   </div>
-                  {!readOnly && onDeleteAsset && (
-                    <button
-                      type="button"
-                      aria-label={`${asset.originalName} löschen`}
-                      title="Löschen"
-                      onClick={() => {
-                        setError(null);
-                        onDeleteAsset(asset.id).catch((e: unknown) =>
-                          setError(e instanceof Error ? e.message : 'Löschen fehlgeschlagen.'),
-                        );
-                      }}
-                      className={cn(ui.icon, 'text-zinc-500 hover:text-red-400')}
-                    >
-                      <Trash className="size-4" aria-hidden="true" />
-                    </button>
+                  {!readOnly && (onQuickInsert || onDeleteAsset) && (
+                    // Untereinander, damit der Dateiname in der schmalen Spalte lesbar bleibt.
+                    <div className="flex shrink-0 flex-col items-center">
+                      {onQuickInsert && (
+                        <button
+                          type="button"
+                          aria-label={`${asset.originalName} auf die Wand legen`}
+                          title="Auf Wand legen"
+                          onClick={() => onQuickInsert(asset)}
+                          className={cn(ui.icon, 'size-7 sm:size-7 text-zinc-300 hover:text-white')}
+                        >
+                          <Plus className="size-4" aria-hidden="true" />
+                        </button>
+                      )}
+                      {onDeleteAsset && (
+                        <button
+                          type="button"
+                          aria-label={`${asset.originalName} löschen`}
+                          title="Löschen"
+                          onClick={() => setPendingDelete(asset)}
+                          className={cn(ui.icon, 'size-7 sm:size-7 text-zinc-500 hover:text-red-400')}
+                        >
+                          <Trash className="size-4" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
                   )}
                 </li>
               );
@@ -435,6 +458,23 @@ export function MediaLibrary({
       </div>
 
       {!readOnly && <DragThumbnailOverlay />}
+
+      <ConfirmDialog
+        open={!readOnly && pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        title="Medium löschen?"
+        description="Clips mit diesem Medium werden aus der Timeline entfernt."
+        confirmLabel="Löschen"
+        onConfirm={() => {
+          const id = pendingDelete?.id;
+          setPendingDelete(null);
+          if (!id || !onDeleteAsset) return;
+          setError(null);
+          onDeleteAsset(id).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Löschen fehlgeschlagen.'));
+        }}
+      />
 
       {pageDragActive &&
         !readOnly &&

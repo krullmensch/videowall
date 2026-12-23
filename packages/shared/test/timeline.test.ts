@@ -146,10 +146,11 @@ describe('video loop helpers', () => {
 });
 
 describe('quick actions', () => {
-  it('createFullWallClip defaults to 30s for images and source duration for videos', () => {
+  it('createFullWallClip defaults to 15s for images and source duration for videos', () => {
     const cImg = createFullWallClip(imgA);
     expect(cImg.bereich).toBe('alle');
     expect(cImg.einpassung).toBe('füllen');
+    expect(DEFAULT_IMAGE_DURATION_SECONDS).toBe(15);
     expect(cImg.dauer).toBe(DEFAULT_IMAGE_DURATION_SECONDS);
 
     const cVid = createFullWallClip(vidA, 15);
@@ -164,9 +165,10 @@ describe('quick actions', () => {
     expect(clips.every((c) => c.start === 5 && c.dauer === 12.5 && c.projektion === 'monitor')).toBe(true);
   });
 
-  it('validates projektion and picks portrait fallback defaults', () => {
-    expect(defaultProjektionForAsset({ breite: 1920, hoehe: 1080 }, 1)).toBe('wand');
+  it('validates projektion and defaults to monitor on single tracks, wand on the whole wall', () => {
+    expect(defaultProjektionForAsset({ breite: 1920, hoehe: 1080 }, 1)).toBe('monitor');
     expect(defaultProjektionForAsset({ breite: 1080, hoehe: 1920 }, 1)).toBe('monitor');
+    expect(defaultProjektionForAsset({ breite: 1920, hoehe: 1080 }, 'alle')).toBe('wand');
     expect(defaultProjektionForAsset({ breite: 1080, hoehe: 1920 }, 'alle')).toBe('wand');
 
     const bad = {

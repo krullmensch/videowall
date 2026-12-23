@@ -6,6 +6,7 @@ import { INVALID_ABSPIELZEITRAUM_ERROR, type Asset, type Beitrag } from '@videow
 import * as api from '../src/api/client';
 import { App } from '../src/App';
 import { FakeEventSource } from './fakeEventSource';
+import { clearToasts } from '../src/components/ui/Toaster';
 
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
@@ -51,6 +52,7 @@ const DRAFT_BEITRAG: Beitrag = {
 describe('UploadPage & StatusPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearToasts();
     vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
   });
 
@@ -132,7 +134,7 @@ describe('UploadPage & StatusPage', () => {
     const file = new File(['pngdata'], 'plakat.png', { type: 'image/png' });
     await user.upload(fileInput, file);
 
-    await screen.findByText('plakat.png');
+    await screen.findByRole('checkbox', { name: 'plakat.png auswählen' });
     await user.click(screen.getByRole('checkbox', { name: 'plakat.png auswählen' }));
     await user.click(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i }));
     await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
@@ -157,25 +159,27 @@ describe('UploadPage & StatusPage', () => {
       document.querySelector('input[type="file"]') as HTMLInputElement,
       new File(['pngdata'], 'plakat.png', { type: 'image/png' }),
     );
-    await screen.findByText('plakat.png');
+    await screen.findByRole('checkbox', { name: 'plakat.png auswählen' });
     await user.click(screen.getByRole('checkbox', { name: 'plakat.png auswählen' }));
+    const clips = () => document.querySelectorAll('[data-clip-id]');
+    // Der Upload in die leere Timeline legt das Plakat selbst auf die ganze Wand.
+    await waitFor(() => expect(clips()).toHaveLength(1));
     for (const m of [1, 2, 3]) {
       await user.click(screen.getByRole('button', { name: `Clip zu „Monitor ${m}“ hinzufügen` }));
     }
-    const clips = () => document.querySelectorAll('[data-clip-id]');
-    expect(clips()).toHaveLength(3);
+    expect(clips()).toHaveLength(4);
     // Außerhalb des Zusammenführungsfensters der Undo-Historie.
     await new Promise((resolve) => setTimeout(resolve, 450));
 
     (document.activeElement as HTMLElement).blur();
     fireEvent.keyDown(window, { key: 'a', metaKey: true });
-    expect(screen.getByText('3 Clips ausgewählt')).toBeInTheDocument();
+    expect(screen.getByText('4 Clips ausgewählt')).toBeInTheDocument();
     expect(screen.queryByLabelText(/Startzeit/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Clips entfernen' }));
     expect(clips()).toHaveLength(0);
 
     fireEvent.keyDown(window, { key: 'z', metaKey: true });
-    expect(clips()).toHaveLength(3);
+    expect(clips()).toHaveLength(4);
   });
 
   it('shows read-only notice and hides edit/withdraw buttons on StatusPage when approved', async () => {
@@ -263,7 +267,7 @@ describe('UploadPage & StatusPage', () => {
     expect(screen.queryByTestId('page-drop-overlay')).not.toBeInTheDocument();
     await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1));
     expect(api.uploadAssetWithTus).toHaveBeenCalledWith(expect.objectContaining({ beitragId: 'b-1', file }));
-    expect(await screen.findByText('plakat.png')).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'plakat.png auswählen' })).toBeInTheDocument();
   });
 
   it('does not double-upload when dropping directly on the local MediaLibrary dropzone', async () => {
@@ -285,7 +289,7 @@ describe('UploadPage & StatusPage', () => {
     fireEvent.drop(dropzone, { dataTransfer: { types: ['Files'], files: [file] } });
 
     await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText('plakat.png')).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'plakat.png auswählen' })).toBeInTheDocument();
   });
 
   it('does not trigger page drop overlay for internal asset drags', () => {
@@ -329,7 +333,7 @@ describe('UploadPage & StatusPage', () => {
     expect(api.uploadAssetWithTus).not.toHaveBeenCalled();
   });
 
-  it('shows Beitrag details, Abspielzeitraum, Clip-Parameter and Vorlagen together without tabs', () => {
+  it('shows Beitrag details, Abspielzeitraum, Ausgewähltes Medium and Vorlagen together without tabs', () => {
     render(
       <MemoryRouter initialEntries={['/']}>
         <App />
@@ -344,7 +348,7 @@ describe('UploadPage & StatusPage', () => {
     expect(screen.getByRole('group', { name: 'Abspielzeitraum (optional)' })).toBeInTheDocument();
     expect(screen.getByLabelText('Anfangsdatum')).toBeInTheDocument();
     expect(screen.getByLabelText('Enddatum')).toBeInTheDocument();
-    expect(screen.getByText('Clip-Parameter')).toBeInTheDocument();
+    expect(screen.getByText('Ausgewähltes Medium')).toBeInTheDocument();
     expect(screen.getByText('Kein Clip ausgewählt')).toBeInTheDocument();
     expect(screen.getByText('Vorlagen')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Querformat über alle drei verteilen/i })).toHaveLength(1);
@@ -425,7 +429,7 @@ describe('UploadPage & StatusPage', () => {
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
     expect(screen.getByLabelText(/Titel/i)).toHaveValue('Mein Entwurf');
     expect(screen.getByLabelText('Anfangsdatum')).toHaveValue('01.02.2027');
-    expect(screen.getByText('Clip-Parameter')).toBeInTheDocument();
+    expect(screen.getByText('Ausgewähltes Medium')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Querformat über alle drei verteilen/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Änderungen speichern' })).toBeInTheDocument();
   });
@@ -470,7 +474,7 @@ describe('UploadPage & StatusPage', () => {
 
     expect(screen.queryByTestId('track-1')).not.toBeInTheDocument();
     expect(screen.queryByText(/überall auf der Seite ablegen/i)).not.toBeInTheDocument();
-    expect(screen.queryByText('Clip-Parameter')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ausgewähltes Medium')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Änderungen speichern/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Beitrag einreichen' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Weitere Aktionen' }) !== null).toBe(status === 'eingereicht');
@@ -577,6 +581,7 @@ describe('UploadPage Desktop: Entwurf, Autosave und Uploads', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearToasts();
     vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
     vi.mocked(api.getBeitrag).mockResolvedValue(detail);
     vi.mocked(api.updateBeitrag).mockResolvedValue(detail);
@@ -749,7 +754,8 @@ describe('UploadPage Desktop: Entwurf, Autosave und Uploads', () => {
   });
 
   it('lehnt HEIC ohne Upload und ohne Wiederholen ab', async () => {
-    const user = userEvent.setup();
+    // Der Dateidialog lässt über „Alle Dateien“ (und Drag & Drop) auch nicht gelistete Typen durch.
+    const user = userEvent.setup({ applyAccept: false });
     await renderRecovered();
     await upload(user, new File(['x'], 'foto.heic', { type: 'image/heic' }));
 
@@ -758,5 +764,218 @@ describe('UploadPage Desktop: Entwurf, Autosave und Uploads', () => {
     expect(api.uploadAssetWithTus).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Eintrag „foto.heic“ schließen' }));
     expect(screen.queryByText('foto.heic')).not.toBeInTheDocument();
+  });
+});
+
+describe('Studio-Seitenleiste und Fußzeile', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearToasts();
+    localStorage.setItem('videowand.tutorial.v1', 'done');
+    vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [SAMPLE_ASSET] });
+  });
+
+  const renderAt = (path: string) =>
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <App />
+      </MemoryRouter>,
+    );
+
+  it.each(['/', '/beitrag/b-1'])('zeigt auf %s die Vorlagen vor dem Medium, Ton-Hinweis und Admin-Link unten', async (path) => {
+    renderAt(path);
+    const templates = await screen.findByText('Vorlagen');
+    const inspector = screen.getByText('Ausgewähltes Medium');
+    expect(templates.compareDocumentPosition(inspector) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Hinweis: Die Videowand spielt keinen Ton ab.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Admin' })).toHaveAttribute('href', '/admin');
+  });
+
+  it('löscht ein Medium erst nach Rückfrage', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.deleteAsset).mockResolvedValue(undefined as never);
+    vi.mocked(api.updateBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    renderAt('/beitrag/b-1');
+
+    await user.click(await screen.findByRole('button', { name: 'plakat.png löschen' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Medium löschen?');
+    expect(dialog).toHaveTextContent('Clips mit diesem Medium werden aus der Timeline entfernt.');
+    await user.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(api.deleteAsset).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'plakat.png löschen' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Löschen' }));
+    await waitFor(() => expect(api.deleteAsset).toHaveBeenCalled());
+  });
+
+  it('nennt Formate, Größe und Canva-Export und nimmt nur unterstützte Bildtypen an', async () => {
+    renderAt('/beitrag/b-1');
+    expect(
+      await screen.findByText(
+        'JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Dateien hochladen')).toHaveAttribute(
+      'accept',
+      'image/jpeg,image/png,image/webp,image/gif,video/*',
+    );
+  });
+});
+
+describe('Desktop: Upload legt Medien selbst in die leere Timeline', () => {
+  const medium = (id: string, breite: number, hoehe: number): Asset => ({
+    ...SAMPLE_ASSET,
+    id,
+    originalName: `${id}.png`,
+    breite,
+    hoehe,
+  });
+  const clipAttr = (name: string) =>
+    Array.from(document.querySelectorAll('[data-clip-id]'), (el) => el.getAttribute(name));
+  const areas = () => clipAttr('data-bereich');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearToasts();
+    localStorage.clear();
+    localStorage.setItem('videowand.tutorial.v1', 'done');
+    vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
+    vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+    vi.mocked(api.updateBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [] });
+  });
+
+  async function setup(assets: Asset[], { path = '/', beitrag = DRAFT_BEITRAG } = {}) {
+    const user = userEvent.setup();
+    for (const a of assets) {
+      vi.mocked(api.uploadAssetWithTus).mockReturnValueOnce({ promise: Promise.resolve(a.id), abort: vi.fn() });
+    }
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag, assets });
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <App />
+      </MemoryRouter>,
+    );
+    await screen.findByLabelText('Dateien hochladen');
+    return user;
+  }
+  const upload = (user: ReturnType<typeof userEvent.setup>, assets: Asset[]) =>
+    user.upload(
+      screen.getByLabelText('Dateien hochladen'),
+      assets.map((a) => new File(['x'], a.originalName, { type: 'image/png' })),
+    );
+
+  it('legt ein Querformat auf die ganze Wand und meldet es', async () => {
+    const assets = [medium('quer', 1920, 1080)];
+    const user = await setup(assets);
+    await upload(user, assets);
+
+    await waitFor(() => expect(areas()).toEqual(['alle']));
+    expect(clipAttr('aria-pressed')).toEqual(['true']);
+    expect(screen.getByText('Foto auf Ganze Wand platziert')).toBeInTheDocument();
+  });
+
+  it('legt ein einzelnes Hochformat synchron auf 1·2·3, „Nur Monitor 1“ nimmt das zurück', async () => {
+    const assets = [medium('hoch', 1080, 1920)];
+    const user = await setup(assets);
+    await upload(user, assets);
+
+    await waitFor(() => expect(areas()).toEqual(['1', '2', '3']));
+    expect(screen.getByText('Hochformat synchron auf allen 3 Monitoren platziert')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Nur Monitor 1' }));
+    expect(areas()).toEqual(['1']);
+    expect(clipAttr('aria-pressed')).toEqual(['true']);
+  });
+
+  it('stellt drei zusammen hochgeladene Hochformate nebeneinander', async () => {
+    const assets = [medium('h1', 1080, 1920), medium('h2', 1080, 1920), medium('h3', 1080, 1920)];
+    const user = await setup(assets);
+    await upload(user, assets);
+
+    await waitFor(() => expect(areas()).toEqual(['1', '2', '3']));
+    expect(clipAttr('aria-label').map((l) => l!.split(',')[0])).toEqual(['h1.png', 'h2.png', 'h3.png']);
+    expect(clipAttr('aria-label').every((l) => l!.includes(' 0.0–'))).toBe(true);
+    expect(clipAttr('aria-pressed')).toEqual(['true', 'true', 'true']);
+    expect(screen.getByText('3 Medien platziert')).toBeInTheDocument();
+  });
+
+  it('hängt das zweite Video an das inzwischen gekürzte erste an und lässt die Auswahl stehen', async () => {
+    const video = (id: string, dauer: number): Asset => ({
+      ...medium(id, 1920, 1080),
+      originalName: `${id}.mp4`,
+      typ: 'video',
+      mimeType: 'video/mp4',
+      dauer,
+    });
+    const assets = [video('v1', 120), video('v2', 30)];
+    const user = await setup(assets);
+    let finish: (id: string) => void = () => undefined;
+    vi.mocked(api.uploadAssetWithTus)
+      .mockReset()
+      .mockReturnValueOnce({ promise: Promise.resolve('v1'), abort: vi.fn() })
+      .mockReturnValueOnce({ promise: new Promise<string>((resolve) => (finish = resolve)), abort: vi.fn() });
+    await user.upload(
+      screen.getByLabelText('Dateien hochladen'),
+      assets.map((a) => new File(['x'], a.originalName, { type: 'video/mp4' })),
+    );
+    await waitFor(() => expect(areas()).toEqual(['alle']));
+
+    fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '45' } });
+    await act(async () => finish('v2'));
+
+    await waitFor(() => expect(areas()).toEqual(['alle', 'alle']));
+    expect(clipAttr('aria-label')[1]).toContain('45.0–75.0 s');
+    expect(clipAttr('aria-pressed')).toEqual(['true', 'false']);
+    expect(screen.queryByText(/Clips ausgewählt/)).toBeNull();
+  });
+
+  it('lässt eine nicht leere Timeline beim Upload in Ruhe', async () => {
+    const assets = [medium('quer', 1920, 1080)];
+    const beitrag: Beitrag = {
+      ...DRAFT_BEITRAG,
+      timeline: {
+        version: 1,
+        clips: [{ id: 'c-1', assetId: 'quer', bereich: 2, start: 0, dauer: 10, einpassung: 'füllen' }],
+      },
+    };
+    const user = await setup(assets, { path: '/beitrag/b-1', beitrag });
+    await upload(user, assets);
+
+    await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('progressbar')).toBeNull());
+    expect(areas()).toEqual(['2']);
+    expect(screen.queryByText(/platziert/)).toBeNull();
+  });
+
+  it('platziert nicht mehr, wenn während des Uploads von Hand eingefügt wurde', async () => {
+    const assets = [medium('da', 1920, 1080)];
+    localStorage.setItem('videowand.mobileDraftId.v1', 'b-1');
+    const user = await setup(assets);
+    let finish: (id: string) => void = () => undefined;
+    vi.mocked(api.uploadAssetWithTus).mockReset().mockReturnValue({
+      promise: new Promise<string>((resolve) => (finish = resolve)),
+      abort: vi.fn(),
+    });
+    await upload(user, [medium('neu', 1920, 1080)]);
+    await user.click(await screen.findByRole('button', { name: 'da.png auf die Wand legen' }));
+    vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: DRAFT_BEITRAG, assets: [...assets, medium('neu', 1920, 1080)] });
+    await act(async () => finish('neu'));
+
+    await screen.findByText('neu.png');
+    expect(areas()).toEqual(['alle']);
+    expect(screen.queryByText(/platziert/)).toBeNull();
+  });
+
+  it.each([
+    ['UploadPage', '/'],
+    ['StatusPage-Entwurf', '/beitrag/b-1'],
+  ])('meldet auf der %s ein Enddatum in der Vergangenheit', async (_name, path) => {
+    const user = await setup([], { path });
+    await user.type(screen.getByLabelText('Enddatum'), '01.01.2020');
+    expect(
+      screen.getByText('Das Enddatum liegt in der Vergangenheit – der Beitrag würde nie abgespielt.'),
+    ).toBeInTheDocument();
   });
 });

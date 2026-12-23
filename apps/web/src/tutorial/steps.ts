@@ -15,7 +15,7 @@ export const TUTORIAL_STEPS: TutorialStep<TutorialStepId>[] = [
   {
     id: 'medien',
     title: 'Medien hochladen',
-    body: 'Lade Bilder oder Videos hoch – per Klick oder Drag & Drop. Hier siehst du ein Beispielvideo.',
+    body: 'Lade Bilder oder Videos hoch – per Klick oder Drag & Drop. Die Videowand spielt keinen Ton ab. Hier siehst du ein Beispielvideo.',
   },
   {
     id: 'wand',
@@ -45,7 +45,7 @@ export const MOBILE_TUTORIAL_STEPS: TutorialStep<MobileTutorialStepId>[] = [
   {
     id: 'mobile-medien',
     title: 'Medien hochladen',
-    body: 'Tippe auf „Medien“, um Fotos oder Videos vom Handy hochzuladen und auf dem gewählten Monitor zu platzieren.',
+    body: 'Tippe auf „Medien“, um Fotos oder Videos vom Handy hochzuladen und auf dem gewählten Monitor zu platzieren. Die Videowand spielt keinen Ton ab.',
   },
   {
     id: 'mobile-wand',

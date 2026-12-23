@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { validateAbspielzeitraum } from '@videowand/shared';
+import { localIsoDate, validateAbspielzeitraum } from '@videowand/shared';
 import type { SaveStatus } from '../../hooks/useStudioController';
 import { cn, ui } from '../../lib/ui';
 import { MobileBottomSheet } from './MobileBottomSheet';
@@ -32,6 +32,9 @@ export interface MobileSubmitSheetProps {
   };
   onSubmit: () => void;
 }
+
+/** Same wording as the desktop DateRangePicker. */
+const MSG_PAST_END = 'Das Enddatum liegt in der Vergangenheit – der Beitrag würde nie abgespielt.';
 
 function formatTotalDuration(seconds: number): string {
   return `${seconds.toFixed(1).replace('.', ',')} s`;
@@ -69,6 +72,8 @@ export function MobileSubmitSheet({
   const rangeResult = validateAbspielzeitraum(abspielVon || null, abspielBis || null);
   const rangeError =
     fieldErrors.abspielzeitraum ?? (!rangeResult.valid ? rangeResult.error : undefined);
+  // Only a hint: submitting stays possible.
+  const endInPast = !rangeError && abspielBis !== '' && abspielBis < localIsoDate();
 
   const submitLabel = busy
     ? 'Wird eingereicht…'
@@ -128,9 +133,10 @@ export function MobileSubmitSheet({
               {clipCount} {clipCount === 1 ? 'Clip' : 'Clips'} · Gesamtdauer{' '}
               {formatTotalDuration(totalDuration)}
             </p>
-            {totalDuration > 60 && (
-              <p className="mt-1.5 text-[12px] text-amber-300">Empfohlen sind max. 60 Sekunden.</p>
-            )}
+            <p className={cn('mt-1.5 text-[12px]', totalDuration > 60 ? 'text-amber-300' : 'text-zinc-400')}>
+              Empfohlen sind 30–45 Sekunden (max. 60 Sekunden).
+            </p>
+            <p className="mt-1.5 text-[12px] text-zinc-400">Hinweis: Die Videowand spielt keinen Ton ab.</p>
             {hasFullWallClips && (
               <p className="mt-1.5 text-[12px] text-zinc-400">
                 Bei &bdquo;Ganze Wand&ldquo; werden die Stege zwischen den 3 Monitoren berücksichtigt.
@@ -223,6 +229,11 @@ export function MobileSubmitSheet({
                 </label>
               </div>
               {rangeError && <FieldError id="mobile-range-error" message={rangeError} />}
+              {endInPast && (
+                <p role="status" className="text-[12px] leading-snug text-amber-300">
+                  {MSG_PAST_END}
+                </p>
+              )}
               {hasAnyDate && (
                 <button
                   type="button"

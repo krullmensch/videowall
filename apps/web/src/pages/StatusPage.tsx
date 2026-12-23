@@ -41,6 +41,7 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { showToast } from '../components/ui/Toaster';
 import { WallPreviewCanvas, formatTime } from '../components/WallPreviewCanvas';
 import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
+import { useDesktopUploadPlacement } from '../hooks/useDesktopUploadPlacement';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { usePlayback } from '../hooks/usePlayback';
 import { useStudioController } from '../hooks/useStudioController';
@@ -178,9 +179,11 @@ export function StatusPage() {
   } = controller;
 
   const editorRef = useRef<TimelineEditorHandle>(null);
-  const { insertChecked, applyFullWall, applyThreeMonitors, mediaPrompt } = useDesktopTimelineActions(
+  const isDraft = beitrag?.status === 'entwurf';
+  const { insertChecked, quickInsert, applyFullWall, applyThreeMonitors, mediaPrompt } = useDesktopTimelineActions(
     controller,
     editorRef,
+    { paused: !isDraft },
   );
 
   const [withdrawBusy, setWithdrawBusy] = useState(false);
@@ -239,7 +242,16 @@ export function StatusPage() {
     return () => window.clearInterval(timer);
   }, [id, awaiting, pollStatus, reloadBeitrag]);
 
-  const isDraft = beitrag?.status === 'entwurf';
+  const { handleUploadFiles } = useDesktopUploadPlacement({
+    uploadQueue,
+    assets,
+    beitragId: controller.beitragId,
+    timeline,
+    setTimeline,
+    setSelectedClipIds,
+    paused: !isDraft,
+    editorRef,
+  });
   // Hook muss vor allen frühen Returns stehen; treibt die Vorschau nach dem Einreichen
   const submittedPlayback = usePlayback(
     isDraft ? 0 : computeTimelineDuration(beitrag?.timeline ?? EMPTY_TIMELINE),
@@ -533,19 +545,21 @@ export function StatusPage() {
 
       {isDraft ? (
         /* Editierbare Workbench (nur Entwurf) */
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <aside className="order-2 w-full shrink-0 border-t border-white/10 bg-[#09090b] md:order-1 md:w-52 md:overflow-y-auto md:border-r md:border-t-0 lg:w-64 xl:w-72">
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <aside className="w-full shrink-0 border-b border-white/10 bg-[#09090b] lg:w-56 lg:overflow-y-auto lg:border-b-0 lg:border-r xl:w-64">
             <MediaLibrary
               uploadQueue={uploadQueue}
               assets={assets}
               selectedAssetIds={selectedAssetIds}
               onToggleSelect={toggleSelectAsset}
               onDeleteAsset={handleDeleteAsset}
+              onQuickInsert={quickInsert}
+              onUploadFiles={handleUploadFiles}
               prompt={mediaPrompt}
             />
           </aside>
 
-          <section className="order-3 flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:order-2">
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#050507] md:max-lg:h-[max(34rem,80dvh)] md:max-lg:flex-none">
             <TimelineEditor
               ref={editorRef}
               onInsert={insertChecked}
@@ -565,7 +579,7 @@ export function StatusPage() {
             />
           </section>
 
-          <aside className="order-1 flex w-full shrink-0 flex-col border-b border-white/10 bg-[#09090b] md:order-3 md:w-64 md:border-b-0 md:border-l lg:w-80">
+          <aside className="flex w-full shrink-0 flex-col border-t border-white/10 bg-[#09090b] lg:w-64 lg:border-l lg:border-t-0 xl:w-80">
             <div className="min-h-0 flex-1 divide-y divide-white/[0.08] overflow-y-auto">
               <div className="flex flex-col gap-3 p-4">
                 <h1 className="text-[14px] font-semibold text-zinc-100 truncate">
@@ -612,12 +626,22 @@ export function StatusPage() {
                   }}
                   disabled={busy}
                   popoverAlign="end"
+                  disallowPastEnd
+                />
+                <p className="text-[11px] text-zinc-500">Hinweis: Die Videowand spielt keinen Ton ab.</p>
+              </div>
+
+              <div className="p-4">
+                <LayoutTemplates
+                  onFullWall={applyFullWall}
+                  onThreeMonitors={applyThreeMonitors}
+                  disabled={busy}
                 />
               </div>
 
-              <section aria-label="Clip-Parameter">
+              <section aria-label="Ausgewähltes Medium">
                 <div className="px-4 pt-3">
-                  <span className={ui.label}>Clip-Parameter</span>
+                  <span className={ui.label}>Ausgewähltes Medium</span>
                 </div>
                 {selectedClipIds.length > 1 ? (
                   <MultiClipInspector count={selectedClipIds.length} onRemove={removeInspectorClips} />
@@ -631,14 +655,6 @@ export function StatusPage() {
                   />
                 )}
               </section>
-
-              <div className="p-4">
-                <LayoutTemplates
-                  onFullWall={applyFullWall}
-                  onThreeMonitors={applyThreeMonitors}
-                  disabled={busy}
-                />
-              </div>
             </div>
           </aside>
         </div>
@@ -749,7 +765,7 @@ export function StatusPage() {
         </div>
       )}
 
-      <div className="shrink-0 border-t border-white/10 bg-[#09090b] px-4 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/10 bg-[#09090b] px-4 py-2">
         <Link
           to="/datenschutz"
           target="_blank"
@@ -757,6 +773,9 @@ export function StatusPage() {
           className="text-[11px] text-zinc-500 underline"
         >
           Datenschutz
+        </Link>
+        <Link to="/admin" className="text-[11px] text-zinc-500 underline">
+          Admin
         </Link>
       </div>
 

@@ -23,6 +23,14 @@ afterEach(() => {
 });
 
 describe('useIsMobile', () => {
+  it('covers phones, landscape phones and touch tablets up to 1024 px, but no mouse desktops', () => {
+    expect(MOBILE_MEDIA_QUERY.split(', ')).toEqual([
+      '(max-width: 767px)',
+      '(pointer: coarse) and (max-height: 500px)',
+      '(pointer: coarse) and (max-width: 1024px)',
+    ]);
+  });
+
   it('returns false when window.matchMedia is missing', () => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,

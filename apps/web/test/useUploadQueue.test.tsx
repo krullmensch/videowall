@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/api/client';
-import { useUploadQueue } from '../src/hooks/useUploadQueue';
+import { PDF_ERROR_MESSAGE, isPdfFile, useUploadQueue } from '../src/hooks/useUploadQueue';
 
 vi.mock('../src/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/api/client')>()),
@@ -97,6 +97,33 @@ describe('useUploadQueue retryUpload', () => {
     expect(result.current.items[0]).toMatchObject({ status: 'error', retryable: false });
 
     act(() => result.current.retryUpload(result.current.items[0]!.id));
+    expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useUploadQueue PDF-Vorabprüfung', () => {
+  beforeEach(() => {
+    vi.mocked(api.uploadAssetWithTus).mockReset();
+  });
+
+  it('erkennt PDFs an Endung oder MIME-Typ', () => {
+    expect(isPdfFile({ name: 'Plakat.PDF', type: '' })).toBe(true);
+    expect(isPdfFile({ name: 'plakat', type: 'application/pdf' })).toBe(true);
+    expect(isPdfFile({ name: 'pdf.png', type: 'image/png' })).toBe(false);
+  });
+
+  it('lehnt PDFs sofort ohne Upload und Retry ab, andere Dateien laufen weiter', async () => {
+    vi.mocked(api.uploadAssetWithTus).mockImplementation(ok);
+    const onNotifyError = vi.fn();
+    const { result } = renderHook(() =>
+      useUploadQueue({ ensureBeitrag: async () => 'b-1', onReloadAssets: async () => [], onNotifyError }),
+    );
+    const pdf = new File(['x'], 'plakat.pdf', { type: 'application/pdf' });
+    await act(() => result.current.enqueueFiles([pdf, file]));
+
+    expect(result.current.items[0]).toMatchObject({ status: 'error', retryable: false, error: PDF_ERROR_MESSAGE });
+    expect(result.current.items[1]).toMatchObject({ status: 'done' });
+    expect(onNotifyError).toHaveBeenCalledWith(`„plakat.pdf“: ${PDF_ERROR_MESSAGE}`);
     expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(1);
   });
 });

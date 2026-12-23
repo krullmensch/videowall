@@ -5,7 +5,7 @@ import {
   type Clip,
 } from '@videowand/shared';
 import { cn, ui } from '../../lib/ui';
-import { computeClipPanOverhang, stepRotation90, videoLoopCount, wholeLoopCount } from '../../lib/timelineOps';
+import { MIN_DAUER, computeClipPanOverhang, stepRotation90, videoLoopCount, wholeLoopCount } from '../../lib/timelineOps';
 import { MobileBottomSheet } from './MobileBottomSheet';
 
 export interface MobileEditSheetProps {
@@ -17,6 +17,11 @@ export interface MobileEditSheetProps {
   asset: Asset | null;
   onUpdateClip: (clipId: string, patch: Partial<Clip>) => void;
   onSetLoops: (clipId: string, loops: number) => void;
+  /** Video: new clip length in seconds (longer than the source loops). */
+  onSetDauer: (clipId: string, dauer: number) => void;
+  /** Video: second of the source at which the clip begins. */
+  onSetInPunkt: (clipId: string, inPunkt: number) => void;
+  onShortenVideo: (clipId: string, maxSec: number) => void;
   onEnterPanMode: () => void;
   onOpenLayout: () => void;
   onDeleteClip: (clipId: string) => void;
@@ -37,7 +42,47 @@ function placementLabel(clip: Clip): string {
 const STEP_BUTTON =
   'inline-flex size-11 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-xl border border-white/10 bg-[#111114] text-[18px] font-semibold text-zinc-100 transition-colors hover:border-white/25 active:bg-white/[0.10] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40';
 
-/** Bottom sheet for the selected timeline clip: length (loops / read-only), display and removal. */
+const SECOND_STEPS = [-5, -1, 1, 5] as const;
+/** Above this length the sheet offers to cut the clip to SHORTEN_TO_SEC. */
+const MAX_RECOMMENDED_SEC = 60;
+const SHORTEN_TO_SEC = 45;
+
+/** −5 s / −1 s / +1 s / +5 s buttons for one time value, limited to [min, max]. */
+function SecondStepper({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="grid grid-cols-4 gap-2">
+      {SECOND_STEPS.map((step) => {
+        const text = `${step < 0 ? '−' : '+'}${Math.abs(step)} s`;
+        return (
+          <button
+            key={step}
+            type="button"
+            aria-label={`${label} ${text}`}
+            disabled={step < 0 ? value <= min + 1e-3 : value >= max - 1e-3}
+            onClick={() => onChange(Math.min(max, Math.max(min, value + step)))}
+            className="min-h-[44px] cursor-pointer touch-manipulation rounded-xl border border-white/10 bg-[#111114] font-mono text-[14px] font-semibold text-zinc-100 tabular-nums transition-colors hover:border-white/25 active:bg-white/[0.10] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+          >
+            {text}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Bottom sheet for the selected timeline clip: length (cut, loops, image hint), display and removal. */
 export function MobileEditSheet({
   open,
   onOpenChange,
@@ -46,6 +91,9 @@ export function MobileEditSheet({
   asset,
   onUpdateClip,
   onSetLoops,
+  onSetDauer,
+  onSetInPunkt,
+  onShortenVideo,
   onEnterPanMode,
   onOpenLayout,
   onDeleteClip,
@@ -64,6 +112,10 @@ export function MobileEditSheet({
   const fewerLoops = rawLoops === null ? 1 : Math.max(1, whole !== null ? whole - 1 : Math.ceil(rawLoops) - 1);
   const canFewer = rawLoops !== null && (whole ?? rawLoops) > 1;
   const isImage = asset?.typ === 'bild';
+  const isVideo = asset?.typ === 'video';
+  const inPunkt = Math.max(0, clip?.inPunkt ?? 0);
+  // Without a known source length there is no safe range for the start point.
+  const sourceDauer = isVideo && typeof asset.dauer === 'number' && asset.dauer > MIN_DAUER ? asset.dauer : null;
 
   const panInfo = clip && asset ? computeClipPanOverhang(clip, asset, bezelPx) : null;
   const normalizedAngle = clip ? normalizeDrehung(clip.drehung ?? 0) : 0;
@@ -100,30 +152,70 @@ export function MobileEditSheet({
                 {formatSeconds(clip.dauer)}
               </span>
             </div>
+            {isVideo && (
+              <>
+                {clip.dauer > MAX_RECOMMENDED_SEC && (
+                  <button
+                    type="button"
+                    onClick={() => onShortenVideo(clip.id, SHORTEN_TO_SEC)}
+                    className="min-h-[44px] w-full cursor-pointer touch-manipulation rounded-xl bg-white text-[14px] font-semibold text-black transition-colors hover:bg-zinc-200 active:bg-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                  >
+                    {`Auf ${SHORTEN_TO_SEC} s kürzen`}
+                  </button>
+                )}
+                <SecondStepper
+                  label="Dauer"
+                  value={clip.dauer}
+                  min={MIN_DAUER}
+                  max={Infinity}
+                  onChange={(next) => onSetDauer(clip.id, next)}
+                />
+                {sourceDauer !== null && (
+                  <>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <span className={cn(ui.label, 'text-zinc-300')}>Video beginnt bei</span>
+                      <span className="font-mono text-[14px] font-semibold text-white tabular-nums">
+                        {`${formatSeconds(inPunkt)} von ${formatSeconds(sourceDauer)}`}
+                      </span>
+                    </div>
+                    <SecondStepper
+                      label="Startpunkt"
+                      value={inPunkt}
+                      min={0}
+                      max={sourceDauer - MIN_DAUER}
+                      onChange={(next) => onSetInPunkt(clip.id, next)}
+                    />
+                  </>
+                )}
+              </>
+            )}
             {loops !== null && rawLoops !== null ? (
-              <div className="flex items-center gap-3" role="group" aria-label="Loops">
-                <button
-                  type="button"
-                  aria-label="Weniger Loops"
-                  disabled={!canFewer}
-                  onClick={() => onSetLoops(clip.id, fewerLoops)}
-                  className={STEP_BUTTON}
-                >
-                  −
-                </button>
-                <span className="min-w-[4.5rem] text-center font-mono text-[16px] font-semibold text-white tabular-nums">
-                  {`× ${String(loops).replace('.', ',')}`}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Mehr Loops"
-                  onClick={() => onSetLoops(clip.id, moreLoops)}
-                  className={STEP_BUTTON}
-                >
-                  +
-                </button>
-                <span className="text-[12px] leading-snug text-zinc-400">Video läuft ganz durch und wiederholt sich</span>
-              </div>
+              <>
+                <span className={cn(ui.label, 'mt-1 text-zinc-300')}>Wiederholungen</span>
+                <div className="flex items-center gap-3" role="group" aria-label="Wiederholungen">
+                  <button
+                    type="button"
+                    aria-label="Weniger Loops"
+                    disabled={!canFewer}
+                    onClick={() => onSetLoops(clip.id, fewerLoops)}
+                    className={STEP_BUTTON}
+                  >
+                    −
+                  </button>
+                  <span className="min-w-[4.5rem] text-center font-mono text-[16px] font-semibold text-white tabular-nums">
+                    {`× ${String(loops).replace('.', ',')}`}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Mehr Loops"
+                    onClick={() => onSetLoops(clip.id, moreLoops)}
+                    className={STEP_BUTTON}
+                  >
+                    +
+                  </button>
+                  <span className="text-[12px] leading-snug text-zinc-400">So oft läuft das Video ganz durch</span>
+                </div>
+              </>
             ) : isImage ? (
               <p className="text-[12px] leading-snug text-zinc-400">Länge per Griffe in der Timeline</p>
             ) : null}
@@ -160,6 +252,12 @@ export function MobileEditSheet({
               >
                 Einpassen
               </button>
+              <p className="text-center text-[11px] leading-snug text-zinc-400">
+                Bildschirmfüllend, Ränder werden abgeschnitten
+              </p>
+              <p className="text-center text-[11px] leading-snug text-zinc-400">
+                Ganz sichtbar, evtl. mit schwarzen Rändern
+              </p>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1">

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import type { Asset, Beitrag, Clip, Timeline } from '@videowand/shared';
+import { DEFAULT_IMAGE_DURATION_SECONDS, type Asset, type Beitrag, type Clip, type Timeline } from '@videowand/shared';
 import { createRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/api/client';
@@ -9,6 +9,7 @@ import { App } from '../src/App';
 import { CONFLICT_MESSAGE, TimelineEditor, type TimelineEditorHandle } from '../src/components/TimelineEditor';
 import { useDesktopTimelineActions } from '../src/hooks/useDesktopTimelineActions';
 import type { StudioController } from '../src/hooks/useStudioController';
+import { Toaster, clearToasts } from '../src/components/ui/Toaster';
 
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
@@ -59,6 +60,10 @@ const clip = (id: string, bereich: Clip['bereich'], start = 0): Clip => ({
   dauer: 10,
   einpassung: 'füllen',
 });
+
+/** Standard-Bilddauer und die daraus folgenden Beschriftungen. */
+const D = DEFAULT_IMAGE_DURATION_SECONDS;
+const span = (from: number, to: number) => `${from.toFixed(1)}–${to.toFixed(1)} s`;
 
 const clipEls = () => Array.from(document.querySelectorAll<HTMLElement>('[data-clip-id]'));
 const areas = () => clipEls().map((el) => el.getAttribute('data-bereich'));
@@ -172,8 +177,8 @@ describe('Bereichsauswahl in der Abspielleiste', () => {
     });
 
     expect(ref.current!.getTime()).toBe(90);
-    // Ansicht 105 s, Spur 1050 px: 90 s liegt bei 900 px, sichtbar sind 600 px.
-    expect(scroller.scrollLeft).toBe(840);
+    // Ansicht 105 s, Spur 1050 px: 90 s liegt bei 900 px, sichtbar sind 644 px.
+    expect(scroller.scrollLeft).toBeCloseTo(835.6);
   });
 });
 
@@ -196,14 +201,14 @@ function templates(assets: Asset[], checked: string[], clips: Clip[] = [], selec
 }
 
 describe('Vorlagen', () => {
-  it('„Querformat“ legt einen Wand-Clip mit 30 s an', () => {
+  it('„Querformat“ legt einen Wand-Clip mit Standard-Bilddauer an', () => {
     const { controller, result } = templates([asset('a1')], ['a1']);
     act(() => result.current.applyFullWall());
 
     expect(controller.setTimeline).toHaveBeenCalledTimes(1);
     const next: Timeline = controller.setTimeline.mock.calls[0]![0];
     expect(next.clips).toHaveLength(1);
-    expect(next.clips[0]).toMatchObject({ bereich: 'alle', einpassung: 'füllen', dauer: 30, assetId: 'a1', start: 0 });
+    expect(next.clips[0]).toMatchObject({ bereich: 'alle', einpassung: 'füllen', dauer: D, assetId: 'a1', start: 0 });
   });
 
   it('„Drei Hochformate“ nimmt die ersten drei angehakten mit gleicher Mindestdauer und projektion=monitor', () => {
@@ -220,15 +225,82 @@ describe('Vorlagen', () => {
     expect(next.clips.every((c) => c.projektion === 'monitor' && c.start === 0 && c.dauer === 12)).toBe(true);
   });
 
-  it('tut ohne Haken und Auswahl nichts, auch wenn Medien da sind', () => {
-    const three = [asset('a1'), asset('a2'), asset('a3')];
-    const { controller, editor, result } = templates(three, []);
+  it('tut ohne Haken und Auswahl nichts, wenn die Wahl uneindeutig ist', () => {
+    const two = [asset('a1'), asset('a2')];
+    const { controller, editor, result } = templates(two, []);
     act(() => result.current.applyFullWall());
     expect(result.current.mediaPrompt?.message).toBe('Hake zuerst ein Medium an.');
     act(() => result.current.applyThreeMonitors());
     expect(result.current.mediaPrompt?.message).toBe('Hake drei Medien an.');
     expect(controller.setTimeline).not.toHaveBeenCalled();
     expect(editor.revealTime).not.toHaveBeenCalled();
+  });
+
+  it('nimmt ohne Haken das einzige Medium', () => {
+    const { controller, result } = templates([asset('a1')], []);
+    act(() => result.current.applyFullWall());
+    const next: Timeline = controller.setTimeline.mock.calls[0]![0];
+    expect(next.clips.map((c) => c.assetId)).toEqual(['a1']);
+    expect(result.current.mediaPrompt).toBeNull();
+  });
+
+  it('nimmt ohne Haken alle drei Medien, wenn es genau drei sind', () => {
+    const { controller, result } = templates([asset('a1'), asset('a2'), asset('a3')], []);
+    act(() => result.current.applyThreeMonitors());
+    const next: Timeline = controller.setTimeline.mock.calls[0]![0];
+    expect(next.clips.map((c) => c.assetId)).toEqual(['a1', 'a2', 'a3']);
+    expect(result.current.mediaPrompt).toBeNull();
+  });
+
+  it.each([
+    ['Querformat', { breite: 1920, hoehe: 1080 }, 'füllen'],
+    ['Quadrat', { breite: 1080, hoehe: 1080 }, 'einpassen'],
+  ])('„quickInsert“ legt ein %s auf die ganze Wand', (_name, size, einpassung) => {
+    const medium = { ...asset('a1'), ...size };
+    const { controller, editor, result } = templates([medium, asset('a2')], []);
+    act(() => result.current.quickInsert(medium));
+    const next: Timeline = controller.setTimeline.mock.calls[0]![0];
+    expect(next.clips).toHaveLength(1);
+    expect(next.clips[0]).toMatchObject({ assetId: 'a1', bereich: 'alle', einpassung, start: 0 });
+    expect(controller.setSelectedClipIds).toHaveBeenCalledWith([next.clips[0]!.id]);
+    expect(editor.revealTime).toHaveBeenCalledWith(0);
+  });
+
+  it('„quickInsert“ legt ein Hochformat synchron auf 1·2·3', () => {
+    const tall = { ...asset('hoch'), breite: 1080, hoehe: 1920 };
+    const { controller, result } = templates([tall], []);
+    act(() => result.current.quickInsert(tall));
+    const next: Timeline = controller.setTimeline.mock.calls[0]![0];
+    expect(next.clips.map((c) => [c.assetId, c.bereich, c.start])).toEqual([
+      ['hoch', 1, 0],
+      ['hoch', 2, 0],
+      ['hoch', 3, 0],
+    ]);
+  });
+
+  it('„Nur Monitor 1“ ändert nichts, solange die Aktionen pausiert sind', () => {
+    clearToasts();
+    const tall = { ...asset('hoch'), breite: 1080, hoehe: 1920 };
+    const controller = {
+      assets: [tall],
+      selectedAssetIds: [] as string[],
+      timeline: { version: 1, clips: [] } as Timeline,
+      selectedClipIds: [] as string[],
+      setTimeline: vi.fn((next: Timeline) => void (controller.timeline = next)),
+      setSelectedClipIds: vi.fn(),
+      setInspectorConflict: vi.fn(),
+    };
+    const editor = { current: { getTime: () => 0, revealTime: vi.fn() } };
+    render(<Toaster />);
+    const { result, rerender } = renderHook(
+      ({ paused }) => useDesktopTimelineActions(controller as unknown as StudioController, editor, { paused }),
+      { initialProps: { paused: false } },
+    );
+    act(() => result.current.quickInsert(tall));
+    rerender({ paused: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Nur Monitor 1' }));
+    expect(controller.setTimeline).toHaveBeenCalledTimes(1);
+    expect(controller.timeline.clips).toHaveLength(3);
   });
 
   it('legt keinen Undo-Schritt an, wenn die Auswahl schon passt', () => {
@@ -248,6 +320,8 @@ describe.each([
 
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    clearToasts();
     localStorage.setItem('videowand.tutorial.v1', 'done');
     vi.mocked(api.getPublicEinstellungen).mockResolvedValue({ bezelPx: 99, fps: 30 });
     vi.mocked(api.createBeitrag).mockResolvedValue({ beitrag: BEITRAG, assets: [] });
@@ -261,12 +335,12 @@ describe.each([
   async function setup(assets: Asset[]) {
     const user = userEvent.setup();
     vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: BEITRAG, assets });
+    if (upload()) localStorage.setItem('videowand.mobileDraftId.v1', BEITRAG.id);
     render(
       <MemoryRouter initialEntries={[path]}>
         <App />
       </MemoryRouter>,
     );
-    if (upload() && assets.length > 0) await uploadFile(user);
     await screen.findByRole('button', { name: 'Einfügen' });
     if (assets.length > 0) await screen.findByText(assets[0]!.originalName);
     return user;
@@ -314,7 +388,7 @@ describe.each([
   });
 
   it('fügt ohne Haken nichts ein und hebt die Medien-Leiste 2 s hervor', async () => {
-    const user = await setup([asset('a1')]);
+    const user = await setup([asset('a1'), asset('a2')]);
     await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 1“ hinzufügen' }));
     expect(clipEls()).toHaveLength(0);
     expect(within(media()).getByRole('status')).toHaveTextContent('Hake zuerst ein Medium an.');
@@ -344,9 +418,28 @@ describe.each([
 
     vi.mocked(api.getBeitrag).mockResolvedValue({ beitrag: BEITRAG, assets: [asset('a1')] });
     await uploadFile(user);
-    await screen.findByText('a1.png');
+    await screen.findByRole('checkbox', { name: 'a1.png auswählen' });
     expect(within(media()).queryByRole('status')).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'a1.png auswählen' })).not.toBeChecked();
+  });
+
+  it('„Auf Wand legen“ fügt ein Medium ohne Haken ein', async () => {
+    const user = await setup([asset('a1'), asset('a2')]);
+    await user.click(screen.getByRole('button', { name: 'a2.png auf die Wand legen' }));
+    expect(areas()).toEqual(['alle']);
+    expect(clipEls()[0]!.getAttribute('aria-label')).toMatch(/^a2\.png/);
+  });
+
+  it('„Auf Wand legen“ setzt Hochformat auf 1·2·3 und „Nur Monitor 1“ nimmt das zurück', async () => {
+    const tall = { ...asset('a2'), breite: 1080, hoehe: 1920 };
+    const user = await setup([asset('a1'), tall]);
+    await user.click(screen.getByRole('button', { name: 'a2.png auf die Wand legen' }));
+    expect(areas()).toEqual(['1', '2', '3']);
+    expect(screen.getByText('Hochformat synchron auf allen 3 Monitoren platziert')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Nur Monitor 1' }));
+    expect(areas()).toEqual(['1']);
+    expect(clipEls()[0]).toHaveAttribute('aria-pressed', 'true');
   });
 
   const fullWall = () => screen.getByRole('button', { name: 'Querformat über alle drei verteilen' });
@@ -379,7 +472,7 @@ describe.each([
     await check(user, 'a1');
     await user.click(insert());
     press('Escape');
-    expect(spans()).toEqual(['0.0–30.0 s']);
+    expect(spans()).toEqual([span(0, D)]);
     expect(playheadAt()).toBe(0);
 
     await expectSingleUndoStep(user, () => user.click(fullWall()));
@@ -389,9 +482,9 @@ describe.each([
     await user.click(screen.getByRole('button', { name: 'Rückgängig' }));
     await user.click(fullWall());
     expect(areas()).toEqual(['alle', 'alle']);
-    expect(spans()).toEqual(['0.0–30.0 s', '30.0–60.0 s']);
+    expect(spans()).toEqual([span(0, D), span(D, 2 * D)]);
     expect(selected()).toEqual(['false', 'true']);
-    expect(playheadAt()).toBe(30);
+    expect(playheadAt()).toBe(D);
   });
 
   it('„Querformat“ reiht zwei angehakte Medien als Wand-Clips aneinander', async () => {
@@ -401,7 +494,7 @@ describe.each([
     const picked = await expectSingleUndoStep(user, () => user.click(fullWall()));
     expect(areas()).toEqual(['alle', 'alle']);
     expect(names()).toEqual(['a2.png', 'a1.png']);
-    expect(spans()).toEqual(['0.0–30.0 s', '30.0–60.0 s']);
+    expect(spans()).toEqual([span(0, D), span(D, 2 * D)]);
     expect(picked).toEqual(['true', 'true']);
   });
 
@@ -429,7 +522,7 @@ describe.each([
 
     await expectSingleUndoStep(user, () => user.click(threeUp()));
     expect(areas()).toEqual(['1', '2', '3']);
-    expect(spans()).toEqual(['0.0–30.0 s', '0.0–30.0 s', '0.0–30.0 s']);
+    expect(spans()).toEqual([span(0, D), span(0, D), span(0, D)]);
     expect(selected()).toEqual(['true', 'true', 'true']);
     expect(playheadAt()).toBe(0);
   });

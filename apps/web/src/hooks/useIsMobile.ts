@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 
-export const MOBILE_MEDIA_QUERY = '(max-width: 767px), (pointer: coarse) and (max-height: 500px)';
+/** Phones (portrait and landscape) and touch tablets up to 1024 px wide. */
+export const MOBILE_MEDIA_QUERY =
+  '(max-width: 767px), (pointer: coarse) and (max-height: 500px), (pointer: coarse) and (max-width: 1024px)';
 
 function hasMatchMedia(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function';

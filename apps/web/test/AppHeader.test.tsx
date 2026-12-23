@@ -9,26 +9,24 @@ vi.mock('../src/api/client', async (importOriginal) => {
   return { ...actual, getPublicEinstellungen: pending(), getBeitrag: pending() };
 });
 
-function nav(path: string) {
+function renderAt(path: string) {
   render(
     <MemoryRouter initialEntries={[path]}>
       <App />
     </MemoryRouter>,
   );
-  return within(screen.getByRole('navigation', { name: 'Hauptnavigation' }));
 }
 
 describe('App header', () => {
-  it.each(['/', '/beitrag/x'])('offers only "Admin-Bereich" on %s', (path) => {
-    const header = nav(path);
-    expect(header.getAllByRole('link')).toHaveLength(1);
-    expect(header.getByRole('link', { name: 'Admin-Bereich' })).toHaveAttribute('href', '/admin');
-    expect(header.queryByRole('link', { name: 'Beitrag einreichen' })).toBeNull();
-    expect(header.queryByRole('link', { name: 'Upload-Bereich' })).toBeNull();
+  it.each(['/', '/beitrag/x'])('shows no navigation and no admin link in the header on %s', (path) => {
+    renderAt(path);
+    expect(screen.queryByRole('navigation', { name: 'Hauptnavigation' })).toBeNull();
+    expect(within(screen.getByRole('banner')).queryByRole('link', { name: /Admin/ })).toBeNull();
   });
 
   it('offers only "Upload-Bereich" on /admin', () => {
-    const header = nav('/admin');
+    renderAt('/admin');
+    const header = within(screen.getByRole('navigation', { name: 'Hauptnavigation' }));
     expect(header.getAllByRole('link')).toHaveLength(1);
     expect(header.getByRole('link', { name: 'Upload-Bereich' })).toHaveAttribute('href', '/');
   });

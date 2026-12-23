@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import type { Asset } from '@videowand/shared';
+import { localIsoDate, type Asset } from '@videowand/shared';
 import { MobileMediaSheet } from '../src/components/mobile/MobileMediaSheet';
 import { MobileSubmitSheet } from '../src/components/mobile/MobileSubmitSheet';
 import { Toaster, clearToasts, showToast } from '../src/components/ui/Toaster';
@@ -340,6 +340,56 @@ function renderSubmitSheet(overrides: Partial<ComponentProps<typeof MobileSubmit
   );
   return props;
 }
+
+describe('MobileMediaSheet Hinweise', () => {
+  it('nennt Formate, fehlenden Ton und den Canva-Export und lässt GIFs zu', () => {
+    renderMediaSheet([], makeQueue([]));
+    expect(
+      screen.getByText(
+        'JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren',
+      ),
+    ).toBeInTheDocument();
+    expect(document.querySelector('input[type="file"]')).toHaveAttribute(
+      'accept',
+      'image/jpeg,image/png,image/webp,image/gif,video/*',
+    );
+  });
+});
+
+describe('MobileSubmitSheet Zusammenfassung', () => {
+  it('nennt fehlenden Ton und die empfohlene Länge, ab 60 s hervorgehoben', () => {
+    renderSubmitSheet({ totalDuration: 61 });
+    expect(screen.getByText('Hinweis: Die Videowand spielt keinen Ton ab.')).toBeInTheDocument();
+    expect(screen.getByText('Empfohlen sind 30–45 Sekunden (max. 60 Sekunden).')).toHaveClass('text-amber-300');
+  });
+});
+
+describe('MobileSubmitSheet Enddatum in der Vergangenheit', () => {
+  const PAST_END = 'Das Enddatum liegt in der Vergangenheit – der Beitrag würde nie abgespielt.';
+
+  it('weist auf ein vergangenes Enddatum hin, ohne das Einreichen zu blockieren', () => {
+    const { onSubmit } = renderSubmitSheet({ abspielVon: '2020-01-01', abspielBis: '2020-01-02' });
+    expect(screen.getByText(PAST_END)).toHaveClass('text-amber-300');
+    const submit = screen.getByRole('button', { name: 'Beitrag einreichen' });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['heutigem', localIsoDate()],
+    ['zukünftigem', '2999-12-31'],
+  ])('zeigt bei %s Enddatum keinen Hinweis', (_label, abspielBis) => {
+    renderSubmitSheet({ abspielBis });
+    expect(screen.queryByText(PAST_END)).toBeNull();
+  });
+
+  it('zeigt bei umgekehrtem Zeitraum nur den Bereichsfehler', () => {
+    renderSubmitSheet({ abspielVon: '2020-01-05', abspielBis: '2020-01-02' });
+    expect(document.getElementById('mobile-range-error')).not.toBeNull();
+    expect(screen.queryByText(PAST_END)).toBeNull();
+  });
+});
 
 describe('MobileSubmitSheet optional fields', () => {
   it('always shows Kontakt and Abspielzeitraum without an accordion toggle', () => {

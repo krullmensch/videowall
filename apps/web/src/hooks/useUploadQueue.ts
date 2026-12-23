@@ -4,6 +4,8 @@ import { ApiError, uploadAssetWithTus } from '../api/client';
 
 export const HEIC_ERROR_MESSAGE =
   "HEIC-Fotos werden nicht direkt unterstützt. Bitte als JPEG auswählen oder in den iOS-Kameraeinstellungen 'Maximale Kompatibilität' aktivieren.";
+export const PDF_ERROR_MESSAGE =
+  'PDF-Dateien werden nicht unterstützt. Tipp (z. B. Canva/PowerPoint): Als PNG (Bild) oder MP4 (Video) exportieren.';
 export const LARGE_FILE_WARNING = 'Große Datei – Upload kann im Mobilfunk länger dauern. App offen lassen.';
 export const LARGE_FILE_BYTES = 200 * 1024 * 1024;
 
@@ -48,6 +50,17 @@ export function isHeicFile(file: Pick<File, 'name' | 'type'>): boolean {
   const name = file.name.toLowerCase();
   const type = (file.type || '').toLowerCase();
   return name.endsWith('.heic') || name.endsWith('.heif') || type === 'image/heic' || type === 'image/heif';
+}
+
+export function isPdfFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return file.name.toLowerCase().endsWith('.pdf') || (file.type || '').toLowerCase() === 'application/pdf';
+}
+
+/** Why a file cannot be uploaded at all, or null if it may be tried. */
+export function unsupportedFileMessage(file: Pick<File, 'name' | 'type'>): string | null {
+  if (isHeicFile(file)) return HEIC_ERROR_MESSAGE;
+  if (isPdfFile(file)) return PDF_ERROR_MESSAGE;
+  return null;
 }
 
 interface Job {
@@ -105,7 +118,7 @@ function createJob(id: string, file: File, opts?: EnqueueOptions): { job: Job; d
   return { job, done };
 }
 
-/** Serial (concurrency 1) tus upload queue with per-file ids, HEIC rejection and screen wake lock. */
+/** Serial (concurrency 1) tus upload queue with per-file ids, HEIC/PDF rejection and screen wake lock. */
 export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
   const [items, setItems] = useState<UploadQueueItem[]>([]);
   const optionsRef = useRef(options);
@@ -236,9 +249,10 @@ export function useUploadQueue(options: UseUploadQueueOptions): UploadQueue {
           progress: 0,
           status: 'queued',
         };
-        if (isHeicFile(file)) {
-          newItems.push({ ...base, status: 'error', error: HEIC_ERROR_MESSAGE, retryable: false });
-          optionsRef.current.onNotifyError?.(`„${file.name}“: ${HEIC_ERROR_MESSAGE}`);
+        const unsupported = unsupportedFileMessage(file);
+        if (unsupported) {
+          newItems.push({ ...base, status: 'error', error: unsupported, retryable: false });
+          optionsRef.current.onNotifyError?.(`„${file.name}“: ${unsupported}`);
           continue;
         }
         if (file.size > LARGE_FILE_BYTES) {

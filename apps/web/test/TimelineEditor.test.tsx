@@ -1,9 +1,9 @@
 import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { Asset, Timeline } from '@videowand/shared';
+import { defaultProjektionForAsset, type Asset, type Timeline } from '@videowand/shared';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TimelineEditor, TIMELINE_LABEL_WIDTH_PX, timelineContentWidth } from '../src/components/TimelineEditor';
+import { ClipInspector, TimelineEditor, TIMELINE_LABEL_WIDTH_PX, timelineContentWidth } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 import { insertAssets } from '../src/lib/timelineOps';
 
@@ -100,14 +100,14 @@ describe('TimelineEditor', () => {
     expect(clipEl).toHaveStyle({ top: '4px', height: 'calc(100% - 8px)' });
   });
 
-  it('setzt für Querformat auf Einzelmonitor projektion=wand und für Hochformat monitor-Fallback mit Undo', async () => {
+  it('setzt auf Einzelmonitor die Standard-Projektion und bietet beim Hochformat den Wand-Ausschnitt an', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const landscape = asset('land', 'bild', undefined, { breite: 1920, hoehe: 1080 });
     const first = render(<Harness assets={[landscape]} onChange={onChange} />);
 
     await user.click(screen.getByRole('button', { name: 'Clip zu „Monitor 1“ hinzufügen' }));
-    expect(onChange.mock.calls[0][0].clips[0].projektion).toBe('wand');
+    expect(onChange.mock.calls[0][0].clips[0].projektion).toBe(defaultProjektionForAsset(landscape, 1));
     first.unmount();
 
     onChange.mockClear();
@@ -171,12 +171,8 @@ describe('TimelineEditor', () => {
     expect(within(screen.getByLabelText('Zeitleiste')).queryAllByRole('button', { name: /hinzufügen/ })).toHaveLength(0);
   });
 
-  it('zeigt keine Zoom-Steuerung und eine feste 1-Minuten-Skala in 5-s-Schritten', () => {
+  it('zeigt im Standard-Zoom eine 1-Minuten-Skala in 5-s-Schritten', () => {
     render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
-    expect(screen.queryByRole('button', { name: 'Herauszoomen' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Hineinzoomen' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Fit' })).toBeNull();
-
     const ruler = screen.getByRole('slider', { name: 'Abspielposition' });
     const labels = Array.from(ruler.querySelectorAll('span'))
       .map((el) => el.textContent)
@@ -206,7 +202,7 @@ describe('TimelineEditor', () => {
     const warning = screen.getByTestId('duration-warning');
     expect(warning).toHaveAttribute('role', 'alert');
     expect(warning).toHaveTextContent(
-      'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Wir bevorzugen 30–45 Sekunden.',
+      'Hinweis: Dein Beitrag ist länger als 1 Minute und wird womöglich abgelehnt. Empfohlen sind 30–45 Sekunden (max. 60 Sekunden).',
     );
     const marker = screen.getByTestId('timeline-one-minute-marker');
     // 90 s → Ansicht 95 s, 1-Minuten-Grenze bei 60/95
@@ -626,9 +622,9 @@ describe('TimelineEditor', () => {
       } as DOMRect);
 
     it('rechnet die Beschriftungsspalte aus dem Maßstab heraus', () => {
-      expect(TIMELINE_LABEL_WIDTH_PX).toBe(136);
-      expect(timelineContentWidth(60)).toBe('calc(136px + (100% - 136px) * 1)');
-      expect(timelineContentWidth(120)).toBe('calc(136px + (100% - 136px) * 2)');
+      expect(TIMELINE_LABEL_WIDTH_PX).toBe(92);
+      expect(timelineContentWidth(60)).toBe('calc(92px + (100% - 92px) * 1)');
+      expect(timelineContentWidth(120)).toBe('calc(92px + (100% - 92px) * 2)');
     });
 
     it.each([
@@ -639,7 +635,7 @@ describe('TimelineEditor', () => {
       render(<TimelineEditor timeline={clip(dauer)} assets={[asset('a1')]} bezelPx={99} />);
       const grid = screen.getByTestId('timeline-grid');
       expect(grid.style.width).toBe(gridWidth(view));
-      expect(grid.style.gridTemplateColumns).toBe('136px 1fr');
+      expect(grid.style.gridTemplateColumns).toBe('92px 1fr');
       expect(grid.parentElement).toHaveClass('overflow-x-scroll');
     });
 
@@ -1215,5 +1211,223 @@ describe('TimelineEditor', () => {
       fireEvent.click(block, { detail: 1 });
       expect(block).toHaveAttribute('aria-pressed', 'true');
     });
+  });
+});
+
+describe('Zoom der Zeitleiste', () => {
+  const grid = () => screen.getByTestId('timeline-grid');
+  const zoomedWidth = (zoom: number) => {
+    const el = document.createElement('div');
+    el.style.width = timelineContentWidth(60, zoom);
+    return el.style.width;
+  };
+  const button = (name: string) => screen.getByRole('button', { name });
+
+  it('skaliert nur die Spurbreite, ohne Angabe mit Faktor 1', () => {
+    expect(timelineContentWidth(60)).toBe(timelineContentWidth(60, 1));
+    expect(timelineContentWidth(60, 2)).toBe('calc(92px + (100% - 92px) * 2)');
+  });
+
+  it('zoomt stufenweise zwischen 0,5× und 4× und passt wieder ein', async () => {
+    const user = userEvent.setup();
+    render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    const level = () => screen.getByTestId('timeline-zoom-level').textContent;
+    expect(level()).toBe('1×');
+
+    await user.click(button('Hineinzoomen'));
+    expect(level()).toBe('1,5×');
+    expect(grid().style.width).toBe(zoomedWidth(1.5));
+
+    for (let i = 0; i < 3; i++) await user.click(button('Hineinzoomen'));
+    expect(level()).toBe('4×');
+    expect(button('Hineinzoomen')).toBeDisabled();
+
+    await user.click(button('Einpassen'));
+    expect(level()).toBe('1×');
+    expect(grid().style.width).toBe(gridWidth(60));
+
+    await user.click(button('Herauszoomen'));
+    expect(level()).toBe('0,5×');
+    expect(button('Herauszoomen')).toBeDisabled();
+  });
+
+  it.each([
+    [30, '1×'],
+    [60, '1×'],
+    [120, '0,5×'],
+  ])('passt mit „Einpassen“ einen %i-s-Beitrag auf %s ein', async (dauer, level) => {
+    const user = userEvent.setup();
+    const timeline: Timeline = {
+      version: 1,
+      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer, einpassung: 'füllen' }],
+    };
+    render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} />);
+    await user.click(button('Hineinzoomen'));
+    await user.click(button('Einpassen'));
+    expect(screen.getByTestId('timeline-zoom-level').textContent).toBe(level);
+  });
+
+  it('zoomt stufenlos mit Strg/Cmd + Mausrad, auch nach Ein- und Ausklappen', async () => {
+    const user = userEvent.setup();
+    render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    await user.click(button('Timeline einklappen'));
+    await user.click(button('Timeline ausklappen'));
+    const scroller = grid().parentElement!;
+
+    const plain = createEvent.wheel(scroller, { deltaY: -100 });
+    fireEvent(scroller, plain);
+    expect(plain.defaultPrevented).toBe(false);
+    expect(grid().style.width).toBe(gridWidth(60));
+
+    for (const init of [{ ctrlKey: true }, { metaKey: true }]) {
+      const before = grid().style.width;
+      const ev = createEvent.wheel(scroller, { deltaY: -100, ...init });
+      fireEvent(scroller, ev);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(grid().style.width).not.toBe(before);
+    }
+  });
+});
+
+describe('Bedienhilfen der Zeitleiste', () => {
+  const wallClip = (extra: Partial<Timeline['clips'][number]> = {}): Timeline => ({
+    version: 1,
+    clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer: 10, einpassung: 'füllen', ...extra }],
+  });
+  const playing = () => screen.queryByRole('button', { name: 'Pause' }) !== null;
+
+  it('löst mit der Leertaste nichts aus, solange ein Button den Fokus hat', () => {
+    render(<TimelineEditor timeline={wallClip()} assets={[asset('a1')]} bezelPx={99} />);
+    screen.getByRole('button', { name: 'Zum Anfang' }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: ' ' });
+    expect(playing()).toBe(false);
+
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(playing()).toBe(true);
+  });
+
+  it('schaltet mit der Leertaste die Wiedergabe um, wenn ein Clip den Fokus hat', () => {
+    render(<TimelineEditor timeline={wallClip()} assets={[asset('a1')]} bezelPx={99} />);
+    const clipEl = document.querySelector<HTMLElement>('[data-clip-id="c1"]')!;
+    fireEvent.click(clipEl);
+    clipEl.focus();
+    fireEvent.keyDown(clipEl, { key: ' ' });
+    expect(playing()).toBe(true);
+    fireEvent.keyDown(clipEl, { key: ' ' });
+    expect(playing()).toBe(false);
+    expect(clipEl).toHaveAttribute('aria-pressed', 'true');
+
+    // Mit Zusatztaste schaltet sie nur die Auswahl um.
+    fireEvent.keyDown(clipEl, { key: ' ', shiftKey: true });
+    expect(clipEl).toHaveAttribute('aria-pressed', 'false');
+    expect(playing()).toBe(false);
+  });
+
+  it('lässt Entf auch bei fokussiertem Clip wirken', () => {
+    const onChange = vi.fn();
+    render(<Harness initial={wallClip()} assets={[asset('a1')]} onChange={onChange} />);
+    const clipEl = document.querySelector<HTMLElement>('[data-clip-id="c1"]')!;
+    fireEvent.click(clipEl);
+    clipEl.focus();
+    fireEvent.keyDown(clipEl, { key: 'Delete' });
+    expect(onChange.mock.calls[0]![0].clips).toHaveLength(0);
+  });
+
+  it('beschriftet die Bereichsauswahl je nach Clip-Auswahl als Ziel oder Monitor', () => {
+    render(<TimelineEditor timeline={wallClip()} assets={[asset('a1')]} bezelPx={99} onChange={vi.fn()} />);
+    expect(screen.getByText('Ziel:')).toHaveAttribute('title', 'Monitor für Einfügen');
+    expect(screen.queryByText('Monitor:')).toBeNull();
+    fireEvent.click(document.querySelector('[data-clip-id="c1"]')!);
+    expect(screen.getByText('Monitor:')).toHaveAttribute('title', 'Ausgewählte Clips verschieben');
+    expect(screen.queryByText('Ziel:')).toBeNull();
+  });
+
+  it('zeigt die Tastenkürzel in einem Hilfe-Fenster', async () => {
+    const user = userEvent.setup();
+    render(<TimelineEditor timeline={empty} assets={[]} bezelPx={99} />);
+    await user.click(screen.getByRole('button', { name: 'Tastenkürzel anzeigen' }));
+    const help = await screen.findByTestId('shortcut-help');
+    for (const key of ['Leertaste', 'Entf / Backspace', 'Cmd/Ctrl + Z', 'Alt', 'Shift', 'Cmd/Ctrl + Scroll']) {
+      expect(within(help).getByText(key)).toBeInTheDocument();
+    }
+  });
+
+  it('macht beide Trim-Griffe 10 px breit, höchstens 30 % eines kurzen Clips', () => {
+    const { container } = render(<TimelineEditor timeline={wallClip()} assets={[asset('a1')]} bezelPx={99} />);
+    const handles = container.querySelectorAll('[data-clip-id="c1"] > span.cursor-ew-resize');
+    expect(handles).toHaveLength(2);
+    for (const handle of handles) expect(handle).toHaveClass('w-2.5', 'max-w-[30%]');
+  });
+});
+
+describe('Inspektor „Ausgewähltes Medium“', () => {
+  const portrait = asset('p', 'bild', undefined, { breite: 1080, hoehe: 1920 });
+  const base = { id: 'c1', assetId: 'p', bereich: 'alle', start: 0, dauer: 10, einpassung: 'füllen' } as const;
+  const inspector = (clip: Timeline['clips'][number], a: Asset = portrait, onUpdate = vi.fn(() => true)) => {
+    render(<ClipInspector clip={clip} asset={a} bezelPx={99} onUpdate={onUpdate} onRemove={vi.fn()} />);
+    return onUpdate;
+  };
+  const advanced = () => screen.getByText('Erweitert (Position, Drehung, Projektion)').closest('details')!;
+
+  it.each([
+    ['Bild', portrait],
+    ['Video', asset('p', 'video', 10, { breite: 1000, hoehe: 1200 })],
+  ])('warnt, wenn ein hochformatiges %s die ganze Wand füllt, und löst es mit einem Klick', (_typ, a) => {
+    const onUpdate = inspector({ ...base }, a);
+    const warning = screen.getByTestId('portrait-wall-warning');
+    expect(warning).toHaveTextContent('Hochformat über alle 3 Monitore schneidet ~⅔ ab.');
+    fireEvent.click(within(warning).getByRole('button', { name: 'Ganz sichtbar' }));
+    expect(onUpdate).toHaveBeenCalledWith({ ...base, einpassung: 'einpassen' });
+  });
+
+  it.each([
+    ['Einzelmonitor', { ...base, bereich: 1 as const }, portrait],
+    ['ganz sichtbar', { ...base, einpassung: 'einpassen' as const }, portrait],
+    ['Querformat', { ...base }, asset('p', 'bild', undefined, { breite: 1920, hoehe: 1080 })],
+  ])('warnt nicht bei %s', (_name, clip, a) => {
+    inspector(clip, a);
+    expect(screen.queryByTestId('portrait-wall-warning')).toBeNull();
+  });
+
+  it('benennt die Einpassung verständlich', () => {
+    inspector({ ...base });
+    const group = screen.getByRole('group', { name: 'Einpassung' });
+    expect(within(group).getByRole('button', { name: 'Bildschirmfüllend' })).toHaveAttribute('title');
+    expect(within(group).getByRole('button', { name: 'Ganz sichtbar' })).toHaveAttribute('title');
+  });
+
+  it.each([
+    [undefined, 90],
+    [90, -180],
+    [-180, -90],
+    [45, 90],
+  ])('dreht von %s° auf den nächsten 90°-Schritt %s°', (drehung, next) => {
+    const onUpdate = inspector({ ...base, drehung });
+    const rotate = screen.getByRole('button', { name: '90° drehen' });
+    expect(rotate.closest('details')).toBeNull();
+    fireEvent.click(rotate);
+    expect(onUpdate).toHaveBeenCalledWith({ ...base, drehung: next });
+  });
+
+  it('klappt Position, Drehung, Versatz und Projektion unter „Erweitert“ ein', () => {
+    inspector({ ...base, bereich: 1, projektion: 'monitor' });
+    expect(advanced().open).toBe(false);
+    for (const el of [
+      screen.getByRole('group', { name: 'Projektion' }),
+      screen.getByRole('button', { name: /Versatz anpassen/ }),
+      screen.getByLabelText('X (px)'),
+      screen.getByLabelText('Drehung (°)'),
+    ]) {
+      expect(advanced()).toContainElement(el);
+    }
+  });
+
+  it('hält die Warnung „nichts sichtbar“ samt Abhilfe außerhalb von „Erweitert“', () => {
+    const onUpdate = inspector({ ...base, bereich: 1, projektion: 'wand', verschiebung: { x: 9000, y: 0 } });
+    const warning = screen.getByTestId('invisible-warning');
+    expect(warning.closest('details')).toBeNull();
+    fireEvent.click(within(warning).getByRole('button', { name: 'Monitor füllen' }));
+    expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ projektion: 'monitor' }));
   });
 });

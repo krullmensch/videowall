@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { ShieldCheck, Upload } from 'iconoir-react';
+import { Upload } from 'iconoir-react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { HeaderSlotContext } from './components/HeaderSlot';
 import { MobileChromeProvider, useMobileChrome } from './components/mobile/MobileChromeContext';
 import { Toaster } from './components/ui/Toaster';
 import { VideowandMark } from './components/VideowandMark';
-import { ui } from './lib/ui';
+import { cn, ui } from './lib/ui';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { DatenschutzPage } from './pages/DatenschutzPage';
 import { StatusPage } from './pages/StatusPage';
@@ -31,7 +31,11 @@ function AppShell() {
         className={
           hideHeader
             ? 'flex h-[100svh] flex-col overflow-hidden overscroll-none bg-black text-zinc-50'
-            : 'flex min-h-dvh flex-col bg-black text-zinc-50 md:h-dvh md:overflow-hidden'
+            : cn(
+                'flex min-h-dvh flex-col bg-black text-zinc-50',
+                // Studio-Seiten stapeln bis lg und scrollen dabei; Admin bleibt ab md bildschirmfüllend.
+                isAdmin ? 'md:h-dvh md:overflow-hidden' : 'lg:h-dvh lg:overflow-hidden',
+              )
         }
       >
         {!hideHeader && (
@@ -46,21 +50,14 @@ function AppShell() {
               <span className="hidden lg:inline">Videowand HSBI</span>
             </Link>
 
-            <nav className="flex shrink-0 items-center gap-1 lg:ml-2" aria-label="Hauptnavigation">
-              <Link
-                to={isAdmin ? '/' : '/admin'}
-                aria-label={isAdmin ? 'Upload-Bereich' : 'Admin-Bereich'}
-                title={isAdmin ? 'Upload-Bereich' : 'Admin-Bereich'}
-                className={ui.ghost}
-              >
-                {isAdmin ? (
+            {isAdmin && (
+              <nav className="flex shrink-0 items-center gap-1 lg:ml-2" aria-label="Hauptnavigation">
+                <Link to="/" aria-label="Upload-Bereich" title="Upload-Bereich" className={ui.ghost}>
                   <Upload className="size-4" aria-hidden="true" />
-                ) : (
-                  <ShieldCheck className="size-4" aria-hidden="true" />
-                )}
-                <span className="hidden md:inline">{isAdmin ? 'Upload-Bereich' : 'Admin-Bereich'}</span>
-              </Link>
-            </nav>
+                  <span className="hidden md:inline">Upload-Bereich</span>
+                </Link>
+              </nav>
+            )}
 
             <div ref={setHeaderSlot} className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2" />
           </header>

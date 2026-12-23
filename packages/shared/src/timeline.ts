@@ -1,6 +1,6 @@
 import type { Asset, Clip, ClipBereich, ClipProjektion, Timeline } from './types.js';
 
-export const DEFAULT_IMAGE_DURATION_SECONDS = 30;
+export const DEFAULT_IMAGE_DURATION_SECONDS = 15;
 export const DURATION_TOLERANCE_SECONDS = 0.05;
 /** Upper bound for free clip translation in wall pixels (about three wall widths). */
 export const MAX_VERSCHIEBUNG_PX = 10000;
@@ -237,12 +237,12 @@ export function defaultAssetDuration(asset: Pick<Asset, 'typ' | 'dauer'>): numbe
   return DEFAULT_IMAGE_DURATION_SECONDS;
 }
 
+/** A single monitor shows the whole medium; only "Ganze Wand" clips are projected across the wall. */
 export function defaultProjektionForAsset(
-  asset: Pick<Asset, 'breite' | 'hoehe'>,
+  _asset: Pick<Asset, 'breite' | 'hoehe'>,
   bereich: ClipBereich,
 ): ClipProjektion {
-  if (bereich === 'alle') return 'wand';
-  return asset.hoehe > asset.breite ? 'monitor' : 'wand';
+  return bereich === 'alle' ? 'wand' : 'monitor';
 }
 
 export function createFullWallClip(
