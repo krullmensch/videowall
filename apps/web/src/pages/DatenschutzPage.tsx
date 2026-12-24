@@ -101,7 +101,7 @@ export function DatenschutzPage() {
           </p>
         </section>
 
-        <Link to="/" className="text-[12px] text-zinc-400 underline">
+        <Link to="/" className="inline-flex min-h-11 items-center self-start text-[13px] text-zinc-400 underline">
           Zurück zur Startseite
         </Link>
       </div>

@@ -119,6 +119,8 @@ export function UploadPage() {
   const [resetOpen, setResetOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
 
+  const [fieldErrors, setFieldErrors] = useState<{ titel?: string; einreicherName?: string }>({});
+
   const titelInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
@@ -212,6 +214,7 @@ export function UploadPage() {
     if (tourActive) return;
     controller.setNotice(null);
     const validation = controller.validateSubmit();
+    setFieldErrors(validation.fieldErrors);
     if (!validation.valid) {
       controller.setError(validation.firstMessage ?? null);
       if (validation.fieldErrors.titel) titelInputRef.current?.focus();
@@ -330,7 +333,8 @@ export function UploadPage() {
                   ? 'Mindestens einen Clip anlegen'
                   : 'Beitrag einreichen'
           }
-          className={ui.primary}
+          // Ohne Clip ist Hochladen der nächste Schritt, nicht Einreichen.
+          className={shownTimeline.clips.length > 0 ? ui.primary : ui.secondary}
         >
           <SendDiagonal className="size-4" aria-hidden="true" />
           <span className={ui.srLabel}>{busy ? 'Wird eingereicht…' : 'Beitrag einreichen'}</span>
@@ -417,11 +421,19 @@ export function UploadPage() {
                   type="text"
                   value={shownTitel}
                   readOnly={tourActive}
-                  onChange={(e) => setTitel(e.target.value)}
+                  onChange={(e) => {
+                    setTitel(e.target.value);
+                    setFieldErrors((prev) => ({ ...prev, titel: undefined }));
+                  }}
+                  aria-invalid={Boolean(fieldErrors.titel) || undefined}
+                  aria-describedby={fieldErrors.titel ? 'titel-error' : undefined}
                   placeholder="z. B. Semesterausstellung 2026"
-                  className={ui.input}
+                  className={cn(ui.input, fieldErrors.titel && 'border-red-400/70')}
                 />
               </label>
+              {fieldErrors.titel && (
+                <p id="titel-error" className="-mt-2 text-[12px] text-red-400">{fieldErrors.titel}</p>
+              )}
 
               <label htmlFor="einreicherName" className="flex flex-col gap-1 text-[12px] text-zinc-300">
                 <span className={ui.label}>Dein Name *</span>
@@ -431,11 +443,20 @@ export function UploadPage() {
                   type="text"
                   value={shownName}
                   readOnly={tourActive}
-                  onChange={(e) => setEinreicherName(e.target.value)}
+                  onChange={(e) => {
+                    setEinreicherName(e.target.value);
+                    setFieldErrors((prev) => ({ ...prev, einreicherName: undefined }));
+                  }}
+                  autoComplete="name"
+                  aria-invalid={Boolean(fieldErrors.einreicherName) || undefined}
+                  aria-describedby={fieldErrors.einreicherName ? 'einreicherName-error' : undefined}
                   placeholder="Vor- und Nachname"
-                  className={ui.input}
+                  className={cn(ui.input, fieldErrors.einreicherName && 'border-red-400/70')}
                 />
               </label>
+              {fieldErrors.einreicherName && (
+                <p id="einreicherName-error" className="-mt-2 text-[12px] text-red-400">{fieldErrors.einreicherName}</p>
+              )}
 
               <label htmlFor="kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
                 <span className={ui.label}>Kontakt (optional)</span>
@@ -497,11 +518,11 @@ export function UploadPage() {
               to="/datenschutz"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[11px] text-zinc-500 underline"
+              className="inline-flex min-h-6 items-center text-[12px] text-zinc-400 underline hover:text-zinc-200"
             >
               Datenschutz
             </Link>
-            <Link to="/admin" className="text-[11px] text-zinc-500 underline">
+            <Link to="/admin" className="inline-flex min-h-6 items-center text-[12px] text-zinc-400 underline hover:text-zinc-200">
               Admin
             </Link>
           </div>

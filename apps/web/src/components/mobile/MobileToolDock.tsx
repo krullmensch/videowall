@@ -26,7 +26,7 @@ export interface MobileToolDockProps {
 }
 
 const DOCK_BUTTON =
-  'flex min-h-[48px] w-full touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40';
+  'flex min-h-[48px] w-full touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] phone-landscape:min-h-[44px] phone-landscape:flex-row phone-landscape:gap-2 font-medium transition-colors disabled:pointer-events-none disabled:opacity-40';
 
 /**
  * Bottom tool dock: the three entry points into the mobile sheets (media, layout, edit).
@@ -42,7 +42,7 @@ export function MobileToolDock({
   onOpenEdit,
 }: MobileToolDockProps) {
   return (
-    <div className="grid shrink-0 grid-cols-3 items-center gap-2 border-t border-white/10 bg-black px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5">
+    <div className="grid shrink-0 grid-cols-3 items-center gap-2 border-t border-white/10 bg-black px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 phone-landscape:pb-[max(0.125rem,env(safe-area-inset-bottom))] phone-landscape:pt-0.5">
       <button
         type="button"
         data-tour="mobile-medien"
@@ -59,7 +59,7 @@ export function MobileToolDock({
           {activeUploadCount > 0 && (
             <span
               aria-label={`${activeUploadCount} aktive Uploads`}
-              className="absolute -right-2 -top-1.5 min-w-[16px] rounded-full bg-white px-1 text-center font-mono text-[9px] leading-4 text-black tabular-nums"
+              className="absolute -right-2 -top-1.5 min-w-[16px] rounded-full bg-white px-1 text-center font-mono text-[10px] leading-4 text-black tabular-nums"
             >
               {activeUploadCount}
             </span>
@@ -82,7 +82,7 @@ export function MobileToolDock({
         <ThreeScreensIcon className="size-5" />
         <span className="flex items-center gap-1">
           Layout
-          <span className="text-[9px] font-normal text-zinc-500">{layoutHint}</span>
+          <span className="text-[11px] font-normal text-zinc-500">{layoutHint}</span>
         </span>
       </button>
 

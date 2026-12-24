@@ -267,14 +267,14 @@ export function DateRangePicker({
   const errorMsg = textError ? MSG_INVALID : rangeInverted ? MSG_ORDER : endInPast ? MSG_PAST_END : '';
   const bisInvalid = textError === 'bis' || (!textError && (rangeInverted || endInPast));
 
-  const inputClass = cn(compact ? ui.inputSm : cn(ui.input, 'font-mono text-[12px] tabular-nums'), 'min-w-0');
+  const inputClass = cn(compact ? ui.inputSm : cn(ui.input, 'px-2 font-mono sm:text-[12px] tabular-nums lg:px-1.5 xl:px-3'), 'min-w-0');
   const vonId = idPrefix ? `${idPrefix}-von` : undefined;
   const bisId = idPrefix ? `${idPrefix}-bis` : undefined;
 
   return (
     <div ref={rootRef} className="relative" role="group" aria-label={label}>
       {label && <div className={cn(ui.label, 'mb-1.5')}>{label}</div>}
-      <div className={cn('flex items-center', compact ? 'gap-1.5' : 'gap-2')}>
+      <div className={cn('flex items-center', compact ? 'gap-1.5' : 'gap-2 lg:gap-1 xl:gap-2')}>
         <input
           id={vonId}
           type="text"
@@ -293,7 +293,7 @@ export function DateRangePicker({
           onBlur={(e) => commit('von', e.target.value)}
           onKeyDown={keyHandler('von')}
         />
-        <span aria-hidden className="text-zinc-600">
+        <span aria-hidden className="text-zinc-500">
           –
         </span>
         <input

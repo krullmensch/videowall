@@ -202,20 +202,20 @@ export function LayoutTemplates({ onFullWall, onThreeMonitors, disabled = false 
         onClick={onFullWall}
         disabled={disabled}
         title="Erzeugt einen Wand-Clip über Monitor 1–3"
-        className={cn(ui.secondary, 'w-full justify-start px-3')}
+        className={cn(ui.secondary, 'h-auto min-h-11 w-full justify-start whitespace-normal px-3 py-1.5 text-left sm:h-auto sm:min-h-9')}
       >
         <ViewColumns3 className="size-4" aria-hidden="true" />
-        <span className="truncate">Querformat über alle drei verteilen</span>
+        <span>Querformat über alle drei verteilen</span>
       </button>
       <button
         type="button"
         onClick={onThreeMonitors}
         disabled={disabled}
         title="Jeweils 1 Medium pro Monitor"
-        className={cn(ui.secondary, 'w-full justify-start px-3')}
+        className={cn(ui.secondary, 'h-auto min-h-11 w-full justify-start whitespace-normal px-3 py-1.5 text-left sm:h-auto sm:min-h-9')}
       >
         <MultiplePages className="size-4" aria-hidden="true" />
-        <span className="truncate">Drei Hochformate nebeneinander</span>
+        <span>Drei Hochformate nebeneinander</span>
       </button>
     </div>
   );

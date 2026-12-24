@@ -1,4 +1,4 @@
-import { HelpCircle, MoreHoriz, Redo, Undo } from 'iconoir-react';
+import { HelpCircle, MoreHoriz, Redo, Refresh, Undo } from 'iconoir-react';
 import { ActionMenu, type ActionMenuItem } from '../ui/ActionMenu';
 import type { SaveStatus } from '../../hooks/useStudioController';
 import { cn } from '../../lib/ui';
@@ -63,6 +63,7 @@ export function MobileTopBar({
   canRedo = false,
 }: MobileTopBarProps) {
   const items: ActionMenuItem[] = [];
+  if (onStartTutorial) items.push({ id: 'tutorial', label: 'Tutorial starten', onSelect: onStartTutorial });
   if (onOpenHelp) items.push({ id: 'help', label: 'Kurzhilfe', onSelect: onOpenHelp });
   items.push(
     { id: 'admin', label: 'Admin-Bereich', onSelect: onNavigateAdmin },
@@ -101,7 +102,8 @@ export function MobileTopBar({
               onClick={onStartTutorial}
               aria-label="Tutorial starten"
               title="Tutorial starten"
-              className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+              // Auf sehr schmalen Handys braucht die Speicheranzeige den Platz; der Eintrag bleibt im Menü.
+              className="inline-flex max-[374px]:hidden size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
             >
               <HelpCircle className="size-5" aria-hidden="true" />
             </button>
@@ -143,7 +145,7 @@ export function MobileTopBar({
               {formatClockDuration(totalDuration)}
             </span>
             {overLimit && (
-              <span className="text-[9px] font-medium text-amber-400/80">
+              <span className="text-[11px] font-medium text-amber-300">
                 &gt; 60s
               </span>
             )}
@@ -153,10 +155,12 @@ export function MobileTopBar({
               <button
                 type="button"
                 onClick={onRetrySave}
+                aria-label="Fehler · Erneut"
                 title={saveError ?? 'Entwurf konnte nicht gespeichert werden.'}
                 className="-my-3 min-h-[36px] max-w-full cursor-pointer truncate px-2 text-[11px] font-medium leading-none text-amber-300 underline-offset-2 hover:text-amber-200 active:underline"
               >
-                Fehler · Erneut
+                Fehler<span className="max-[374px]:hidden"> · Erneut</span>
+                <Refresh className="ml-1 hidden size-3 max-[374px]:inline" aria-hidden="true" />
               </button>
             ) : saveStatus === 'saving' || saveStatus === 'dirty' ? (
               <span className="text-[11px] leading-none text-zinc-400">Speichert…</span>
@@ -171,7 +175,7 @@ export function MobileTopBar({
           data-tour="mobile-weiter"
           onClick={onOpenSubmit}
           disabled={submitDisabled}
-          className="inline-flex h-10 min-h-[40px] min-w-[76px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-white px-4 text-[13px] font-semibold text-black transition-colors active:bg-zinc-200 disabled:pointer-events-none disabled:opacity-40"
+          className="inline-flex h-11 min-w-[76px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-white px-4 text-[13px] font-semibold text-black transition-colors active:bg-zinc-200 disabled:pointer-events-none disabled:opacity-40"
         >
           {hasActiveUploads ? `Lädt (${activeUploadCount})…` : 'Weiter'}
         </button>

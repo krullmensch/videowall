@@ -161,7 +161,7 @@ function AssetPreviewState({ asset }: { asset: Asset }) {
           progress={progress}
           label={`Vorschau für ${asset.originalName} wird konvertiert`}
         />
-        <p className="text-[10px] leading-snug text-zinc-500">
+        <p className="text-[11px] leading-snug text-zinc-400">
           {`${fileTypeLabel(asset)} läuft nicht in jedem Browser, deshalb erstellt der Server eine H.264-Vorschau. Der Upload selbst ist schon fertig.`}
         </p>
       </div>
@@ -327,7 +327,7 @@ export function MediaLibrary({
         >
           <Upload className="size-5 text-zinc-500" aria-hidden="true" />
           <p className="text-[12px] text-zinc-400">Videos oder Bilder überall auf der Seite ablegen</p>
-          <button type="button" onClick={() => inputRef.current?.click()} className={ui.secondary}>
+          <button type="button" onClick={() => inputRef.current?.click()} className={assets.length === 0 ? ui.primary : ui.secondary}>
             <Upload className="size-4" aria-hidden="true" />
             Dateien auswählen
           </button>
@@ -400,13 +400,16 @@ export function MediaLibrary({
                   }}
                   onDragEnd={() => endDrag()}
                 >
-                  <input
-                    type="checkbox"
-                    checked={selected}
-                    onChange={() => onToggleSelect(asset.id)}
-                    aria-label={`${asset.originalName} auswählen`}
-                    className="size-3.5 shrink-0 accent-white"
-                  />
+                  {/* Das Label vergrößert die Klickfläche der Checkbox. */}
+                  <label className="-m-1.5 flex shrink-0 cursor-pointer p-1.5">
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      onChange={() => onToggleSelect(asset.id)}
+                      aria-label={`${asset.originalName} auswählen`}
+                      className="size-4 accent-white"
+                    />
+                  </label>
                   <AssetThumbnail
                     asset={asset}
                     className="size-9 shrink-0 overflow-hidden rounded border border-white/10 bg-black"
@@ -415,7 +418,7 @@ export function MediaLibrary({
                     <p className="truncate text-[12px] font-medium text-zinc-100" title={asset.originalName}>
                       {asset.originalName}
                     </p>
-                    <p className="font-mono text-[10px] text-zinc-500 tabular-nums">
+                    <p className="text-[11px] text-zinc-400 tabular-nums">
                       {asset.typ === 'video' ? 'Video' : 'Bild'} · {asset.breite}×{asset.hoehe}
                       {asset.typ === 'video' && typeof asset.dauer === 'number'
                         ? ` · ${formatDuration(asset.dauer)}`

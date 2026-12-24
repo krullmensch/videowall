@@ -504,7 +504,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                             >
                               <EingangThumbnail entry={entry} />
                               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                <span className="truncate text-[13px] font-medium text-zinc-100">{beitrag.titel}</span>
+                                <span className="line-clamp-2 text-[13px] leading-snug font-medium text-zinc-100">{beitrag.titel}</span>
                                 <span className="truncate text-[11px] text-zinc-400">
                                   {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
                                 </span>
@@ -805,7 +805,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                               aria-label={`${beitrag.titel} verschieben`}
                               title="Ziehen zum Sortieren"
                               disabled={busy || editingDateItem?.id === beitrag.id}
-                              className="mt-0.5 shrink-0 cursor-grab touch-none rounded text-zinc-600 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default"
+                              className="-m-1 mt-[-2px] shrink-0 cursor-grab touch-none rounded p-1 text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default"
                             >
                               <Drag className="size-4" aria-hidden="true" />
                             </button>
@@ -1212,8 +1212,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                             }}
                             className={ui.selectSm}
                           >
-                            <option value="cw">90° im Uhrzeigersinn (cw)</option>
-                            <option value="ccw">90° gegen Uhrzeigersinn (ccw)</option>
+                            <option value="cw">90° rechts (cw)</option>
+                            <option value="ccw">90° links (ccw)</option>
                           </select>
                         </label>
                       ))}

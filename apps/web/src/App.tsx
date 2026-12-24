@@ -44,7 +44,7 @@ function AppShell() {
               to="/"
               aria-label="Videowand HSBI"
               title="Videowand HSBI"
-              className="flex h-9 min-w-8 shrink-0 items-center gap-2.5 text-[14px] font-semibold tracking-tight text-zinc-50"
+              className="flex h-11 min-w-11 shrink-0 items-center gap-2.5 text-[14px] font-semibold tracking-tight text-zinc-50"
             >
               <VideowandMark className="size-9 shrink-0" />
               <span className="hidden lg:inline">Videowand HSBI</span>

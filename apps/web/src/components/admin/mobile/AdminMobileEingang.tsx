@@ -180,7 +180,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                 >
                   <EingangThumbnail entry={entry} />
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
-                    <span className="truncate text-[15px] font-semibold text-zinc-100">{b.titel}</span>
+                    <span className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</span>
                     <span className="truncate text-[12px] text-zinc-400">
                       {b.einreicherName} · <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span> ·{' '}
                       {entry.assets.length} Medien
@@ -188,7 +188,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                     <span className="text-[11px] text-zinc-500">
                       Eingereicht am {new Date(b.eingereichtAm ?? b.erstelltAm).toLocaleDateString('de-DE')}
                     </span>
-                    {zeitraum && <span className="truncate text-[11px] text-zinc-500">Abspielzeitraum: {zeitraum}</span>}
+                    {zeitraum && <span className="text-[11px] text-zinc-500">Abspielzeitraum: {zeitraum}</span>}
                   </span>
                 </button>
               </li>

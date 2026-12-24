@@ -59,7 +59,7 @@ export function ConfirmDialog({
               className={cn(
                 'inline-flex h-10 sm:h-9 items-center justify-center rounded-md px-3 sm:px-3.5 whitespace-nowrap text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2',
                 destructive
-                  ? 'bg-red-500 text-white hover:bg-red-400 focus-visible:ring-red-400/50'
+                  ? 'bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-400/50'
                   : ui.primary,
               )}
             >

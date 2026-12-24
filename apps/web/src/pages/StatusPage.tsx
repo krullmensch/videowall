@@ -186,6 +186,7 @@ export function StatusPage() {
     { paused: !isDraft },
   );
 
+  const [fieldErrors, setFieldErrors] = useState<{ titel?: string; einreicherName?: string }>({});
   const [withdrawBusy, setWithdrawBusy] = useState(false);
   const [withdrawn, setWithdrawn] = useState(false);
   const [confirmWithdrawOpen, setConfirmWithdrawOpen] = useState(false);
@@ -337,6 +338,7 @@ export function StatusPage() {
 
   const handleSubmit = async () => {
     const res = await controller.submit({ hasActiveUploads: uploadQueue.hasActiveUploads });
+    setFieldErrors(res.ok ? {} : res.fieldErrors);
     if (res.ok) setNotice('Beitrag wurde eingereicht.');
   };
 
@@ -487,10 +489,10 @@ export function StatusPage() {
       </HeaderActions>
 
       {/* Kompakte Status-Link-Leiste */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#09090b] px-4 py-1.5 text-[12px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#09090b] px-4 py-0.5 text-[12px] sm:py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <span className="shrink-0 font-medium text-zinc-400">Privater Status-Link</span>
-          <code className="truncate rounded border border-white/10 bg-black px-2 py-0.5 font-mono text-[11px] text-zinc-200">
+          <code className="hidden truncate sm:block rounded border border-white/10 bg-black px-2 py-0.5 font-mono text-[11px] text-zinc-200">
             {privateLink}
           </code>
         </div>
@@ -498,7 +500,7 @@ export function StatusPage() {
           <button
             type="button"
             onClick={() => void handleCopyLink()}
-            className={cn(ui.ghost, 'h-8 px-2.5 text-[12px]')}
+            className={cn(ui.ghost, 'px-2.5 text-[12px]')}
           >
             {copied ? (
               <Check className="size-4 text-emerald-400" aria-hidden="true" />
@@ -511,7 +513,7 @@ export function StatusPage() {
             <button
               type="button"
               onClick={() => void handleShareLink()}
-              className={cn(ui.ghost, 'h-8 px-2.5 text-[12px]')}
+              className={cn(ui.ghost, 'px-2.5 text-[12px]')}
             >
               <ShareIos className="size-4" aria-hidden="true" />
               <span>Teilen</span>
@@ -591,20 +593,36 @@ export function StatusPage() {
                     id="status-titel"
                     type="text"
                     value={titel}
-                    onChange={(e) => setTitel(e.target.value)}
-                    className={ui.input}
+                    onChange={(e) => {
+                      setTitel(e.target.value);
+                      setFieldErrors((prev) => ({ ...prev, titel: undefined }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.titel) || undefined}
+                    aria-describedby={fieldErrors.titel ? 'status-titel-error' : undefined}
+                    className={cn(ui.input, fieldErrors.titel && 'border-red-400/70')}
                   />
                 </label>
+                {fieldErrors.titel && (
+                  <p id="status-titel-error" className="-mt-2 text-[12px] text-red-400">{fieldErrors.titel}</p>
+                )}
                 <label htmlFor="status-name" className="flex flex-col gap-1 text-[12px] text-zinc-300">
                   <span className={ui.label}>Dein Name *</span>
                   <input
                     id="status-name"
                     type="text"
                     value={einreicherName}
-                    onChange={(e) => setEinreicherName(e.target.value)}
-                    className={ui.input}
+                    onChange={(e) => {
+                      setEinreicherName(e.target.value);
+                      setFieldErrors((prev) => ({ ...prev, einreicherName: undefined }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.einreicherName) || undefined}
+                    aria-describedby={fieldErrors.einreicherName ? 'status-name-error' : undefined}
+                    className={cn(ui.input, fieldErrors.einreicherName && 'border-red-400/70')}
                   />
                 </label>
+                {fieldErrors.einreicherName && (
+                  <p id="status-name-error" className="-mt-2 text-[12px] text-red-400">{fieldErrors.einreicherName}</p>
+                )}
                 <label htmlFor="status-kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
                   <span className={ui.label}>Kontakt (optional)</span>
                   <input
@@ -663,13 +681,48 @@ export function StatusPage() {
         /* Eingereicht: nur große Vorschau + aktueller Status */
         <div
           data-testid="submitted-status-view"
-          className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto bg-[#050507] px-4 py-6"
+          className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto bg-[#050507] px-4 py-6"
         >
-          <div className="flex w-full max-w-4xl flex-col items-center gap-3">
+          {/* Status zuerst: Er ist der Grund, warum der Link geöffnet wird. */}
+          <section
+            data-testid="submitted-status-card"
+            className="mb-6 mt-auto w-full max-w-xl shrink-0 rounded-lg border border-white/10 bg-[#09090b] p-5 text-center"
+          >
+            <span className={cn(ui.badge, 'h-7 px-3 text-[13px]')}>
+              <span className={cn('size-2 rounded-full', STATUS_DOT[beitrag.status])} aria-hidden="true" />
+              <span>{STATUS_LABELS[beitrag.status]}</span>
+            </span>
+            <h1 className="mt-3 text-[16px] font-semibold text-zinc-50 text-balance">
+              {beitrag.titel || 'Unbenannter Beitrag'}
+            </h1>
+            <p className="mt-1 text-[12px] text-zinc-400">
+              Von {beitrag.einreicherName} · {beitrag.dauer.toFixed(1)} s
+            </p>
+            {abspielzeitraumText && (
+              <p className="mt-0.5 text-[12px] text-zinc-400">Abspielzeitraum: {abspielzeitraumText}</p>
+            )}
+            <div className="mt-4 flex flex-col gap-1.5 text-[13px] text-zinc-300 text-pretty">
+              {beitrag.status === 'eingereicht' && (
+                <p>Dein Beitrag wurde eingereicht und wartet auf Freigabe.</p>
+              )}
+              {beitrag.status === 'freigegeben' && (
+                <p>{renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}</p>
+              )}
+              {beitrag.status === 'abgelehnt' && <p>Dieser Beitrag wurde abgelehnt.</p>}
+              {beitrag.status === 'abgelehnt' && beitrag.ablehnungsgrund && (
+                <p data-testid="rejection-reason" className="break-words text-zinc-200">
+                  Begründung: {beitrag.ablehnungsgrund}
+                </p>
+              )}
+              {beitrag.status === 'archiviert' && <p>Dieser Beitrag wurde archiviert.</p>}
+              {beitrag.status !== 'eingereicht' && <p className="text-zinc-400">{LOCKED_TEXT}</p>}
+            </div>
+          </section>
+          <div className="flex w-full max-w-4xl flex-col items-center gap-3 mb-auto">
             {assets.length > 0 && beitrag.timeline.clips.length > 0 ? (
               <>
                 {/* Ab md misst sich die Leinwand an ihrer Höhe (wall-stage). */}
-                <div className="flex w-full flex-col md:h-[52dvh] md:shrink-0">
+                <div className="flex w-full flex-col md:h-[44dvh] md:shrink-0">
                   <WallPreviewCanvas
                     bezelPx={bezelPx}
                     timeline={beitrag.timeline}
@@ -716,7 +769,7 @@ export function StatusPage() {
                       submittedPlayback.seek(Number(e.target.value));
                     }}
                     aria-label="Abspielposition"
-                    className="min-w-0 flex-1 accent-white"
+                    className="h-11 min-w-0 flex-1 accent-white sm:h-6"
                   />
                 </div>
               </>
@@ -733,54 +786,19 @@ export function StatusPage() {
               </div>
             )}
           </div>
-
-          <section
-            data-testid="submitted-status-card"
-            className="mt-6 w-full max-w-xl rounded-lg border border-white/10 bg-[#09090b] p-5 text-center"
-          >
-            <span className={cn(ui.badge, 'h-7 px-3 text-[13px]')}>
-              <span className={cn('size-2 rounded-full', STATUS_DOT[beitrag.status])} aria-hidden="true" />
-              <span>{STATUS_LABELS[beitrag.status]}</span>
-            </span>
-            <h1 className="mt-3 text-[16px] font-semibold text-zinc-50 text-balance">
-              {beitrag.titel || 'Unbenannter Beitrag'}
-            </h1>
-            <p className="mt-1 text-[12px] text-zinc-400">
-              Von {beitrag.einreicherName} · {beitrag.dauer.toFixed(1)} s
-            </p>
-            {abspielzeitraumText && (
-              <p className="mt-0.5 text-[12px] text-zinc-400">Abspielzeitraum: {abspielzeitraumText}</p>
-            )}
-            <div className="mt-4 flex flex-col gap-1.5 text-[13px] text-zinc-300 text-pretty">
-              {beitrag.status === 'eingereicht' && (
-                <p>Dein Beitrag wurde eingereicht und wartet auf Freigabe.</p>
-              )}
-              {beitrag.status === 'freigegeben' && (
-                <p>{renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}</p>
-              )}
-              {beitrag.status === 'abgelehnt' && <p>Dieser Beitrag wurde abgelehnt.</p>}
-              {beitrag.status === 'abgelehnt' && beitrag.ablehnungsgrund && (
-                <p data-testid="rejection-reason" className="break-words text-zinc-200">
-                  Begründung: {beitrag.ablehnungsgrund}
-                </p>
-              )}
-              {beitrag.status === 'archiviert' && <p>Dieser Beitrag wurde archiviert.</p>}
-              {beitrag.status !== 'eingereicht' && <p className="text-amber-200">{LOCKED_TEXT}</p>}
-            </div>
-          </section>
         </div>
       )}
 
-      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/10 bg-[#09090b] px-4 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/10 bg-[#09090b] px-4 sm:py-2">
         <Link
           to="/datenschutz"
           target="_blank"
           rel="noopener noreferrer"
-          className="text-[11px] text-zinc-500 underline"
+          className="inline-flex min-h-11 items-center text-[12px] text-zinc-400 underline hover:text-zinc-200 sm:min-h-6"
         >
           Datenschutz
         </Link>
-        <Link to="/admin" className="text-[11px] text-zinc-500 underline">
+        <Link to="/admin" className="inline-flex min-h-11 items-center text-[12px] text-zinc-400 underline hover:text-zinc-200 sm:min-h-6">
           Admin
         </Link>
       </div>

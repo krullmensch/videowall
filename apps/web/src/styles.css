@@ -9,7 +9,13 @@
   --color-card: #111114;
   --color-fg: #fafafa;
   --color-muted: #a1a1aa;
+  /* Heller als der Tailwind-Standard: Nebentexte erreichen so 4,5:1, auch auf --color-card. */
+  --color-zinc-500: #85858f;
 }
+
+/* Handy im Querformat: zu flach, um Vorschau und Timeline zu stapeln.
+   Die Mindestbreite schließt Hochformat mit offener Bildschirmtastatur aus. */
+@custom-variant phone-landscape (@media (orientation: landscape) and (min-width: 30rem) and (max-height: 500px));
 
 :root {
   color-scheme: dark;

@@ -841,48 +841,51 @@ export function MobileStudio({
   );
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col bg-black">
+    <main className="flex min-h-0 flex-1 flex-col bg-black pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
       {topBar}
-      <div data-tour="mobile-wand" className="flex min-h-0 flex-1 flex-col">
-        <MobileMiniWallStrip
-          activeClips={activeClips}
-          assets={shownAssets}
-          focus={shownFocus}
-          onSelectFocus={handleRequestFocus}
-          bezelPx={controller.bezelPx}
-          onToggleGesamt={handleToggleGesamt}
-        />
-        <MobileWallStage
-          bezelPx={controller.bezelPx}
+      {/* Querformat: Vorschau links, Timeline rechts, sonst bliebe von der Wand nur ein Streifen. */}
+      <div className="flex min-h-0 flex-1 flex-col phone-landscape:flex-row">
+        <div data-tour="mobile-wand" className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <MobileMiniWallStrip
+            activeClips={activeClips}
+            assets={shownAssets}
+            focus={shownFocus}
+            onSelectFocus={handleRequestFocus}
+            bezelPx={controller.bezelPx}
+            onToggleGesamt={handleToggleGesamt}
+          />
+          <MobileWallStage
+            bezelPx={controller.bezelPx}
+            timeline={shownTimeline}
+            assets={shownAssets}
+            clock={shownClock}
+            focus={shownFocus}
+            onSelectFocus={handleRequestFocus}
+            activeClip={shownSelectedClip}
+            activeAsset={shownSelectedAsset}
+            panMode={shownPanMode}
+            onExitPanMode={() => {
+              if (tourActive) return;
+              setPanMode(false);
+            }}
+            onUpdateVersatz={handleUpdateVersatz}
+            onOpenMediaPicker={() => openSheet('media')}
+            canvasHandleRef={canvasHandleRef}
+            readOnly={tourActive}
+          />
+        </div>
+        <MobileTimeline
           timeline={shownTimeline}
           assets={shownAssets}
           clock={shownClock}
-          focus={shownFocus}
-          onSelectFocus={handleRequestFocus}
-          activeClip={shownSelectedClip}
-          activeAsset={shownSelectedAsset}
-          panMode={shownPanMode}
-          onExitPanMode={() => {
-            if (tourActive) return;
-            setPanMode(false);
-          }}
-          onUpdateVersatz={handleUpdateVersatz}
-          onOpenMediaPicker={() => openSheet('media')}
-          canvasHandleRef={canvasHandleRef}
+          selectedClipId={shownSelectedClip?.id ?? null}
+          onSelectClip={handleSelectClip}
+          onMoveClip={handleMoveClip}
+          onTrimImage={handleTrimClip}
+          onDeleteClip={handleDeleteClip}
           readOnly={tourActive}
         />
       </div>
-      <MobileTimeline
-        timeline={shownTimeline}
-        assets={shownAssets}
-        clock={shownClock}
-        selectedClipId={shownSelectedClip?.id ?? null}
-        onSelectClip={handleSelectClip}
-        onMoveClip={handleMoveClip}
-        onTrimImage={handleTrimClip}
-        onDeleteClip={handleDeleteClip}
-        readOnly={tourActive}
-      />
       <MobileToolDock
         activeSheet={shownActiveSheet === 'help' ? null : shownActiveSheet}
         activeUploadCount={tourActive ? 0 : uploadQueue.activeCount}

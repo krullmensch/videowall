@@ -62,7 +62,7 @@ export function AdminMobileTabBar({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[9px] font-semibold tabular-nums',
+                    'absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-semibold tabular-nums',
                     id === 'eingang' ? 'bg-white text-black' : 'bg-white/15 text-zinc-200',
                   )}
                 >

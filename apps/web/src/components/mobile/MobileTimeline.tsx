@@ -149,7 +149,7 @@ const ZoomControls = memo(function ZoomControls({
   canZoomIn: boolean;
 }) {
   const cls =
-    'inline-flex size-9 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-[#111114] text-zinc-200 transition-colors active:bg-white/[0.12] disabled:opacity-40';
+    'inline-flex size-11 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-[#111114] text-zinc-200 transition-colors active:bg-white/[0.12] disabled:opacity-40';
   return (
     <div className="flex items-center gap-1.5">
       <button type="button" aria-label="Herauszoomen" onClick={onZoomOut} disabled={!canZoomOut} className={cls}>
@@ -173,7 +173,7 @@ const TimelineRuler = memo(function TimelineRuler({ duration, pxPerSec }: { dura
       {ticks.map((t) => (
         <div key={t} className="absolute bottom-0 top-0" style={{ left: t * pxPerSec }}>
           <div className="absolute bottom-0 h-1.5 w-px bg-white/25" />
-          <span className="absolute left-1 top-0.5 font-mono text-[10px] tabular-nums text-zinc-500">
+          <span className="absolute left-1 top-0.5 font-mono text-[11px] tabular-nums text-zinc-400">
             {formatClockDuration(t)}
           </span>
           <div className="absolute bottom-0 h-1 w-px bg-white/15" style={{ left: (step * pxPerSec) / 2 }} />
@@ -687,7 +687,7 @@ export function MobileTimeline(props: MobileTimelineProps) {
   return (
     <div
       data-tour="mobile-clips"
-      className="flex shrink-0 flex-col gap-1 border-t border-white/[0.08] bg-[#09090b] px-3 pb-1 pt-1"
+      className="flex shrink-0 flex-col gap-1 border-t border-white/[0.08] bg-[#09090b] px-3 pb-1 pt-1 phone-landscape:w-[56%] phone-landscape:overflow-y-auto phone-landscape:border-l phone-landscape:border-t-0"
     >
       <div className="flex items-center justify-between gap-2">
         <TransportControls clock={clock} totalDuration={duration} readOnly={readOnly} />

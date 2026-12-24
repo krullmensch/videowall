@@ -182,7 +182,7 @@ export function CalibrationPanel({
           type="button"
           className={cn(
             active
-              ? 'inline-flex h-10 sm:h-9 items-center justify-center rounded-md bg-red-500 px-3 sm:px-3.5 text-[13px] font-medium whitespace-nowrap text-white hover:bg-red-400 cursor-pointer disabled:opacity-40'
+              ? 'inline-flex h-10 sm:h-9 items-center justify-center rounded-md bg-red-600 px-3 sm:px-3.5 text-[13px] font-medium whitespace-nowrap text-white hover:bg-red-700 cursor-pointer disabled:opacity-40'
               : ui.primary,
             'w-full sm:w-auto',
           )}

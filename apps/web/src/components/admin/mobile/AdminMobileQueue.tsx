@@ -340,7 +340,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       {index + 1}.
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[15px] font-semibold text-zinc-100">{b.titel}</p>
+                      <p className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
                       <p className="truncate text-[12px] text-zinc-400">
                         {b.einreicherName} · <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
                       </p>
@@ -421,7 +421,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       #{index + 1}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[15px] font-semibold text-zinc-100">{b.titel}</p>
+                      <p className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
                       <p className="truncate text-[12px] text-zinc-400">
                         Von {b.einreicherName} ·{' '}
                         <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
@@ -446,7 +446,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                         disabled={controller.busy || view.abspielStatusById.get(b.id) !== 'aktiv'}
                         title={view.abspielStatusById.get(b.id) !== 'aktiv' ? ABSPIEL_INACTIVE_HINT : undefined}
                         onClick={() => openConfirm({ kind: 'play', beitrag: b })}
-                        className={cn('flex-1', adminMobileUi.btnPrimary)}
+                        className={cn('flex-1', adminMobileUi.btnSecondary)}
                       >
                         <Play className="size-4" aria-hidden="true" />
                         <span>Jetzt abspielen</span>
@@ -490,7 +490,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                   {view.notInQueue.map((b) => (
                     <li key={b.id} className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
                       <div className="min-w-0">
-                        <p className="truncate text-[15px] font-semibold text-zinc-100">{b.titel}</p>
+                        <p className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
                         <p className="truncate text-[12px] text-zinc-400">
                           Von {b.einreicherName} ·{' '}
                           <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
