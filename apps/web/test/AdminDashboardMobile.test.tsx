@@ -822,6 +822,39 @@ describe('AdminDashboardPage (mobile)', () => {
     expect(api.adminDeleteBeitrag).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { kind: 'play', title: 'Jetzt abspielen', confirm: 'Jetzt abspielen', call: () => vi.mocked(api.playNow) },
+    { kind: 'archive', title: 'Beitrag archivieren?', confirm: 'Archivieren', call: () => vi.mocked(api.archivieren) },
+    { kind: 'delete', title: 'Beitrag löschen', confirm: 'Löschen', call: () => vi.mocked(api.adminDeleteBeitrag) },
+  ])('Queue: Fehler bei $confirm steht im Bestätigungs-Sheet und ist beim nächsten Öffnen weg', async (action) => {
+    const user = userEvent.setup();
+    action.call().mockReset().mockRejectedValueOnce(new api.ApiError(500, 'Aktion ging schief.'));
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+
+    const openConfirm = async () => {
+      if (action.kind === 'play') {
+        await user.click((await screen.findAllByRole('button', { name: 'Jetzt abspielen' }))[0]!);
+      } else {
+        await user.click(await screen.findByRole('button', { name: 'Aktionen für Queue-Eins' }));
+        const actions = await screen.findByRole('dialog', { name: 'Queue-Eins' });
+        await user.click(within(actions).getByRole('button', { name: action.confirm }));
+      }
+      return screen.findByRole('dialog', { name: action.title });
+    };
+
+    let sheet = await openConfirm();
+    expect(within(sheet).queryByRole('alert')).toBeNull();
+    await user.click(within(sheet).getByRole('button', { name: action.confirm }));
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('Aktion ging schief.');
+    expect(action.call()).toHaveBeenCalledTimes(1);
+
+    await user.click(within(sheet).getByRole('button', { name: 'Abbrechen' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    sheet = await openConfirm();
+    expect(within(sheet).queryByRole('alert')).toBeNull();
+  });
+
   it('Queue: server events during sort mode are flushed exactly once afterwards', async () => {
     FakeEventSource.instances = [];
     vi.stubGlobal('EventSource', FakeEventSource);

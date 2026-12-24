@@ -76,7 +76,7 @@ Hinter einem Proxy kommen alle Verbindungen von dessen Adresse. Erst mit `TRUST_
 | Wert | Wirkung |
 |---|---|
 | leer, `false`, `0` | Aus (Standard): `X-Forwarded-For` wird für die Client-IP ignoriert |
-| IP, CIDR oder Name wie `loopback` | Nur diesen Absendern wird geglaubt; mehrere mit Komma trennen |
+| IP, CIDR oder Schlüsselwort (`loopback`, `linklocal`, `uniquelocal`) | Nur diesen Absendern wird geglaubt; mehrere mit Komma trennen. Andere Namen kennt Fastify nicht. `uniquelocal` umfasst alle privaten Netze, also auch Geräte im LAN, die ihre IP dann fälschen könnten |
 | `true` | Jedem Absender wird geglaubt. **Nicht verwenden:** Ist Port 3000 direkt erreichbar, kann jeder seine IP fälschen und die Anmeldesperre umgehen |
 | Zahl ab `1` (Hop-Anzahl) | Wird abgelehnt, der Server startet nicht. Fastify 5 wertet Hop-Anzahlen nicht mehr aus |
 
@@ -88,6 +88,17 @@ docker network inspect server_default --format '{{(index .IPAM.Config 0).Gateway
 
 Der Netzwerkname beginnt mit dem Compose-Projektnamen (siehe `docker network ls`). Läuft der Proxy auf einem anderen Rechner, dessen IP eintragen; läuft er als Container im selben Docker-Netz, dessen Subnetz (z. B. `172.18.0.0/16`).
 
+**Gateway kann sich ändern:** Die `docker-compose.yml` legt kein festes Subnetz fest. Nach `docker compose down` und `up` legt Docker das Netz neu an, eventuell mit einem anderen Gateway. `TRUST_PROXY` passt dann nicht mehr, und alle teilen sich wieder eine IP. Deshalb die Adresse danach erneut prüfen oder das Subnetz festlegen:
+
+```yaml
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24 # freies Subnetz wählen
+          gateway: 172.30.0.1
+```
+
 Compose reicht den Wert über `env_file: .env` an den Container weiter. Nach einer Änderung `docker compose up -d` ausführen; `docker compose restart` liest die `.env` nicht neu ein.
 
 ### Anmeldesperre im Admin-Bereich
@@ -98,7 +109,7 @@ Ohne `TRUST_PROXY` teilen sich hinter einem Proxy alle Personen eine IP und dami
 
 ## Update
 
-**Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet Beiträge der Warteschlange, die heute nicht laufen (etwa mit einem Von-Datum in der Zukunft), getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht, hält ihre fertigen Videos für verwaist und löscht sie, sobald die Datei älter als die Schonfrist von 10 Minuten ist. Umgekehrt stört es einen neuen Worker nicht, wenn ein älterer Server das Feld noch nicht sendet.
+**Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet Beiträge der Warteschlange, die heute nicht laufen (Von-Datum in der Zukunft oder Bis-Datum abgelaufen), getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht, hält ihre fertigen Videos für verwaist und löscht sie, sobald die Datei älter als die Schonfrist von 10 Minuten ist. Umgekehrt stört es einen neuen Worker nicht, wenn ein älterer Server das Feld noch nicht sendet.
 
 ```bash
 git pull

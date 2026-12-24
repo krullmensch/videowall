@@ -21,6 +21,8 @@ export interface AdminConfirmSheetProps {
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  /** Failure of the last attempt; the error banner of the shell is hidden behind the sheet. */
+  error?: string | null;
   onConfirm: () => void | Promise<void>;
 }
 
@@ -36,6 +38,7 @@ export function AdminConfirmSheet({
   cancelLabel = 'Abbrechen',
   destructive = false,
   busy = false,
+  error,
   onConfirm,
 }: AdminConfirmSheetProps) {
   return (
@@ -75,6 +78,11 @@ export function AdminConfirmSheet({
           </div>
         )}
         {children}
+        {error && (
+          <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/15 px-3 py-2 text-[13px] text-red-200">
+            {error}
+          </p>
+        )}
       </div>
     </MobileBottomSheet>
   );

@@ -175,7 +175,8 @@ function renderAdmin(entry = '/admin') {
 describe('AdminDashboardPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.getDashboard).mockResolvedValue(SAMPLE_DASHBOARD);
+    // clearAllMocks behält unverbrauchte `…Once`-Antworten: Ein Fehlschlag würde sonst den nächsten Test mitreißen.
+    vi.mocked(api.getDashboard).mockReset().mockResolvedValue(SAMPLE_DASHBOARD);
     vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
     vi.mocked(api.getAdminPlayerStatus).mockRejectedValue(new Error('kein Player'));
     vi.mocked(api.freigeben).mockResolvedValue({});
@@ -821,9 +822,10 @@ describe('AdminDashboardPage', () => {
       try {
         renderAdmin();
         const handle = await screen.findByRole('button', { name: 'Erster verschieben' });
+        // Der Strom öffnet erst in einem Effekt nach dem Commit, der den Griff zeigt.
+        const source = await waitFor(() => FakeEventSource.for('/api/admin/events'));
         let resolve!: (data: AdminDashboardResponse) => void;
         vi.mocked(api.getDashboard).mockReturnValueOnce(new Promise((r) => (resolve = r)));
-        const source = FakeEventSource.for('/api/admin/events');
         act(() => source.update({ scope: 'dashboard' }));
         await pause(200);
         expect(api.getDashboard).toHaveBeenCalledTimes(2);

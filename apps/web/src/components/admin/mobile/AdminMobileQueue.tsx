@@ -174,6 +174,12 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   const notfallId = dashboard.einstellungen.notfallBeitragId;
   const notInQueueExpanded = notInQueueOpen ?? queueItems.length === 0;
 
+  /** Drops an older error first, so the sheet does not open with a stale message. */
+  const openConfirm = (target: ConfirmTarget) => {
+    controller.setError(null);
+    setConfirmTarget(target);
+  };
+
   const enterSort = () => {
     initialOrderRef.current = queueItems.map((q) => q.beitrag.id);
     setDraftOrder(initialOrderRef.current);
@@ -245,14 +251,14 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
       id: 'archive',
       label: 'Archivieren',
       icon: <Archive className="size-4" aria-hidden="true" />,
-      onSelect: () => setConfirmTarget({ kind: 'archive', beitrag: b }),
+      onSelect: () => openConfirm({ kind: 'archive', beitrag: b }),
     });
     items.push({
       id: 'delete',
       label: 'Löschen',
       icon: <Trash className="size-4" aria-hidden="true" />,
       destructive: true,
-      onSelect: () => setConfirmTarget({ kind: 'delete', beitrag: b }),
+      onSelect: () => openConfirm({ kind: 'delete', beitrag: b }),
     });
     return items;
   };
@@ -291,7 +297,10 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
         <button
           type="button"
           disabled={controller.busy || dashboard.renderListe.length === 0}
-          onClick={() => setRerenderAllOpen(true)}
+          onClick={() => {
+            controller.setError(null);
+            setRerenderAllOpen(true);
+          }}
           className={cn('w-full', adminMobileUi.btnSecondary)}
         >
           <Refresh className="size-4" aria-hidden="true" />
@@ -436,7 +445,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                         type="button"
                         disabled={controller.busy || view.abspielStatusById.get(b.id) !== 'aktiv'}
                         title={view.abspielStatusById.get(b.id) !== 'aktiv' ? ABSPIEL_INACTIVE_HINT : undefined}
-                        onClick={() => setConfirmTarget({ kind: 'play', beitrag: b })}
+                        onClick={() => openConfirm({ kind: 'play', beitrag: b })}
                         className={cn('flex-1', adminMobileUi.btnPrimary)}
                       >
                         <Play className="size-4" aria-hidden="true" />
@@ -574,6 +583,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
         detail={confirmTarget?.beitrag.titel}
         destructive={confirmTarget?.kind === 'delete'}
         busy={controller.busy}
+        error={controller.error}
         onConfirm={async () => {
           if (!confirmTarget) return;
           const { kind, beitrag } = confirmTarget;
@@ -593,6 +603,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
         description="Plant alle freigegebenen Beiträge erneut zum Rendern ein (z. B. nach Cache-Verlust auf dem Mac)."
         confirmLabel="Alle neu rendern"
         busy={controller.busy}
+        error={controller.error}
         onConfirm={async () => {
           const ok = await controller.handleRerenderAll();
           if (ok) setRerenderAllOpen(false);

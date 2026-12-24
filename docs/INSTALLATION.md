@@ -68,7 +68,7 @@ Danach `.env` bearbeiten. Die wichtigsten Variablen:
 | `HOST_PORT` | nein | Host-Port, der auf Container-Port 3000 zeigt (Standard `3000`) |
 | `HOST` | nein | Bind-Adresse des Servers im Container (Standard `0.0.0.0`). Muss in der Regel nicht geändert werden. |
 | `TZ` | nein | Zeitzone, Standard `Europe/Berlin`; bestimmt den Tageswechsel der Abspielzeiträume (Mitternacht in dieser Zeitzone) und wirkt auf Renderfenster und Logs |
-| `TRUST_PROXY` | hinter Proxy | Adresse des Reverse Proxys (IP, CIDR oder Name wie `loopback`), dessen `X-Forwarded-For` der Server für die Anmeldesperre im Admin-Bereich glaubt. Standard: aus. `true` vermeiden, Hop-Anzahlen wie `1` brechen den Serverstart ab (siehe 2.3) |
+| `TRUST_PROXY` | hinter Proxy | Adresse des Reverse Proxys (IP, CIDR oder eines der Schlüsselwörter `loopback`, `linklocal`, `uniquelocal`), dessen `X-Forwarded-For` der Server für die Anmeldesperre im Admin-Bereich glaubt. Standard: aus. `true` vermeiden, Hop-Anzahlen wie `1` brechen den Serverstart ab (siehe 2.3) |
 | `ARCHIVE_HOST_DIR` | nein | Host-Ordner (lokal oder NAS-Mount), der im Container unter `/archive` liegt; Standard `./archive` |
 | `FILEBROWSER_INDEX_URL`, `FILEBROWSER_INDEX_TOKEN` | nein | Optionaler Webhook, der nach einem Archiv-Export ein Reindexieren anstößt |
 | `PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY` | nur Instagram | Müssen **gemeinsam** gesetzt sein oder gar nicht. Eine Teilkonfiguration bricht den Serverstart ab. |
@@ -102,7 +102,7 @@ Für den Betrieb im Netz gehört ein Reverse Proxy mit TLS vor den Container. Da
 
 - **Upload-Größe:** Eine einzelne Datei darf bis zu **4 GB** groß sein. Das Request-Body-Limit des Proxys für den Upload-Pfad `/api/uploads` muss also mindestens 4 GB betragen oder abgeschaltet sein. tus überträgt in Teilstücken, große Limits schaden trotzdem nicht.
 - **Weitergeleitete Header:** Der tus-Upload-Server wertet `X-Forwarded-Proto` und `X-Forwarded-Host` aus, um korrekte Upload-URLs zu erzeugen. Der Proxy muss diese Header setzen; `X-Forwarded-For` sollte wie üblich ebenfalls weitergegeben werden.
-- **Client-IP für die Anmeldesperre:** Nach 10 Fehlversuchen innerhalb von 15 Minuten sperrt der Server die IP-Adresse für den Admin-Login (HTTP 429). Ohne `TRUST_PROXY` teilen sich hinter dem Proxy alle Personen eine IP, und die Fehlversuche einer Person sperren alle aus. Welche Adresse einzutragen ist, steht in [deploy/server/README.md](../deploy/server/README.md#trust_proxy).
+- **Client-IP für die Anmeldesperre:** Nach 10 Fehlversuchen innerhalb von 15 Minuten sperrt der Server die IP-Adresse für den Admin-Login (HTTP 429). Ohne `TRUST_PROXY` teilen sich hinter dem Proxy alle Personen eine IP, und die Fehlversuche einer Person sperren alle aus. Welche Adresse einzutragen ist, steht in [deploy/server/README.md](../deploy/server/README.md#trust_proxy). Ohne festes Subnetz in der `docker-compose.yml` kann sich das Gateway der Docker-Bridge nach `docker compose down`/`up` ändern; dann `TRUST_PROXY` erneut prüfen oder das Subnetz festlegen (siehe dort).
 - **HTTPS für Instagram:** `PUBLIC_BASE_URL` muss eine öffentliche `https://`-Adresse sein, unter der der Proxy erreichbar ist.
 
 ### 2.4 Optional: Instagram Stories
@@ -118,7 +118,7 @@ Weitere Hintergründe zum Stories-Endpunkt: [tools/instagram/README.md](../tools
 
 ### 2.5 Updates
 
-> **Wichtig – Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet Beiträge der Warteschlange, die erst an einem späteren Tag laufen, getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht und löscht ihre fertigen Videos, sobald die Dateien älter als die Schonfrist von 10 Minuten sind.
+> **Wichtig – Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet alle Beiträge der Warteschlange, die heute nicht laufen (Von-Datum in der Zukunft oder Bis-Datum abgelaufen), getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht und löscht ihre fertigen Videos, sobald die Dateien älter als die Schonfrist von 10 Minuten sind.
 
 Den Worker aktualisiert `Videowand.app` unter *Installation / Update* (mit aktivem „git pull“) oder von Hand `deploy/mac/install-worker.sh`. Danach der Server:
 
