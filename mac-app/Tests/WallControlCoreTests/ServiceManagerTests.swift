@@ -12,6 +12,13 @@ private final class MockRunner: ProcessRunning, @unchecked Sendable {
         set { lock.lock(); storedResults = newValue; lock.unlock() }
     }
 
+    /// Number of upcoming `launchctl bootstrap` calls that fail with exit code 5 (old process still exiting).
+    private var storedBusyBootstraps = 0
+    var busyBootstraps: Int {
+        get { lock.lock(); defer { lock.unlock() }; return storedBusyBootstraps }
+        set { lock.lock(); storedBusyBootstraps = newValue; lock.unlock() }
+    }
+
     var calls: [Call] { lock.lock(); defer { lock.unlock() }; return recorded }
 
     func run(executable: String, arguments: [String], workingDirectory: URL?,
@@ -22,6 +29,10 @@ private final class MockRunner: ProcessRunning, @unchecked Sendable {
     private func record(_ executable: String, _ arguments: [String]) -> CommandOutput {
         lock.lock(); defer { lock.unlock() }
         recorded.append(Call(executable: executable, arguments: arguments))
+        if arguments.first == "bootstrap", storedBusyBootstraps > 0 {
+            storedBusyBootstraps -= 1
+            return CommandOutput(exitCode: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error")
+        }
         let key = ([executable.split(separator: "/").last.map(String.init) ?? executable] + arguments.prefix(1)).joined(separator: " ")
         return storedResults[key] ?? CommandOutput(exitCode: 0, stdout: "", stderr: "")
     }
@@ -39,7 +50,7 @@ final class ServiceManagerTests: XCTestCase {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         paths = ControlPaths.live(home: home)
         runner = MockRunner()
-        manager = ServiceManager(paths: paths, runner: runner, uid: 501)
+        manager = ServiceManager(paths: paths, runner: runner, uid: 501, bootstrapRetryDelay: 1_000_000)
     }
 
     override func tearDownWithError() throws {
@@ -184,6 +195,13 @@ final class ServiceManagerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: paths.launchAgentsDirectory.appendingPathComponent("\(label).plist").path))
         XCTAssertFalse(runner.calls.contains { $0.arguments.first == "bootstrap" })
+    }
+
+    func testInstallAndStartRetriesBootstrapWhileOldProcessIsExiting() async throws {
+        runner.busyBootstraps = 2
+        try await manager.installAndStart(label: ControlPaths.playerLabel, plistContent: "<plist/>")
+        XCTAssertEqual(runner.calls.filter { $0.arguments.first == "bootstrap" }.count, 3)
+        XCTAssertEqual(runner.calls.last?.arguments.first, "enable")
     }
 
     func testInstallAndStartIgnoresFailingBootoutButFailsOnBootstrap() async throws {

@@ -39,14 +39,21 @@ public final class ServiceManager: Sendable {
     static let plutil = "/usr/bin/plutil"
     /// `launchctl bootout` exit codes for "service is not loaded": 3 (No such process), 113 (Could not find service).
     private static let notLoadedExitCodes: Set<Int32> = [3, 113]
+    /// `launchctl bootstrap` fails with 5 while the booted-out process is still exiting. 50 tries at 0.5 s
+    /// outlast launchd's default 20 s exit timeout.
+    private static let bootstrapBusyExitCode: Int32 = 5
+    private static let bootstrapAttempts = 50
     /// Consecutive non-zero exits that turn a not-running job into a crash loop.
     private static let crashLoopRunThreshold = 3
 
     private let paths: ControlPaths
     private let runner: ProcessRunning
     private let domain: String
+    private let bootstrapRetryDelay: UInt64
 
-    public init(paths: ControlPaths, runner: ProcessRunning, uid: uid_t = getuid()) {
+    public init(paths: ControlPaths, runner: ProcessRunning, uid: uid_t = getuid(),
+                bootstrapRetryDelay: UInt64 = 500_000_000) {
+        self.bootstrapRetryDelay = bootstrapRetryDelay
         self.paths = paths
         self.runner = runner
         self.domain = "gui/\(uid)"
@@ -110,7 +117,7 @@ public final class ServiceManager: Sendable {
     public func installAndStart(label: String, plistContent: String) async throws {
         let plist = try await writePlist(label: label, content: plistContent)
         _ = try? await launchctl(["bootout", "\(domain)/\(label)"]) // a stale load would make bootstrap fail
-        try await require(["bootstrap", domain, plist.path])
+        try await bootstrap(plist)
         try await require(["enable", "\(domain)/\(label)"])
     }
 
@@ -128,7 +135,7 @@ public final class ServiceManager: Sendable {
         guard FileManager.default.fileExists(atPath: plist.path) else {
             throw ServiceManagerError.notInstalled(label: label)
         }
-        try await require(["bootstrap", domain, plist.path])
+        try await bootstrap(plist)
         try await require(["enable", "\(domain)/\(label)"])
     }
 
@@ -199,6 +206,19 @@ public final class ServiceManager: Sendable {
     private func require(_ arguments: [String]) async throws {
         let out = try await launchctl(arguments)
         guard out.exitCode == 0 else { throw Self.failure(arguments, out, tool: "launchctl") }
+    }
+
+    private func bootstrap(_ plist: URL) async throws {
+        let arguments = ["bootstrap", domain, plist.path]
+        for _ in 1..<Self.bootstrapAttempts {
+            let out = try await launchctl(arguments)
+            if out.exitCode == 0 { return }
+            guard out.exitCode == Self.bootstrapBusyExitCode else {
+                throw Self.failure(arguments, out, tool: "launchctl")
+            }
+            try await Task.sleep(nanoseconds: bootstrapRetryDelay)
+        }
+        try await require(arguments)
     }
 
     /// Writes `<label>.plist` via a lint-checked `.tmp` file so an invalid plist never replaces a working one.
