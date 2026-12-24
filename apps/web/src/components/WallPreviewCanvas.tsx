@@ -59,6 +59,8 @@ export interface WallPreviewCanvasProps {
   fitHeight?: boolean;
   /** Fill the parent box exactly (no padding, no aspect overrides) — used by the mobile wall carousel. */
   fillContainer?: boolean;
+  /** CSS scale of an ancestor; the loading and conversion cards undo it so they stay readable. Default 1. */
+  ancestorScale?: number;
   /** Drop cached `<video>` elements of assets that are not on the timeline once more than 4 are cached. */
   evictUnusedVideos?: boolean;
   /** Called when the browser blocks `video.play()` (e.g. iOS Low Power Mode). */
@@ -229,6 +231,9 @@ function canFollow(video: HTMLVideoElement, target: number): boolean {
   return false;
 }
 
+/** Bereich eines Overlays in Prozent der Bühne. */
+type OverlayRect = Record<'left' | 'top' | 'width' | 'height', number>;
+
 type OverlayState =
   | { kind: 'processing'; progress?: number; queued: boolean }
   | { kind: 'loading'; text: string }
@@ -238,16 +243,18 @@ type OverlayState =
 function MediaStateOverlay({
   asset,
   rect,
+  ancestorScale,
   state,
   onRetry,
 }: {
   asset: Asset;
-  rect: CSSProperties;
+  rect: OverlayRect;
+  ancestorScale: number;
   state: OverlayState;
   onRetry: () => void;
 }) {
   const card =
-    'flex w-full max-w-[17rem] flex-col items-center gap-2 rounded-lg border border-white/15 bg-black/80 px-2 py-2.5 text-center shadow-2xl shadow-black/60 backdrop-blur-sm @min-[12rem]:px-4 @min-[12rem]:py-3';
+    'flex w-full max-w-[20rem] flex-col items-center gap-2 rounded-lg border border-white/15 bg-black/80 px-2 py-2.5 text-center shadow-2xl shadow-black/60 backdrop-blur-sm @min-[12rem]:px-4 @min-[12rem]:py-3';
   const spinner = (
     <span
       className="size-5 shrink-0 animate-spin rounded-full border-2 border-white/15 border-t-sky-400 @min-[12rem]:size-6"
@@ -255,7 +262,7 @@ function MediaStateOverlay({
     />
   );
   const name = (
-    <p className="hidden w-full truncate text-[11px] text-zinc-300 @min-[12rem]:block" title={asset.originalName}>
+    <p className="hidden w-full truncate text-[13px] text-zinc-300 @min-[12rem]:block" title={asset.originalName}>
       {asset.originalName}
     </p>
   );
@@ -263,28 +270,35 @@ function MediaStateOverlay({
     <div
       data-testid={`video-preview-${state.kind}-overlay`}
       className="@container pointer-events-none absolute z-10 flex items-center justify-center p-1 @min-[12rem]:p-2"
-      style={rect}
+      style={{
+        left: `${rect.left}%`,
+        top: `${rect.top}%`,
+        // In Bildschirmgröße layouten und die Verkleinerung der Bühne aufheben.
+        width: `${rect.width * ancestorScale}%`,
+        height: `${rect.height * ancestorScale}%`,
+        ...(ancestorScale === 1 ? null : { transform: `scale(${1 / ancestorScale})`, transformOrigin: '0 0' }),
+      }}
     >
       {state.kind === 'processing' && (
         <div className={card}>
-          {spinner}
-          <p className="text-[11px] font-medium text-emerald-300">Upload fertig</p>
-          <p className="-mt-1.5 text-[11px] font-semibold text-zinc-50 @min-[12rem]:text-[13px]">
+          {typeof state.progress !== 'number' && spinner}
+          <p className="text-[12px] font-medium text-emerald-300 @min-[12rem]:text-[14px]">Upload fertig</p>
+          <p className="-mt-1.5 text-[13px] font-semibold text-zinc-50 @min-[12rem]:text-[17px]">
             {state.queued ? 'Wartet auf Konvertierung…' : 'Vorschau wird konvertiert…'}
           </p>
           {name}
           <PreviewProgressBar
             progress={state.progress}
             label={`Vorschau für ${asset.originalName} wird erstellt`}
-            className="w-full"
+            className="h-2.5 w-full"
           />
           {typeof state.progress === 'number' && (
-            <span className="font-mono text-[12px] text-zinc-300 tabular-nums">{Math.round(state.progress)} %</span>
+            <span className="font-mono text-[18px] font-semibold text-zinc-50 tabular-nums @min-[12rem]:text-[24px]">{Math.round(state.progress)} %</span>
           )}
         </div>
       )}
       {state.kind === 'loading' && (
-        <div className="flex max-w-full items-center gap-2 rounded-2xl border border-white/15 bg-black/80 px-3 py-1.5 text-[12px] font-medium text-zinc-50 shadow-lg shadow-black/50">
+        <div className="flex max-w-full items-center gap-2 rounded-2xl border border-white/15 bg-black/80 px-3 py-1.5 text-[13px] font-medium text-zinc-50 shadow-lg shadow-black/50">
           <span
             className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-white/20 border-t-sky-400"
             aria-hidden="true"
@@ -339,6 +353,7 @@ export function WallPreviewCanvas({
   fitHeight = false,
   fillContainer = false,
   evictUnusedVideos = false,
+  ancestorScale = 1,
   onPlaybackBlocked,
   canvasHandleRef,
 }: WallPreviewCanvasProps) {
@@ -361,6 +376,8 @@ export function WallPreviewCanvas({
   const seekStartedRef = useRef<Map<string, number>>(new Map());
   /** Elemente, die seit dem letzten Start der Wiedergabe schon an die Uhr angeglichen wurden. */
   const syncedRef = useRef<Set<string>>(new Set());
+  /** Videos, die seit dem letzten Laden schon Bilddaten hatten; erst dann darf gesprungen werden. */
+  const hasDataRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
   const waitingRef = useRef('');
   const waitingTimerRef = useRef<number | undefined>(undefined);
   const unmountedRef = useRef(false);
@@ -531,6 +548,24 @@ export function WallPreviewCanvas({
     [clearPollTimer, ensurePoster, setVideoStatus],
   );
 
+  /**
+   * iOS lädt von sich aus nur Metadaten. Ein Sprung in diesem Zustand endet in WebKit nie und hält alle weiteren auf;
+   * erst `play()` lässt Bilddaten laden, auch wenn sofort wieder pausiert wird.
+   */
+  const primeVideo = useCallback((video: HTMLVideoElement) => {
+    if (video.readyState !== 1 || !video.paused || hasDataRef.current.has(video)) return;
+    void Promise.resolve(video.play()).catch((err: unknown) => {
+      // Ohne Tippen gesperrt (z. B. Stromsparmodus): Dann muss der Nutzer die Wiedergabe selbst starten.
+      if (isNotAllowedError(err) && !unmountedRef.current) onPlaybackBlockedRef.current?.();
+    });
+    video.pause();
+  }, []);
+
+  const canSeek = (video: HTMLVideoElement): boolean => {
+    if (video.readyState >= 2) hasDataRef.current.add(video);
+    return video.readyState >= 1 && hasDataRef.current.has(video);
+  };
+
   const getMedia = useCallback(
     (asset: Asset, key: string): Media | null => {
       const cache = mediaRef.current;
@@ -550,10 +585,16 @@ export function WallPreviewCanvas({
             setMediaTick((n) => n + 1);
           };
 
+          v.addEventListener('emptied', () => hasDataRef.current.delete(v));
           v.addEventListener('loadedmetadata', () => {
-            if (!unmountedRef.current) setMediaTick((n) => n + 1);
+            if (unmountedRef.current) return;
+            primeVideo(v);
+            setMediaTick((n) => n + 1);
           });
-          v.addEventListener('loadeddata', markReady);
+          v.addEventListener('loadeddata', () => {
+            hasDataRef.current.add(v);
+            markReady();
+          });
           v.addEventListener('canplay', markReady);
           v.addEventListener('seeked', () => {
             if (!unmountedRef.current) setMediaTick((n) => n + 1);
@@ -592,7 +633,7 @@ export function WallPreviewCanvas({
       }
       return el;
     },
-    [clearPollTimer, ensurePoster, pollPreviewReady, setVideoStatus],
+    [clearPollTimer, ensurePoster, pollPreviewReady, primeVideo, setVideoStatus],
   );
 
   const retryMedia = (assetId: string) => {
@@ -620,7 +661,9 @@ export function WallPreviewCanvas({
   const syncVideo = (key: string, video: HTMLVideoElement, target: number) => {
     if (video.readyState < 1) return;
     const drift = Math.abs(video.currentTime - target);
-    if (playing && !syncedRef.current.has(key)) {
+    if (!canSeek(video)) {
+      // Noch keine Bilddaten: Den Sprung holt der nächste Abgleich nach `loadeddata` nach.
+    } else if (playing && !syncedRef.current.has(key)) {
       // Erster Abgleich nach Play: auch ein noch laufender Sprung auf eine alte Stelle wird ersetzt.
       syncedRef.current.add(key);
       if (drift > PLAY_START_DRIFT) seekVideo(key, video, target);
@@ -735,7 +778,7 @@ export function WallPreviewCanvas({
       const key = mediaKeyOf(clip);
       if (!asset || !clipVisibleInFocus(clip) || activeKeys.has(key)) continue;
       const el = getMedia(asset, key);
-      if (!(el instanceof HTMLVideoElement) || el.readyState < 1 || el.seeking) continue;
+      if (!(el instanceof HTMLVideoElement) || !canSeek(el) || el.seeking) continue;
       const startTime = resolveVideoSourceTime(clip, asset, 0);
       if (Math.abs(el.currentTime - startTime) > PLAY_START_DRIFT) seekVideo(key, el, startTime);
     }
@@ -863,16 +906,13 @@ export function WallPreviewCanvas({
   useEffect(() => {
     if (!waitingClipIds) return;
     const timer = window.setInterval(() => {
-      mediaRef.current.forEach((el, key) => {
-        // iOS lädt pausiert oft nur Metadaten; ein Sprung auf die aktuelle Stelle holt das erste Bild.
-        if (!(el instanceof HTMLVideoElement) || el.readyState !== 1 || el.seeking || seekStartedRef.current.has(key)) return;
-        seekStartedRef.current.set(key, performance.now());
-        el.currentTime = el.currentTime || 0.001;
+      mediaRef.current.forEach((el) => {
+        if (el instanceof HTMLVideoElement) primeVideo(el);
       });
       setMediaTick((n) => n + 1);
     }, STALE_SEEK_MS);
     return () => window.clearInterval(timer);
-  }, [waitingClipIds]);
+  }, [waitingClipIds, primeVideo]);
 
   // Pausieren, wenn nicht abgespielt wird
   useEffect(() => {
@@ -905,7 +945,7 @@ export function WallPreviewCanvas({
           el.playsInline = true;
           const wasPaused = el.paused;
           // Ein Sprung kann noch auf eine alte Stelle laufen; ohne Korrektur startet iOS dort.
-          if (el.readyState >= 1 && Math.abs(el.currentTime - target) > PLAY_START_DRIFT) seekVideo(key, el, target);
+          if (canSeek(el) && Math.abs(el.currentTime - target) > PLAY_START_DRIFT) seekVideo(key, el, target);
           try {
             attempts.push(
               Promise.resolve(el.play()).then(() => {
@@ -1151,7 +1191,7 @@ export function WallPreviewCanvas({
     return null;
   };
   // Höchstens ein Overlay pro Bereich; das eines späteren Clips nur, wenn dort gerade nichts läuft.
-  const overlays = new Map<string, { asset: Asset; rect: CSSProperties; state: OverlayState }>();
+  const overlays = new Map<string, { asset: Asset; rect: OverlayRect; state: OverlayState }>();
   for (const clip of [...activeVisible, ...visibleClips.filter((c) => !isActiveClip(c))]) {
     const area = focused ? 'alle' : String(clip.bereich);
     if (overlays.has(area)) continue;
@@ -1171,9 +1211,14 @@ export function WallPreviewCanvas({
     }
     if (!state) continue;
     const r = clip.bereich === 'alle' || focused ? null : overlayRects[clip.bereich - 1];
-    const rect: CSSProperties = r
-      ? { left: pct(r.x, wall.width), top: pct(r.y, wall.height), width: pct(r.width, wall.width), height: pct(r.height, wall.height) }
-      : { inset: 0 };
+    const rect: OverlayRect = r
+      ? {
+          left: (r.x / wall.width) * 100,
+          top: (r.y / wall.height) * 100,
+          width: (r.width / wall.width) * 100,
+          height: (r.height / wall.height) * 100,
+        }
+      : { left: 0, top: 0, width: 100, height: 100 };
     overlays.set(area, { asset, rect, state });
   }
   const overlayList = Array.from(overlays.entries());
@@ -1361,7 +1406,14 @@ export function WallPreviewCanvas({
             )}
 
             {overlayList.map(([area, { asset, rect, state }]) => (
-              <MediaStateOverlay key={area} asset={asset} rect={rect} state={state} onRetry={() => retryMedia(asset.id)} />
+              <MediaStateOverlay
+                key={area}
+                asset={asset}
+                rect={rect}
+                ancestorScale={ancestorScale}
+                state={state}
+                onRetry={() => retryMedia(asset.id)}
+              />
             ))}
             <span className="sr-only" aria-live="polite">
               {liveText}

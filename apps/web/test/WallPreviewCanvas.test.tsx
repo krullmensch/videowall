@@ -489,17 +489,45 @@ describe('WallPreviewCanvas video loading and seeking', () => {
     expect(drawn).toEqual([videos[0]!.el]);
   });
 
-  it('asks once for the first frame when the browser stops at the metadata (iOS)', async () => {
-    render(ui(0));
+  it('starts loading through play() and never seeks while the browser has only the metadata (iOS)', async () => {
+    const { rerender } = render(ui(0));
     const v = videos[0]!;
     v.readyState = 1;
-    await advance(350);
-    expect(v.seeks).toEqual([]);
-    await advance(1000);
-    expect(v.seeks).toEqual([0.001]);
-    v.seeking = false;
+    act(() => { fireEvent(v.el, new Event('loadedmetadata')); });
+    expect(v.play).toHaveBeenCalledTimes(1);
+    expect(v.paused).toBe(true);
+
+    // WebKit never finishes a seek started here and holds back every later one.
+    rerender(ui(48));
     await advance(3000);
-    expect(v.seeks).toEqual([0.001]);
+    act(() => { void handle.current!.unlockPlayback(48); });
+    rerender(ui(48, true));
+    expect(v.seeks).toEqual([]);
+    expect(v.paused).toBe(false);
+
+    v.readyState = 2;
+    act(() => { fireEvent(v.el, new Event('loadeddata')); });
+    expect(v.seeks).toEqual([48]);
+  });
+
+  it('asks for a tap when the browser refuses to load without one', async () => {
+    const onPlaybackBlocked = vi.fn();
+    render(
+      <WallPreviewCanvas bezelPx={99} timeline={timeline} assets={assets} currentTime={0} playing={false} readOnly onPlaybackBlocked={onPlaybackBlocked} />,
+    );
+    const v = videos[0]!;
+    v.readyState = 1;
+    v.play.mockImplementation(() => Promise.reject(new DOMException('', 'NotAllowedError')));
+    await act(async () => { fireEvent(v.el, new Event('loadedmetadata')); await vi.advanceTimersByTimeAsync(0); });
+    expect(onPlaybackBlocked).toHaveBeenCalled();
+  });
+
+  it('undoes the scale of a zoomed-out stage on the state cards', async () => {
+    render(
+      <WallPreviewCanvas bezelPx={99} timeline={timeline} assets={assets} currentTime={0} playing={false} readOnly ancestorScale={0.5} />,
+    );
+    await advance(350);
+    expect(screen.getByTestId('video-preview-loading-overlay')).toHaveStyle({ transform: 'scale(2)' });
   });
 
   it('keeps the last frame while scrubbing into parts that are not loaded, with a hint only for long seeks', async () => {

@@ -417,6 +417,7 @@ export function MobileWallStage({
                 hideToolbar
                 fillContainer
                 evictUnusedVideos
+                ancestorScale={focus === 'all' ? zoomOutScale : 1}
                 canvasHandleRef={canvasHandleRef}
                 readOnly={readOnly}
                 onPlaybackBlocked={() => {
