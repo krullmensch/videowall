@@ -480,6 +480,26 @@ describe('UploadPage & StatusPage', () => {
     expect(screen.queryByRole('button', { name: 'Weitere Aktionen' }) !== null).toBe(status === 'eingereicht');
   });
 
+  it.each([
+    ['abgelehnt', 'Kein HSBI-Bezug', true],
+    ['abgelehnt', undefined, false],
+    ['eingereicht', 'Kein HSBI-Bezug', false],
+  ] as const)('shows the rejection reason only on rejected contributions (%s, %s)', async (status, ablehnungsgrund, shown) => {
+    vi.mocked(api.getBeitrag).mockResolvedValue({
+      beitrag: { ...DRAFT_BEITRAG, titel: 'Werk', status, ablehnungsgrund },
+      assets: [],
+    });
+    render(
+      <MemoryRouter initialEntries={['/beitrag/b-1']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByTestId('submitted-status-card');
+    if (shown) expect(screen.getByTestId('rejection-reason')).toHaveTextContent('Begründung: Kein HSBI-Bezug');
+    else expect(screen.queryByTestId('rejection-reason')).not.toBeInTheDocument();
+  });
+
   it('falls back to a placeholder when no preview is available', async () => {
     vi.mocked(api.getBeitrag).mockResolvedValue({
       beitrag: { ...DRAFT_BEITRAG, titel: 'Abgelehnt', status: 'abgelehnt' },

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type {
-  AdminCleanupResult,
-  AdminDashboardResponse,
-  Beitrag,
-  MonitorRotation,
-  UpdateEinstellungenRequest,
+import {
+  DEFAULT_BEZEL_PX,
+  validateAbspielzeitraum,
+  type AdminCleanupResult,
+  type AdminDashboardResponse,
+  type Beitrag,
+  type MonitorRotation,
+  type UpdateEinstellungenRequest,
 } from '@videowand/shared';
 import {
   ApiError,
@@ -27,6 +29,7 @@ import {
   setKalibrierung,
   sofortRendern,
   updateAdminEinstellungen,
+  wiederherstellen,
 } from '../api/client';
 import {
   OAUTH_ERROR_FALLBACK,
@@ -36,6 +39,7 @@ import {
   type Tab,
 } from '../lib/adminFormat';
 import { subscribeSse } from '../lib/sse';
+import { showToast } from '../components/ui/Toaster';
 
 type Rotations = [MonitorRotation, MonitorRotation, MonitorRotation];
 type DateEdit = { id: string; von: string; bis: string };
@@ -44,6 +48,19 @@ const POLL_INTERVAL_MS = 5_000;
 /** Mit verbundenem Ereignisstrom ist Polling nur noch Sicherheitsnetz. */
 const SSE_POLL_INTERVAL_MS = 15_000;
 const SSE_COALESCE_MS = 150;
+
+/** Übernimmt unveränderte Eingang-Einträge als dasselbe Objekt, damit eine offene Vorschau nicht neu lädt. */
+function keepEingangRefs(prev: AdminDashboardResponse | null, next: AdminDashboardResponse): AdminDashboardResponse {
+  if (!prev) return next;
+  const prevById = new Map(prev.eingang.map((e) => [e.beitrag.id, e]));
+  return {
+    ...next,
+    eingang: next.eingang.map((entry) => {
+      const old = prevById.get(entry.beitrag.id);
+      return old && JSON.stringify(old) === JSON.stringify(entry) ? old : entry;
+    }),
+  };
+}
 
 /**
  * Zustand und Aktionen der Admin-Verwaltung (Auth, Dashboard-Laden, Polling, Entwürfe, Dialoge).
@@ -55,7 +72,8 @@ export function useAdminDashboardController() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<Tab>(() => (searchParams.get('tab') === 'instagram' ? 'instagram' : 'uebersicht'));
   const [selectedEingangId, setSelectedEingangId] = useState<string | null>(null);
-  const [eingangPreviewOpen, setEingangPreviewOpen] = useState(false);
+  /** Die Vorschau im Eingang ist offen, solange es etwas zu prüfen gibt. */
+  const [eingangPreviewOpen, setEingangPreviewOpen] = useState(true);
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [mobileSorting, setMobileSorting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Beitrag | null>(null);
@@ -64,6 +82,10 @@ export function useAdminDashboardController() {
   /** true, solange gezogen oder eine optimistische Reihenfolge gespeichert wird. */
   const reorderingRef = useRef(false);
   const pendingReloadRef = useRef(false);
+  /** Zählt aufgeschobene Neuladungen: Nur ein danach gestarteter Abruf erledigt sie. */
+  const deferredReloadsRef = useRef(0);
+  /** true, solange ein Neuladen aufgeschoben ist und die Ansicht daher veraltet sein kann. */
+  const [pendingDashboardUpdate, setPendingDashboardUpdate] = useState(false);
   const blockedRef = useRef(false);
   /** Ziehen und optimistisches Umsortieren entwerten Antworten, die davor angefragt wurden. */
   const epochRef = useRef(0);
@@ -85,7 +107,14 @@ export function useAdminDashboardController() {
   const oauthHandled = useRef(false);
   const settingsDirtyRef = useRef(false);
 
+  const [bezelPx, setBezelPx] = useState(DEFAULT_BEZEL_PX);
   const [fps, setFps] = useState(30);
+  // Stand, von dem die beiden Entwürfe ausgehen. Nur eine echte Änderung daran wird gespeichert: Während
+  // eines Entwurfs kann der Server neuere Werte haben, und ein alter Wert würde alles neu rendern lassen.
+  const [baseBezelPx, setBaseBezelPx] = useState(DEFAULT_BEZEL_PX);
+  const [baseFps, setBaseFps] = useState(30);
+  const bezelChanged = Number(bezelPx) !== baseBezelPx;
+  const fpsChanged = Number(fps) !== baseFps;
   const [notfallId, setNotfallId] = useState<string>('');
   const [renderStart, setRenderStart] = useState('01:00');
   const [renderEnde, setRenderEnde] = useState('06:00');
@@ -94,7 +123,10 @@ export function useAdminDashboardController() {
 
   const syncSettings = useCallback((data: AdminDashboardResponse) => {
     const e = data.einstellungen;
+    setBezelPx(e.bezelPx);
+    setBaseBezelPx(e.bezelPx);
     setFps(e.fps);
+    setBaseFps(e.fps);
     setNotfallId(e.notfallBeitragId ?? '');
     setRenderStart(e.renderFensterStart);
     setRenderEnde(e.renderFensterEnde);
@@ -104,10 +136,12 @@ export function useAdminDashboardController() {
 
   const fetchDashboard = useCallback(async (silent: boolean) => {
     const epoch = epochRef.current;
+    const deferred = deferredReloadsRef.current;
     try {
       const data = await getDashboard();
       if (epoch !== epochRef.current) return;
-      setDashboard(data);
+      setDashboard((prev) => keepEingangRefs(prev, data));
+      if (deferred === deferredReloadsRef.current) setPendingDashboardUpdate(false);
       if (!settingsDirtyRef.current) {
         syncSettings(data);
       }
@@ -184,12 +218,23 @@ export function useAdminDashboardController() {
     setSearchParams({}, { replace: true });
   }, [authState, searchParams, setSearchParams]);
 
-  blockedRef.current = eingangPreviewOpen || mobilePreviewOpen || mobileSorting;
+  const eingangCount = dashboard?.eingang.length ?? 0;
+  // Die Desktop-Vorschau blockiert nicht: Unveränderte Einträge behalten beim Neuladen ihre Referenz.
+  const reloadBlocked = mobilePreviewOpen || mobileSorting;
+  blockedRef.current = reloadBlocked;
+
+  // Leerer Eingang schließt die Vorschau, neue Einreichungen öffnen sie wieder.
+  const hasEingang = dashboard ? eingangCount > 0 : null;
+  useEffect(() => {
+    if (hasEingang !== null) setEingangPreviewOpen(hasEingang);
+  }, [hasEingang]);
 
   /** Lädt still neu – oder merkt es vor, solange Vorschau, Sortiermodus oder Ziehen aktiv sind. */
   const reloadWhenIdle = useCallback(() => {
     if (blockedRef.current || reorderingRef.current) {
       pendingReloadRef.current = true;
+      deferredReloadsRef.current += 1;
+      setPendingDashboardUpdate(true);
       return;
     }
     pendingReloadRef.current = false;
@@ -198,7 +243,7 @@ export function useAdminDashboardController() {
 
   useEffect(() => {
     if (pendingReloadRef.current) reloadWhenIdle();
-  }, [eingangPreviewOpen, mobilePreviewOpen, mobileSorting, reordering, reloadWhenIdle]);
+  }, [reloadBlocked, reordering, reloadWhenIdle]);
 
   useEffect(() => {
     if (authState !== 'authenticated') return;
@@ -253,7 +298,7 @@ export function useAdminDashboardController() {
     if (authState !== 'authenticated') return;
     // Kein Polling, solange eine Vorschau offen ist oder mobil umsortiert wird:
     // sonst bekäme der Editor / die Liste alle 5 s neue Props.
-    if (tab !== 'uebersicht' || eingangPreviewOpen || mobilePreviewOpen || mobileSorting) return;
+    if (tab !== 'uebersicht' || reloadBlocked) return;
     const timer = setInterval(() => {
       // Im Hintergrund-Tab nicht pollen (spart Akku und Traffic).
       if (typeof document !== 'undefined' && document.hidden === true) return;
@@ -261,7 +306,7 @@ export function useAdminDashboardController() {
       void loadDashboard({ silent: true });
     }, sseConnected ? SSE_POLL_INTERVAL_MS : POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [authState, tab, eingangPreviewOpen, mobilePreviewOpen, mobileSorting, sseConnected, loadDashboard]);
+  }, [authState, tab, reloadBlocked, sseConnected, loadDashboard]);
 
   // Ersten Eingang automatisch selektieren, falls aktuell keiner gültig ausgewählt ist
   useEffect(() => {
@@ -390,12 +435,13 @@ export function useAdminDashboardController() {
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
     const payload: UpdateEinstellungenRequest = {
-      fps: Number(fps),
       notfallBeitragId: notfallId || null,
       renderFensterStart: renderStart,
       renderFensterEnde: renderEnde,
       archivZiel,
       drehungProMonitor: rotations,
+      ...(bezelChanged ? { bezelPx: Number(bezelPx) } : {}),
+      ...(fpsChanged ? { fps: Number(fps) } : {}),
     };
     await runAction(async () => {
       await updateAdminEinstellungen(payload);
@@ -406,14 +452,19 @@ export function useAdminDashboardController() {
   /**
    * Speichert nur einzelne Einstellungen. Der Patch wird ausschließlich auf den gespeicherten
    * Serverstand gelegt – ungespeicherte lokale Entwürfe (z. B. `fps`) fließen nie mit ein.
+   * `bezelPx` wird nur gesendet, wenn es im Patch steht.
+   *
+   * `complete`: Der Patch enthält alle Änderungen des Entwurfs. Dann wird nur er gesendet, und das
+   * Neuladen übernimmt danach den Serverstand.
    */
   const handleSavePartialSettings = async (
     patch: Partial<UpdateEinstellungenRequest>,
     successMsg = 'Einstellungen gespeichert.',
+    { complete = false }: { complete?: boolean } = {},
   ): Promise<boolean> => {
     if (!dashboard) return false;
     const saved = dashboard.einstellungen;
-    const payload: UpdateEinstellungenRequest = {
+    const payload: UpdateEinstellungenRequest = complete ? patch : {
       fps: saved.fps,
       notfallBeitragId: saved.notfallBeitragId,
       renderFensterStart: saved.renderFensterStart,
@@ -424,9 +475,17 @@ export function useAdminDashboardController() {
     };
     return runAction(async () => {
       await updateAdminEinstellungen(payload);
+      if (complete) settingsDirtyRef.current = false;
       // Gespeicherte Felder im lokalen Entwurf nachziehen. Das Dirty-Flag bleibt bestehen, damit
       // das anschließende Neuladen andere, noch ungespeicherte Entwurfsfelder nicht überschreibt.
-      if (patch.fps !== undefined) setFps(patch.fps);
+      if (patch.bezelPx !== undefined) {
+        setBezelPx(patch.bezelPx);
+        setBaseBezelPx(patch.bezelPx);
+      }
+      if (patch.fps !== undefined) {
+        setFps(patch.fps);
+        setBaseFps(patch.fps);
+      }
       if (patch.notfallBeitragId !== undefined) setNotfallId(patch.notfallBeitragId ?? '');
       if (patch.renderFensterStart !== undefined) setRenderStart(patch.renderFensterStart);
       if (patch.renderFensterEnde !== undefined) setRenderEnde(patch.renderFensterEnde);
@@ -435,19 +494,75 @@ export function useAdminDashboardController() {
     }, successMsg);
   };
 
-  const handleApprove = (id: string) => {
-    const expectedUpdatedAt = dashboard?.eingang.find((e) => e.beitrag.id === id)?.beitrag.aktualisiertAm;
-    return runAction(async () => {
+  /** Verwirft alle ungespeicherten Einstellungen zugunsten des geladenen Serverstands. */
+  const handleDiscardSettings = () => {
+    settingsDirtyRef.current = false;
+    if (dashboard) syncSettings(dashboard);
+  };
+
+  /** Gibt frei und speichert dabei einen noch ungespeicherten Abspielzeitraum aus dem Eingang mit. */
+  const handleApprove = async (id: string, reviewedUpdatedAt?: string): Promise<boolean> => {
+    const beitrag = dashboard?.eingang.find((e) => e.beitrag.id === id)?.beitrag;
+    const expectedUpdatedAt = reviewedUpdatedAt ?? beitrag?.aktualisiertAm;
+    const draft = eingangDatesDraft?.id === id ? eingangDatesDraft : null;
+    const datesChanged =
+      draft !== null && (draft.von !== (beitrag?.abspielVon ?? '') || draft.bis !== (beitrag?.abspielBis ?? ''));
+    if (datesChanged) {
+      const range = validateAbspielzeitraum(draft.von || null, draft.bis || null);
+      if (!range.valid) {
+        setNotice(null);
+        setError(range.error);
+        return false;
+      }
+    }
+    const ok = await runAction(async () => {
       try {
-        await freigeben(id, expectedUpdatedAt);
+        await freigeben(
+          id,
+          datesChanged
+            ? { expectedUpdatedAt, abspielVon: draft.von || null, abspielBis: draft.bis || null }
+            : expectedUpdatedAt,
+        );
       } catch (err) {
         // Geändert seit dem Laden: den aktuellen Stand zeigen; die Meldung bleibt stehen.
         if (err instanceof ApiError && err.status === 409) void loadDashboard({ silent: true });
         throw err;
       }
     }, `„${titleOf(id)}“ freigegeben.`);
+    if (ok) setEingangDatesDraft((cur) => (cur?.id === id ? null : cur));
+    return ok;
   };
-  const handleReject = (id: string) => runAction(() => ablehnen(id), `„${titleOf(id)}“ abgelehnt.`);
+  const handleRestore = (id: string): Promise<boolean> =>
+    runAction(() => wiederherstellen(id), `„${titleOf(id)}“ wieder in den Eingang verschoben.`);
+  /**
+   * Meldet den Erfolg als Toast mit „Rückgängig“ statt über `notice`.
+   * `expectedUpdatedAt` ist der geprüfte Stand (`aktualisiertAm`). Er kommt immer vom Aufrufer: Im Dashboard
+   * kann der Beitrag schon fehlen, und ohne ihn lehnt der Server auch bereits freigegebene Beiträge ab.
+   */
+  const handleReject = async (
+    id: string,
+    grund: string | null | undefined,
+    expectedUpdatedAt: string,
+  ): Promise<boolean> => {
+    const titel = titleOf(id);
+    const ok = await runAction(async () => {
+      try {
+        await ablehnen(id, grund, expectedUpdatedAt);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) void loadDashboard({ silent: true });
+        throw err;
+      }
+    });
+    if (ok) {
+      showToast({
+        id: `admin-rejected-${id}`,
+        title: `„${titel}“ abgelehnt.`,
+        durationMs: 8000,
+        actions: [{ label: 'Rückgängig', onClick: () => void handleRestore(id) }],
+      });
+    }
+    return ok;
+  };
   const handlePlayNow = (id: string) =>
     runAction(() => playNow(id), `„${titleOf(id)}“ wird sofort abgespielt.`);
   const handleSofortRendern = (id: string) =>
@@ -523,6 +638,7 @@ export function useAdminDashboardController() {
     handleLoggedIn,
     handleLogout,
     handleRefresh,
+    pendingDashboardUpdate,
     // Navigation & Auswahl
     tab,
     setTab,
@@ -558,8 +674,14 @@ export function useAdminDashboardController() {
     // Einstellungen (Entwurf)
     settingsDirtyRef,
     markSettingsDirty,
+    bezelPx,
+    setBezelPx,
+    baseBezelPx,
+    bezelChanged,
     fps,
     setFps,
+    baseFps,
+    fpsChanged,
     notfallId,
     setNotfallId,
     renderStart,
@@ -577,8 +699,10 @@ export function useAdminDashboardController() {
     handleReorderIds,
     handleSaveSettings,
     handleSavePartialSettings,
+    handleDiscardSettings,
     handleApprove,
     handleReject,
+    handleRestore,
     handlePlayNow,
     handleSofortRendern,
     handleRemoveFromQueue,

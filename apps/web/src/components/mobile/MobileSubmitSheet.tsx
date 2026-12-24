@@ -191,6 +191,7 @@ export function MobileSubmitSheet({
               <input
                 id="mobile-kontakt"
                 type="text"
+                maxLength={254}
                 value={kontakt}
                 onChange={(e) => onChangeKontakt(e.target.value)}
                 placeholder="Telefon oder E-Mail (freiwillig)"

@@ -14,6 +14,21 @@ import { App } from '../src/App';
 import { FakeEventSource } from './fakeEventSource';
 import { keyboardDragDown } from './sortableKeyboard';
 
+/** Records the props of the (real) read-only preview, to check reference stability. */
+const previewProps = vi.hoisted(() => [] as { timeline: unknown; assets: unknown }[]);
+
+vi.mock('../src/components/TimelineEditor', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/components/TimelineEditor')>();
+  const { createElement } = await import('react');
+  return {
+    ...actual,
+    TimelineEditor: (props: Parameters<typeof actual.TimelineEditor>[0]) => {
+      previewProps.push({ timeline: props.timeline, assets: props.assets });
+      return createElement(actual.TimelineEditor, props);
+    },
+  };
+});
+
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>();
   return {
@@ -24,6 +39,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
     getDashboard: vi.fn(),
     freigeben: vi.fn(),
     ablehnen: vi.fn(),
+    wiederherstellen: vi.fn(),
     playNow: vi.fn(),
     putQueue: vi.fn(),
     removeFromQueue: vi.fn(),
@@ -141,6 +157,13 @@ const SAMPLE_INSTAGRAM: AdminInstagramOverviewResponse = {
   stories: [],
 };
 
+/** Clicks a button inside the open ConfirmDialog and waits until the dialog is gone. */
+async function confirmDialog(user: ReturnType<typeof userEvent.setup>, title: string, button: string) {
+  const dialog = await screen.findByRole('alertdialog', { name: title });
+  await user.click(within(dialog).getByRole('button', { name: button }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+}
+
 function renderAdmin(entry = '/admin') {
   return render(
     <MemoryRouter initialEntries={[entry]}>
@@ -157,6 +180,10 @@ describe('AdminDashboardPage', () => {
     vi.mocked(api.getAdminPlayerStatus).mockRejectedValue(new Error('kein Player'));
     vi.mocked(api.freigeben).mockResolvedValue({});
     vi.mocked(api.playNow).mockResolvedValue({});
+    vi.mocked(api.ablehnen).mockResolvedValue({});
+    vi.mocked(api.wiederherstellen).mockResolvedValue({ beitrag: makeBeitrag({ id: 'x-1' }) });
+    vi.mocked(api.archivieren).mockResolvedValue({} as Awaited<ReturnType<typeof api.archivieren>>);
+    vi.mocked(api.adminDeleteBeitrag).mockResolvedValue({} as Awaited<ReturnType<typeof api.adminDeleteBeitrag>>);
     vi.mocked(api.putQueue).mockResolvedValue({});
     vi.mocked(api.sofortRendern).mockResolvedValue({});
     vi.mocked(api.setKalibrierung).mockResolvedValue({ active: true, playlist: {} });
@@ -220,7 +247,11 @@ describe('AdminDashboardPage', () => {
     expect(await screen.findByText('Anna Live')).toBeInTheDocument();
 
     // Übersicht: Eingang oben, darunter Jetzt läuft und Warteschlange
-    const regions = screen.getAllByRole('region').map((r) => r.getAttribute('aria-labelledby'));
+    // Nur die Sektionen der Übersicht; die offene Vorschau bringt eigene Regionen mit.
+    const regions = screen
+      .getAllByRole('region')
+      .map((r) => r.getAttribute('aria-labelledby'))
+      .filter((id) => id?.startsWith('sec-'));
     expect(regions).toEqual(['sec-eingang', 'sec-jetzt', 'sec-warteschlange']);
 
     // Eingang -> Freigeben
@@ -233,15 +264,18 @@ describe('AdminDashboardPage', () => {
     const queue = screen.getByRole('region', { name: /Warteschlange/ });
     expect(within(queue).getByText(/Clara Queue/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Jetzt abspielen' }));
+    expect(api.playNow).not.toHaveBeenCalled();
+    await confirmDialog(user, 'Sofort abspielen?', 'Jetzt abspielen');
     await waitFor(() => expect(api.playNow).toHaveBeenCalledWith('b-q1'));
 
-    // Einstellungen -> Stegbreite entfernt, Bildrate (FPS) aktualisieren
+    // Einstellungen -> Bildrate (FPS) aktualisieren; unveränderter Steg-Abstand wird nicht mitgesendet
     await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
-    expect(screen.queryByLabelText(/Stegbreite/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Steg-Abstand (px)')).toHaveValue(99);
     const fpsInput = screen.getByLabelText(/Bildrate/i);
     await user.clear(fpsInput);
     await user.type(fpsInput, '25');
     await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+    await confirmDialog(user, 'Alles neu rendern?', 'Speichern und neu rendern');
 
     await waitFor(() =>
       expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(
@@ -365,13 +399,16 @@ describe('AdminDashboardPage', () => {
 
     // Einstellungen öffnen und Testbild aktivieren
     await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
-    expect(screen.getByLabelText(/Render-Fenster Start/i)).toHaveAttribute('placeholder', '01:00');
-    expect(screen.getByLabelText(/Render-Fenster Ende/i)).toHaveAttribute('placeholder', '06:00');
+    expect(screen.getByLabelText(/Render-Fenster Start/i)).toHaveAttribute('type', 'time');
+    expect(screen.getByLabelText(/Render-Fenster Ende/i)).toHaveAttribute('type', 'time');
+    expect(screen.getByText('Wird auf der Wand gezeigt, wenn die Warteschlange leer ist.')).toBeInTheDocument();
     expect(screen.getByText(/Upload-Limit: 4 GB/)).toBeInTheDocument();
     expect(screen.getByText(/Entwürfe 7 Tage, Abgelehnte 14 Tage/)).toBeInTheDocument();
     expect(screen.getByText(/Kein ARCHIVE_ROOT konfiguriert/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Testbild auf der Wand anzeigen' }));
+    expect(api.setKalibrierung).not.toHaveBeenCalled();
+    await confirmDialog(user, 'Testbild aktivieren?', 'Testbild aktivieren');
     await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(true));
     expect(await screen.findByText('Testbild aktiv')).toBeInTheDocument();
 
@@ -396,6 +433,8 @@ describe('AdminDashboardPage', () => {
     // Batch-Re-Render in der Warteschlange der Übersicht
     await user.click(screen.getByRole('button', { name: 'Übersicht' }));
     await user.click(screen.getByRole('button', { name: 'Alle neu rendern' }));
+    expect(api.neuRendernAlle).not.toHaveBeenCalled();
+    await confirmDialog(user, 'Alle Beiträge neu rendern?', 'Alle neu rendern');
     await waitFor(() => expect(api.neuRendernAlle).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('2 Beiträge zum erneuten Rendern eingeplant.')).toBeInTheDocument();
   });
@@ -416,6 +455,7 @@ describe('AdminDashboardPage', () => {
     expect(screen.getByLabelText(/Bildrate/i)).toHaveValue(25);
 
     await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+    await confirmDialog(user, 'Alles neu rendern?', 'Speichern und neu rendern');
     await waitFor(() =>
       expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(expect.objectContaining({ fps: 25 })),
     );
@@ -650,22 +690,23 @@ describe('AdminDashboardPage', () => {
       expect(api.getDashboard).toHaveBeenCalledTimes(1);
     });
 
-    it('holt während der Vorschau vorgemerkte Ereignisse genau einmal nach', async () => {
+    it('lädt bei offener Desktop-Vorschau weiter und behält unveränderte Vorschau-Referenzen', async () => {
+      vi.mocked(api.getDashboard).mockImplementation(async () => structuredClone(SAMPLE_DASHBOARD));
+      previewProps.length = 0;
       renderAdmin();
       await advance(0);
-      const toggle = () => screen.getByRole('button', { name: /Vorschau (anzeigen|ansehen|ausblenden|schließen)/ });
-      fireEvent.click(toggle());
+      expect(screen.getByRole('button', { name: 'Vorschau schließen' })).toBeInTheDocument();
+      const first = previewProps.at(-1)!;
+      const renders = previewProps.length;
       const source = FakeEventSource.for('/api/admin/events');
-      act(() => source.update({ scope: 'dashboard' }));
-      await advance(150);
-      act(() => source.update({ scope: 'all' }));
-      await advance(150);
-      expect(api.getDashboard).toHaveBeenCalledTimes(1);
-      await act(async () => {
-        fireEvent.click(toggle());
-      });
-      await advance(1_000);
-      expect(api.getDashboard).toHaveBeenCalledTimes(2);
+      for (const [i, scope] of (['dashboard', 'all'] as const).entries()) {
+        act(() => source.update({ scope }));
+        await advance(150);
+        expect(api.getDashboard).toHaveBeenCalledTimes(i + 2);
+      }
+      expect(previewProps.length).toBeGreaterThan(renders);
+      expect(previewProps.at(-1)!.timeline).toBe(first.timeline);
+      expect(previewProps.at(-1)!.assets).toBe(first.assets);
     });
 
     it('verbindet nach einem endgültigen Abbruch neu und holt Dashboard und Instagram nach', async () => {
@@ -1185,6 +1226,339 @@ describe('AdminDashboardPage', () => {
           'Aufgeräumt: 1 archivierte und 1 abgelehnte Beiträge gelöscht (3 Dateien, 1.0 MB freigegeben).',
         ),
       );
+    });
+  });
+
+  describe('Desktop-Moderation und Kalibrierung', () => {
+    const videoAsset = {
+      id: 'as-1',
+      beitragId: 'b-in',
+      originalName: 'clip.mp4',
+      typ: 'video' as const,
+      mimeType: 'video/mp4',
+      breite: 1080,
+      hoehe: 1920,
+      dauer: 10,
+      groesseBytes: 100,
+      pfad: 'clip.mp4',
+      erstelltAm: '2026-12-09T10:00:00.000Z',
+    };
+    const eingereichtAm = '2026-12-11T08:30:00.000Z';
+    const moderation = (): AdminDashboardResponse => ({
+      ...SAMPLE_DASHBOARD,
+      eingang: [
+        {
+          beitrag: makeBeitrag({
+            id: 'b-in',
+            titel: 'Erste Einreichung',
+            kontakt: 'bernd@example.org',
+            eingereichtAm,
+            abspielVon: '2027-01-15',
+            abspielBis: '2027-01-31',
+          }),
+          assets: [videoAsset],
+        },
+        { beitrag: makeBeitrag({ id: 'b-in2', titel: 'Zweite Einreichung' }), assets: [] },
+      ],
+      renderListe: [
+        ...SAMPLE_DASHBOARD.renderListe,
+        makeBeitrag({ id: 'b-ready', titel: 'Bereiter Zusatz', status: 'freigegeben', renderStatus: 'fertig' }),
+      ],
+      abgelehnte: [
+        makeBeitrag({ id: 'x-1', titel: 'Abgelehnt-Eins', status: 'abgelehnt', ablehnungsgrund: 'Kein HSBI-Bezug' }),
+      ],
+    });
+
+    beforeEach(() => {
+      vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+      vi.mocked(api.getDashboard).mockResolvedValue(moderation());
+    });
+
+    const eingangRegion = () => screen.findByRole('region', { name: /Eingang/ });
+
+    it('zeigt Thumbnails, Einreichdatum, mailto-Kontakt und Statusseiten-Link', async () => {
+      renderAdmin();
+      const eingang = await eingangRegion();
+      const row = within(eingang).getByRole('button', { name: /Erste Einreichung/ });
+      const img = row.querySelector('img')!;
+      expect(img).toHaveAttribute('src', api.assetVideoPosterUrl('as-1'));
+      fireEvent.error(img);
+      expect(row.querySelector('img')).toBeNull();
+      expect(row.querySelector('svg')).not.toBeNull();
+      expect(within(eingang).getByRole('button', { name: /Zweite Einreichung/ }).querySelector('img')).toBeNull();
+
+      expect(eingang).toHaveTextContent(new Date(eingereichtAm).toLocaleString('de-DE'));
+      expect(within(eingang).getByRole('link', { name: 'bernd@example.org' })).toHaveAttribute(
+        'href',
+        'mailto:bernd@example.org',
+      );
+      const status = within(eingang).getByRole('link', { name: 'Statusseite öffnen' });
+      expect(status).toHaveAttribute('href', '/beitrag/b-in');
+      expect(status).toHaveAttribute('target', '_blank');
+      expect(status).toHaveAttribute('rel', 'noopener noreferrer');
+    });
+
+    it('lässt die Vorschau beim Wechsel im Eingang offen', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      const eingang = await eingangRegion();
+      expect(within(eingang).getByRole('button', { name: 'Vorschau schließen' })).toBeInTheDocument();
+      await user.click(within(eingang).getByRole('button', { name: /Zweite Einreichung/ }));
+      expect(within(eingang).getByRole('button', { name: 'Vorschau schließen' })).toBeInTheDocument();
+    });
+
+    it('gibt mit geändertem Zeitraum atomar frei und sperrt bei vertauschtem Zeitraum', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      const eingang = await eingangRegion();
+      const bis = within(eingang).getByLabelText('Enddatum');
+
+      await user.clear(bis);
+      await user.type(bis, '01.01.2027');
+      expect(within(eingang).getByRole('button', { name: 'Freigeben' })).toBeDisabled();
+
+      await user.clear(bis);
+      await user.type(bis, '28.02.2027');
+      await user.click(within(eingang).getByRole('button', { name: 'Freigeben inkl. Zeitraum' }));
+      await waitFor(() =>
+        expect(api.freigeben).toHaveBeenCalledWith('b-in', {
+          expectedUpdatedAt: '2026-12-09T10:00:00.000Z',
+          abspielVon: '2027-01-15',
+          abspielBis: '2027-02-28',
+        }),
+      );
+      expect(api.adminUpdateBeitrag).not.toHaveBeenCalled();
+    });
+
+    it('lehnt mit Preset oder Freitext ab und setzt den Grund beim Schließen zurück', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      const eingang = await eingangRegion();
+      const open = async () => {
+        await user.click(within(eingang).getByRole('button', { name: 'Ablehnen' }));
+        return screen.findByRole('alertdialog', { name: 'Einreichung ablehnen?' });
+      };
+
+      let dialog = await open();
+      await user.click(within(dialog).getByRole('button', { name: 'Kein HSBI-Bezug' }));
+      const field = within(dialog).getByLabelText('Ablehnungsgrund (optional)');
+      expect(field).toHaveValue('Kein HSBI-Bezug');
+      expect(field).toHaveAttribute('maxlength', '500');
+      await confirmDialog(user, 'Einreichung ablehnen?', 'Abbrechen');
+      expect(api.ablehnen).not.toHaveBeenCalled();
+
+      dialog = await open();
+      expect(within(dialog).getByLabelText('Ablehnungsgrund (optional)')).toHaveValue('');
+      await user.type(within(dialog).getByLabelText('Ablehnungsgrund (optional)'), '  Ton fehlt ');
+      await confirmDialog(user, 'Einreichung ablehnen?', 'Ablehnen');
+      await waitFor(() =>
+        expect(api.ablehnen).toHaveBeenCalledWith('b-in', 'Ton fehlt', SAMPLE_DASHBOARD.eingang[0]!.beitrag.aktualisiertAm),
+      );
+    });
+
+    it('behält Dialog und Grund, wenn das Ablehnen fehlschlägt', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.ablehnen).mockRejectedValue(new api.ApiError(500, 'Ablehnen ging schief.'));
+      renderAdmin();
+      await user.click(within(await eingangRegion()).getByRole('button', { name: 'Ablehnen' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Einreichung ablehnen?' });
+      await user.type(within(dialog).getByLabelText('Ablehnungsgrund (optional)'), 'Ton fehlt');
+      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Ablehnen' }));
+
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Ablehnen ging schief.');
+      expect(screen.getByRole('alertdialog', { name: 'Einreichung ablehnen?' })).toBeInTheDocument();
+      expect(within(dialog).getByLabelText('Ablehnungsgrund (optional)')).toHaveValue('Ton fehlt');
+    });
+
+    describe('Ablehnen-Dialog bei Änderungen im Hintergrund', () => {
+      beforeEach(() => {
+        FakeEventSource.instances = [];
+        vi.stubGlobal('EventSource', FakeEventSource);
+      });
+
+      afterEach(() => {
+        vi.unstubAllGlobals();
+      });
+
+      const snapshot = '2026-12-09T10:00:00.000Z';
+      const withoutFirst = (): AdminDashboardResponse => ({ ...moderation(), eingang: moderation().eingang.slice(1) });
+      const openReject = async (user: ReturnType<typeof userEvent.setup>) => {
+        renderAdmin();
+        await user.click(within(await eingangRegion()).getByRole('button', { name: 'Ablehnen' }));
+        return screen.findByRole('alertdialog', { name: 'Einreichung ablehnen?' });
+      };
+      const push = () => act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
+
+      it('sperrt Ablehnen, wenn der Beitrag aus dem Eingang verschwindet', async () => {
+        const user = userEvent.setup();
+        const dialog = await openReject(user);
+        expect(within(dialog).getByRole('button', { name: 'Ablehnen' })).toBeEnabled();
+
+        vi.mocked(api.getDashboard).mockResolvedValue(withoutFirst());
+        push();
+
+        expect(await within(dialog).findByText('Dieser Beitrag ist nicht mehr im Eingang.')).toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: 'Ablehnen' })).toBeDisabled();
+        expect(within(dialog).getByRole('button', { name: 'Abbrechen' })).toBeEnabled();
+        await user.click(within(dialog).getByRole('button', { name: 'Ablehnen' }));
+        expect(api.ablehnen).not.toHaveBeenCalled();
+        await confirmDialog(user, 'Einreichung ablehnen?', 'Abbrechen');
+      });
+
+      it('sperrt Ablehnen nach einem 409, weil der Beitrag nicht mehr im Eingang ist', async () => {
+        const user = userEvent.setup();
+        vi.mocked(api.ablehnen).mockRejectedValue(new api.ApiError(409, 'Beitrag ist nicht mehr im Eingang.'));
+        const dialog = await openReject(user);
+        vi.mocked(api.getDashboard).mockResolvedValue(withoutFirst());
+        const confirm = within(dialog).getByRole('button', { name: 'Ablehnen' });
+        await user.click(confirm);
+
+        await waitFor(() => expect(confirm).toBeDisabled());
+        expect(within(dialog).getByRole('alert')).toHaveTextContent('Beitrag ist nicht mehr im Eingang.');
+        expect(within(dialog).getByRole('status')).toHaveTextContent('Dieser Beitrag ist nicht mehr im Eingang.');
+        await user.click(confirm);
+        expect(vi.mocked(api.ablehnen).mock.calls).toEqual([['b-in', null, snapshot]]);
+      });
+
+      it('sperrt Ablehnen, wenn der Beitrag zwischenzeitlich geändert wurde', async () => {
+        const user = userEvent.setup();
+        const dialog = await openReject(user);
+        const data = moderation();
+        data.eingang[0]!.beitrag.aktualisiertAm = '2026-12-09T11:00:00.000Z';
+        vi.mocked(api.getDashboard).mockResolvedValue(data);
+        push();
+
+        expect(
+          await within(dialog).findByText(
+            'Der Beitrag wurde zwischenzeitlich geändert. Bitte Dialog schließen und die neue Fassung prüfen.',
+          ),
+        ).toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: 'Ablehnen' })).toBeDisabled();
+        expect(within(dialog).getByRole('button', { name: 'Abbrechen' })).toBeEnabled();
+        expect(api.ablehnen).not.toHaveBeenCalled();
+      });
+    });
+
+    it('zeigt die Begründung im Archiv und holt den Beitrag zurück in den Eingang', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: /Archiv & Abgelehnt/ }));
+      expect(screen.getByText('Begründung: Kein HSBI-Bezug')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Zurück in Eingang' }));
+      await waitFor(() => expect(api.wiederherstellen).toHaveBeenCalledWith('x-1'));
+    });
+
+    it('archiviert aus der Warteschlange erst nach Bestätigung', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Weitere Aktionen für Queue-Beitrag' }));
+      await user.click(await screen.findByRole('menuitem', { name: 'Archivieren' }));
+      expect(api.archivieren).not.toHaveBeenCalled();
+      await confirmDialog(user, 'Beitrag archivieren?', 'Archivieren');
+      await waitFor(() => expect(vi.mocked(api.archivieren).mock.calls[0]?.[0]).toBe('b-q1'));
+    });
+
+    it('archiviert und löscht Beiträge, die noch nicht in der Wiedergabe sind', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      const openMenu = async (item: string) => {
+        await user.click(await screen.findByRole('button', { name: 'Weitere Aktionen für Bereiter Zusatz' }));
+        await user.click(await screen.findByRole('menuitem', { name: item }));
+      };
+
+      await openMenu('Archivieren');
+      expect(api.archivieren).not.toHaveBeenCalled();
+      await confirmDialog(user, 'Beitrag archivieren?', 'Archivieren');
+      await waitFor(() => expect(vi.mocked(api.archivieren).mock.calls[0]?.[0]).toBe('b-ready'));
+
+      await openMenu('Löschen');
+      await confirmDialog(user, '„Bereiter Zusatz“ löschen?', 'Endgültig löschen');
+      await waitFor(() => expect(vi.mocked(api.adminDeleteBeitrag).mock.calls[0]?.[0]).toBe('b-ready'));
+    });
+
+    it('zeigt den Steg-Abstand live in der Vorschau und fragt vor dem Speichern nach', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+      const bezel = screen.getByLabelText('Steg-Abstand (px)');
+      expect(bezel).toHaveValue(99);
+      expect(screen.queryByText('Vorschau (ungespeichert)')).not.toBeInTheDocument();
+
+      fireEvent.change(bezel, { target: { value: '120' } });
+      expect(screen.getByText('Vorschau (ungespeichert)')).toBeInTheDocument();
+      expect(screen.getByText(/Steg: 120 px/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+      await confirmDialog(user, 'Alles neu rendern?', 'Abbrechen');
+      expect(api.updateAdminEinstellungen).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+      await confirmDialog(user, 'Alles neu rendern?', 'Speichern und neu rendern');
+      await waitFor(() =>
+        expect(api.updateAdminEinstellungen).toHaveBeenCalledWith(expect.objectContaining({ bezelPx: 120 })),
+      );
+    });
+
+    it('nennt vor dem Speichern die alten und neuen Werte', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+      const save = async () => {
+        await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+        return screen.findByRole('alertdialog', { name: 'Alles neu rendern?' });
+      };
+
+      fireEvent.change(screen.getByLabelText('Steg-Abstand (px)'), { target: { value: '120' } });
+      let dialog = await save();
+      expect(dialog).toHaveTextContent('Steg-Abstand: 99 → 120 px');
+      expect(dialog).not.toHaveTextContent('Bildrate:');
+      await confirmDialog(user, 'Alles neu rendern?', 'Abbrechen');
+
+      fireEvent.change(screen.getByLabelText(/Bildrate/i), { target: { value: '25' } });
+      dialog = await save();
+      expect(dialog).toHaveTextContent('Steg-Abstand: 99 → 120 px, Bildrate: 30 → 25 FPS');
+    });
+
+    it('fragt nicht nach und sendet keinen veralteten Steg-Abstand, wenn ihn der Server inzwischen geändert hat', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+      fireEvent.change(screen.getByLabelText(/Render-Fenster Start/i), { target: { value: '22:00' } });
+
+      const data = moderation();
+      vi.mocked(api.getDashboard).mockClear();
+      vi.mocked(api.getDashboard).mockResolvedValue({
+        ...data,
+        einstellungen: { ...data.einstellungen, bezelPx: 40 },
+      });
+      await user.click(screen.getByRole('button', { name: 'Aktualisieren' }));
+      await waitFor(() => expect(api.getDashboard).toHaveBeenCalledTimes(1));
+
+      await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+      await waitFor(() => expect(api.updateAdminEinstellungen).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      const payload = vi.mocked(api.updateAdminEinstellungen).mock.calls[0]![0];
+      expect(payload).toMatchObject({ renderFensterStart: '22:00' });
+      expect(payload).not.toHaveProperty('bezelPx');
+    });
+
+    it('speichert ohne Rückfrage, wenn Bildrate und Steg-Abstand unverändert sind', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+      await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+      await waitFor(() => expect(api.updateAdminEinstellungen).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    it('hält Meldungen in einer klebenden Leiste sichtbar', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.freigeben).mockRejectedValue(new api.ApiError(500, 'Freigabe ging schief.'));
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Freigeben' }));
+      const alert = await screen.findByRole('alert');
+      expect(alert.parentElement).toHaveClass('sticky', 'top-0', 'z-20');
     });
   });
 });

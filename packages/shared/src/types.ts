@@ -72,6 +72,8 @@ export interface Beitrag {
   status: BeitragStatus;
   erstelltAm: string;
   aktualisiertAm: string;
+  /** Time of the last submission; missing on drafts and on contributions submitted before this field existed. */
+  eingereichtAm?: string;
   timeline: Timeline;
   renderStatus: RenderStatus;
   renderFortschritt?: number;
@@ -84,6 +86,8 @@ export interface Beitrag {
   archivFehler?: string;
   archiviertAm?: string;
   abgelehntAm?: string;
+  /** Optional reason given by the admin, shown to the submitter. */
+  ablehnungsgrund?: string;
   /** Erster Abspieltag (inklusive), ISO `YYYY-MM-DD`. */
   abspielVon?: string;
   /** Letzter Abspieltag (inklusive), ISO `YYYY-MM-DD`. */

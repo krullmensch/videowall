@@ -1,8 +1,10 @@
 import { Upload } from 'tus-js-client';
 import type {
+  AdminAblehnenRequest,
   AdminArchiveCleanupResult,
   AdminCleanupResult,
   AdminDashboardResponse,
+  AdminFreigebenRequest,
   AdminInstagramOverviewResponse,
   AdminPlayerStatusResponse,
   AdminUpdateBeitragRequest,
@@ -148,15 +150,28 @@ export const adminLogin = (password: string) =>
 export const adminLogout = () => request<{ ok?: boolean }>('POST', '/api/admin/logout');
 export const adminMe = () => request<{ authenticated: boolean }>('GET', '/api/admin/me');
 export const getDashboard = () => request<AdminDashboardResponse>('GET', '/api/admin/dashboard');
-/** `expectedUpdatedAt`: the reviewed version; the server answers 409 if the Beitrag changed since. */
-export const freigeben = (id: string, expectedUpdatedAt?: string) =>
+/**
+ * `opts`: `expectedUpdatedAt` (the reviewed version; the server answers 409 if the Beitrag changed since),
+ * or a request that also stores the play range together with the approval.
+ */
+export const freigeben = (id: string, opts?: string | AdminFreigebenRequest) =>
   request<unknown>(
     'POST',
     `/api/admin/beitraege/${enc(id)}/freigeben`,
-    expectedUpdatedAt === undefined ? undefined : { expectedUpdatedAt },
+    typeof opts === 'string' ? ({ expectedUpdatedAt: opts } satisfies AdminFreigebenRequest) : opts,
   );
-export const ablehnen = (id: string) =>
-  request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/ablehnen`);
+/** `expectedUpdatedAt`: the reviewed version; 409 if the Beitrag changed or left the inbox since. */
+export const ablehnen = (id: string, grund?: string | null, expectedUpdatedAt?: string) =>
+  request<unknown>(
+    'POST',
+    `/api/admin/beitraege/${enc(id)}/ablehnen`,
+    grund === undefined && expectedUpdatedAt === undefined
+      ? undefined
+      : ({ grund, expectedUpdatedAt } satisfies AdminAblehnenRequest),
+  );
+/** Moves a rejected Beitrag back into the inbox; 409 once its media have been cleaned up. */
+export const wiederherstellen = (id: string) =>
+  request<{ beitrag: Beitrag }>('POST', `/api/admin/beitraege/${enc(id)}/wiederherstellen`);
 export const sofortRendern = (id: string) =>
   request<unknown>('POST', `/api/admin/beitraege/${enc(id)}/sofort-rendern`);
 export const archivieren = (id: string, body: { ohneVideo?: boolean } = {}) =>

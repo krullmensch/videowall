@@ -1,5 +1,5 @@
 import { formatAbspielzeitraum } from '@videowand/shared';
-import type { Beitrag } from '@videowand/shared';
+import type { Beitrag, BeitragDetailResponse } from '@videowand/shared';
 import {
   AntennaSignal,
   Archive,
@@ -16,6 +16,7 @@ import {
   Instagram,
   LogOut,
   MailIn,
+  MediaImage,
   MoreHoriz,
   Play,
   PlaylistPlay,
@@ -23,24 +24,31 @@ import {
   Refresh,
   Settings,
   Trash,
+  Undo,
   Xmark,
 } from 'iconoir-react';
+import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { SortableQueueList } from './SortableQueueList';
 import { LiveWallPreview } from './LiveWallPreview';
+import { assetFileUrl, assetVideoPosterUrl } from '../../api/client';
 import type { AdminDashboardController } from '../../hooks/useAdminDashboardController';
 import { ProgressBarSwitch } from './ProgressBarSwitch';
 import {
   ABSPIEL_INACTIVE_HINT,
   ARCHIV_STATUS_LABELS,
+  REJECTION_REASON_PRESETS,
   abspielBadgeText,
   TAB_LABELS,
   deriveDashboardView,
+  firstPreviewAsset,
   formatBytes,
   formatClock,
   formatCleanupSummary,
   formatTime,
+  kontaktHref,
   pipelineStatus,
   renderPlanText,
   type Tab,
@@ -57,6 +65,29 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 
 export interface AdminDashboardDesktopProps {
   controller: AdminDashboardController;
+}
+
+/** 56×36 thumbnail of the first clip; an icon if there is no picture or it fails to load. */
+function EingangThumbnail({ entry }: { entry: BeitragDetailResponse }) {
+  const asset = firstPreviewAsset(entry.assets, entry.beitrag.timeline);
+  const src = asset && (asset.typ === 'video' ? assetVideoPosterUrl(asset.id) : assetFileUrl(asset.id));
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  return (
+    <span className="flex h-9 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-white/10 bg-[#050507]">
+      {src && src !== failedSrc ? (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedSrc(src)}
+          className="size-full object-cover"
+        />
+      ) : (
+        <MediaImage className="size-4 text-zinc-600" aria-hidden="true" />
+      )}
+    </span>
+  );
 }
 
 export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps) {
@@ -91,8 +122,14 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     editingDateItem,
     setEditingDateItem,
     markSettingsDirty,
+    bezelPx,
+    setBezelPx,
+    baseBezelPx,
+    bezelChanged,
     fps,
     setFps,
+    baseFps,
+    fpsChanged,
     notfallId,
     setNotfallId,
     renderStart,
@@ -109,6 +146,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     handleSaveSettings,
     handleApprove,
     handleReject,
+    handleRestore,
     handlePlayNow,
     handleSofortRendern,
     handleRemoveFromQueue,
@@ -126,7 +164,27 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     handleLogout,
   } = controller;
 
+  const [rejectTarget, setRejectTarget] = useState<Beitrag | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [playTarget, setPlayTarget] = useState<Beitrag | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<Beitrag | null>(null);
+  const [confirmRerenderOpen, setConfirmRerenderOpen] = useState(false);
+  const [confirmCalibrationOpen, setConfirmCalibrationOpen] = useState(false);
+  const [confirmSettingsOpen, setConfirmSettingsOpen] = useState(false);
+
   if (!dashboard) return null;
+
+  const closeReject = () => {
+    setRejectTarget(null);
+    setRejectReason('');
+  };
+
+  /** A new FPS or bezel value re-renders everything, so it needs a confirmation first. */
+  const submitSettings = (e: FormEvent) => {
+    e.preventDefault();
+    if (fpsChanged || bezelChanged) setConfirmSettingsOpen(true);
+    else void handleSaveSettings(e);
+  };
 
   const view = deriveDashboardView(dashboard);
   const {
@@ -159,6 +217,21 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
           von: selectedEingang?.beitrag.abspielVon ?? '',
           bis: selectedEingang?.beitrag.abspielBis ?? '',
         };
+  const eingangDatesChanged =
+    eingangDates.von !== (selectedEingang?.beitrag.abspielVon ?? '') ||
+    eingangDates.bis !== (selectedEingang?.beitrag.abspielBis ?? '');
+  const eingangDatesInverted = Boolean(
+    eingangDates.von && eingangDates.bis && eingangDates.bis < eingangDates.von,
+  );
+  // Abgelehnt wird nur die Fassung, die beim Öffnen des Dialogs zu sehen war (`rejectTarget`).
+  const liveRejectEntry = rejectTarget
+    ? (dashboard.eingang.find((e) => e.beitrag.id === rejectTarget.id)?.beitrag ?? null)
+    : null;
+  const rejectRemoved = rejectTarget !== null && liveRejectEntry === null;
+  const rejectChanged =
+    liveRejectEntry !== null && liveRejectEntry.aktualisiertAm !== rejectTarget?.aktualisiertAm;
+  const selectedKontakt = selectedEingang?.beitrag.kontakt;
+  const selectedKontaktHref = selectedKontakt ? kontaktHref(selectedKontakt) : null;
 
   const navItems: { key: Tab; label: string; count?: number; icon: typeof AntennaSignal }[] = [
     { key: 'uebersicht', label: TAB_LABELS.uebersicht, icon: PlaylistPlay },
@@ -382,14 +455,18 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
       {/* Hauptbereich */}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-black p-4 md:p-6">
         <div className="mx-auto flex max-w-5xl flex-col gap-4">
-          {error && (
-            <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-300" role="alert">
-              {error}
-            </div>
-          )}
-          {notice && (
-            <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-200" role="status">
-              {notice}
+          {(error || notice) && (
+            <div className="sticky top-0 z-20 flex flex-col gap-2 bg-black">
+              {error && (
+                <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-300" role="alert">
+                  {error}
+                </div>
+              )}
+              {notice && (
+                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-200" role="status">
+                  {notice}
+                </div>
+              )}
             </div>
           )}
 
@@ -405,7 +482,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                 ) : (
                   <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_1fr]">
                     <ul className="flex flex-col gap-1.5">
-                      {dashboard.eingang.map(({ beitrag }) => {
+                      {dashboard.eingang.map((entry) => {
+                        const { beitrag } = entry;
                         const isSel = selectedEingang?.beitrag.id === beitrag.id;
                         return (
                           <li key={beitrag.id}>
@@ -413,25 +491,27 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                               type="button"
                               onClick={() => {
                                 setSelectedEingangId(beitrag.id);
-                                setEingangPreviewOpen(false);
                                 setEingangDatesDraft(null);
                               }}
                               className={cn(
-                                'flex w-full flex-col gap-0.5 rounded-lg border p-3 text-left transition-colors cursor-pointer',
+                                'flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors cursor-pointer',
                                 isSel
                                   ? 'border-white/40 bg-[#111114]'
                                   : 'border-white/10 bg-[#09090b] hover:border-white/20',
                               )}
                             >
-                              <span className="truncate text-[13px] font-medium text-zinc-100">{beitrag.titel}</span>
-                              <span className="truncate text-[11px] text-zinc-400">
-                                {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
-                              </span>
-                              {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis) && (
+                              <EingangThumbnail entry={entry} />
+                              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <span className="truncate text-[13px] font-medium text-zinc-100">{beitrag.titel}</span>
                                 <span className="truncate text-[11px] text-zinc-400">
-                                  Abspielzeitraum: {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis)}
+                                  {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
                                 </span>
-                              )}
+                                {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis) && (
+                                  <span className="truncate text-[11px] text-zinc-400">
+                                    Abspielzeitraum: {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis)}
+                                  </span>
+                                )}
+                              </span>
                             </button>
                           </li>
                         );
@@ -445,10 +525,33 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                             <h3 className="text-[15px] font-semibold text-zinc-100">{selectedEingang.beitrag.titel}</h3>
                             <p className="mt-0.5 text-[12px] text-zinc-400">
                               Von <strong className="text-zinc-200">{selectedEingang.beitrag.einreicherName}</strong>
-                              {selectedEingang.beitrag.kontakt ? ` (${selectedEingang.beitrag.kontakt})` : ''} · Dauer:{' '}
+                              {selectedKontakt && (
+                                <>
+                                  {' ('}
+                                  {selectedKontaktHref ? (
+                                    <a href={selectedKontaktHref} className="text-sky-300 underline underline-offset-2 hover:text-sky-200">
+                                      {selectedKontakt}
+                                    </a>
+                                  ) : (
+                                    selectedKontakt
+                                  )}
+                                  {')'}
+                                </>
+                              )}{' '}
+                              · Dauer:{' '}
                               <span className="font-mono tabular-nums">{selectedEingang.beitrag.dauer.toFixed(1)} s</span> ·{' '}
-                              {new Date(selectedEingang.beitrag.erstelltAm).toLocaleString('de-DE')}
+                              {new Date(
+                                selectedEingang.beitrag.eingereichtAm ?? selectedEingang.beitrag.erstelltAm,
+                              ).toLocaleString('de-DE')}
                             </p>
+                            <Link
+                              to={`/beitrag/${selectedEingang.beitrag.id}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mt-1 inline-block text-[12px] text-sky-300 underline underline-offset-2 hover:text-sky-200"
+                            >
+                              Statusseite öffnen
+                            </Link>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
@@ -469,17 +572,24 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                             <button
                               type="button"
                               className={ui.primary}
-                              disabled={busy}
-                              onClick={() => void handleApprove(selectedEingang.beitrag.id)}
+                              disabled={busy || eingangDatesInverted}
+                              onClick={() =>
+                                void handleApprove(selectedEingang.beitrag.id, selectedEingang.beitrag.aktualisiertAm)
+                              }
                             >
                               <Check className="size-3.5" aria-hidden="true" />
-                              <span>Freigeben</span>
+                              <span>
+                                {eingangDatesChanged && !eingangDatesInverted ? 'Freigeben inkl. Zeitraum' : 'Freigeben'}
+                              </span>
                             </button>
                             <button
                               type="button"
                               className={ui.dangerGhost}
                               disabled={busy}
-                              onClick={() => void handleReject(selectedEingang.beitrag.id)}
+                              onClick={() => {
+                                setError(null);
+                                setRejectTarget(selectedEingang.beitrag);
+                              }}
                             >
                               <Xmark className="size-3.5" aria-hidden="true" />
                               <span>Ablehnen</span>
@@ -502,10 +612,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                             type="button"
                             className={ui.secondary}
                             disabled={
-                              busy ||
-                              (eingangDates.von === (selectedEingang.beitrag.abspielVon ?? '') &&
-                                eingangDates.bis === (selectedEingang.beitrag.abspielBis ?? '')) ||
-                              Boolean(eingangDates.von && eingangDates.bis && eingangDates.bis < eingangDates.von)
+                              busy || !eingangDatesChanged || eingangDatesInverted
                             }
                             onClick={() =>
                               void handleSaveBeitragDates(
@@ -523,6 +630,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                         {eingangPreviewOpen && (
                           <div className="flex flex-col overflow-hidden rounded-lg border border-white/10 bg-[#050507] md:h-[min(78vh,740px)]">
                             <TimelineEditor
+                              key={selectedEingang.beitrag.id}
                               timeline={selectedEingang.beitrag.timeline}
                               assets={selectedEingang.assets}
                               bezelPx={dashboard.einstellungen.bezelPx}
@@ -639,7 +747,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                     disabled={busy || dashboard.renderListe.length === 0}
                     title="Plant alle freigegebenen Beiträge erneut zum Rendern ein (z. B. nach Cache-Verlust auf dem Mac)."
                     className={ui.secondary}
-                    onClick={() => void handleRerenderAll()}
+                    onClick={() => setConfirmRerenderOpen(true)}
                   >
                     <Refresh className="size-3.5" aria-hidden="true" />
                     <span>Alle neu rendern</span>
@@ -745,7 +853,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                   title={inaktiv ? ABSPIEL_INACTIVE_HINT : 'Jetzt abspielen'}
                                   className={ui.secondary}
                                   disabled={busy || inaktiv}
-                                  onClick={() => void handlePlayNow(beitrag.id)}
+                                  onClick={() => setPlayTarget(beitrag)}
                                 >
                                   <Play className="size-3.5" aria-hidden="true" />
                                   <span className={ui.srLabel}>Jetzt abspielen</span>
@@ -764,7 +872,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                       id: 'archive',
                                       label: 'Archivieren',
                                       icon: <Archive className="size-3.5" aria-hidden="true" />,
-                                      onSelect: () => void handleArchive(beitrag.id),
+                                      onSelect: () => setArchiveTarget(beitrag),
                                     },
                                     {
                                       id: 'delete',
@@ -821,6 +929,27 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                 <span className={ui.srLabel}>In Warteschlange</span>
                               </button>
                             )}
+                            <ActionMenu
+                              triggerLabel={`Weitere Aktionen für ${b.titel}`}
+                              triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
+                              disabled={busy}
+                              items={[
+                                {
+                                  id: 'archive',
+                                  label: 'Archivieren',
+                                  icon: <Archive className="size-3.5" aria-hidden="true" />,
+                                  onSelect: () => setArchiveTarget(b),
+                                },
+                                {
+                                  id: 'delete',
+                                  label: 'Löschen',
+                                  icon: <Trash className="size-3.5" aria-hidden="true" />,
+                                  destructive: true,
+                                  separatorBefore: true,
+                                  onSelect: () => setDeleteTarget(b),
+                                },
+                              ]}
+                            />
                           </div>
                           {renderDateEditor(b)}
                         </li>
@@ -872,6 +1001,9 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                               </span>
                             )}
                           </div>
+                          {b.status === 'abgelehnt' && b.ablehnungsgrund && (
+                            <p className="mt-1 break-words text-[12px] text-zinc-400">Begründung: {b.ablehnungsgrund}</p>
+                          )}
                           {b.archivPfad && (
                             <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">
                               Archivpfad: <code>{b.archivPfad}</code>
@@ -881,6 +1013,17 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                         </div>
 
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {b.status === 'abgelehnt' && (
+                            <button
+                              type="button"
+                              className={ui.secondary}
+                              disabled={busy}
+                              onClick={() => void handleRestore(b.id)}
+                            >
+                              <Undo className="size-3.5" aria-hidden="true" />
+                              <span>Zurück in Eingang</span>
+                            </button>
+                          )}
                           {dashboard.archiveConfigured && b.archivStatus === 'warte_auf_video' && (
                             <button
                               type="button"
@@ -944,7 +1087,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
             <section className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1fr]">
               <div className="flex flex-col gap-4">
                 <form
-                  onSubmit={handleSaveSettings}
+                  onSubmit={submitSettings}
                   className="flex flex-col gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4"
                 >
                   <h2 className="text-[15px] font-semibold text-zinc-100">Einstellungen</h2>
@@ -965,36 +1108,56 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                         className={ui.inputSm}
                       />
                     </label>
-                    <label htmlFor="cfg-notfall" className="flex flex-col gap-1 text-[11px] text-zinc-400">
-                      <span>Notfall-Beitrag</span>
-                      <select
-                        id="cfg-notfall"
-                        value={notfallId}
+                    <label htmlFor="cfg-bezel" className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                      <span>Steg-Abstand (px)</span>
+                      <input
+                        id="cfg-bezel"
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={bezelPx}
                         onChange={(e) => {
                           markSettingsDirty();
-                          setNotfallId(e.target.value);
+                          setBezelPx(Number(e.target.value));
                         }}
-                        className={ui.selectSm}
-                      >
-                        <option value="">Kein Notfall-Beitrag</option>
-                        {finishedBeitraege.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.titel} ({b.einreicherName})
-                          </option>
-                        ))}
-                      </select>
+                        className={ui.inputSm}
+                      />
                     </label>
+                    <div className="col-span-full flex flex-col gap-1">
+                      <label htmlFor="cfg-notfall" className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                        <span>Notfall-Beitrag</span>
+                        <select
+                          id="cfg-notfall"
+                          aria-describedby="cfg-notfall-hint"
+                          value={notfallId}
+                          onChange={(e) => {
+                            markSettingsDirty();
+                            setNotfallId(e.target.value);
+                          }}
+                          className={ui.selectSm}
+                        >
+                          <option value="">Kein Notfall-Beitrag</option>
+                          {finishedBeitraege.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.titel} ({b.einreicherName})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <p id="cfg-notfall-hint" className="text-[11px] text-zinc-500">
+                        Wird auf der Wand gezeigt, wenn die Warteschlange leer ist.
+                      </p>
+                    </div>
                     <label htmlFor="cfg-start" className="flex flex-col gap-1 text-[11px] text-zinc-400">
                       <span>Render-Fenster Start (HH:MM)</span>
                       <input
                         id="cfg-start"
-                        type="text"
+                        type="time"
                         value={renderStart}
                         onChange={(e) => {
                           markSettingsDirty();
                           setRenderStart(e.target.value);
                         }}
-                        placeholder="01:00"
                         className={ui.inputSm}
                       />
                     </label>
@@ -1002,13 +1165,12 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                       <span>Render-Fenster Ende (HH:MM)</span>
                       <input
                         id="cfg-end"
-                        type="text"
+                        type="time"
                         value={renderEnde}
                         onChange={(e) => {
                           markSettingsDirty();
                           setRenderEnde(e.target.value);
                         }}
-                        placeholder="06:00"
                         className={ui.inputSm}
                       />
                     </label>
@@ -1028,7 +1190,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                   </div>
 
                   <p className="text-[11px] text-zinc-500">
-                    Hinweis: Das Speichern einer geänderten Bildrate (FPS) plant alle freigegebenen Beiträge zum erneuten Rendern ein.
+                    Hinweis: Das Speichern einer geänderten Bildrate (FPS) oder eines geänderten Steg-Abstands plant alle freigegebenen Beiträge zum erneuten Rendern ein.
                   </p>
 
                   <div className="flex flex-col gap-2 border-t border-white/10 pt-3">
@@ -1102,11 +1264,18 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
 
               <div>
                 <CalibrationPanel
-                  bezelPx={dashboard.einstellungen.bezelPx}
+                  bezelPx={bezelPx}
                   rotations={rotations}
+                  unsaved={
+                    bezelChanged ||
+                    rotations.some((r, i) => r !== dashboard.einstellungen.drehungProMonitor[i])
+                  }
                   active={Boolean(dashboard.kalibrierungAktiv)}
                   busy={busy}
-                  onToggle={(nextActive) => void handleToggleCalibration(nextActive)}
+                  onToggle={(nextActive) => {
+                    if (nextActive) setConfirmCalibrationOpen(true);
+                    else void handleToggleCalibration(false);
+                  }}
                 />
               </div>
             </section>
@@ -1143,6 +1312,146 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
           if (target) {
             void handleDeleteBeitrag(target.id, target.titel);
           }
+        }}
+      />
+
+      <ConfirmDialog
+        open={rejectTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !busy) closeReject();
+        }}
+        title="Einreichung ablehnen?"
+        description={`„${rejectTarget?.titel ?? ''}“ wird aus dem Eingang entfernt. Die Begründung wird auf der Statusseite des Beitrags angezeigt.`}
+        confirmLabel="Ablehnen"
+        destructive
+        busy={busy}
+        confirmDisabled={rejectRemoved || rejectChanged}
+        onConfirm={async () => {
+          if (!rejectTarget) return;
+          // Erst bei Erfolg schließen, damit der getippte Grund bei einem Fehler erhalten bleibt.
+          const ok = await handleReject(
+            rejectTarget.id,
+            rejectReason.trim() || null,
+            rejectTarget.aktualisiertAm,
+          );
+          if (ok) closeReject();
+        }}
+      >
+        {error && (
+          <p role="alert" className="mt-3 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-300">
+            {error}
+          </p>
+        )}
+        {!busy && (rejectRemoved || rejectChanged) && (
+          <p role="status" className="mt-3 rounded-md border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-200">
+            {rejectRemoved
+              ? 'Dieser Beitrag ist nicht mehr im Eingang.'
+              : 'Der Beitrag wurde zwischenzeitlich geändert. Bitte Dialog schließen und die neue Fassung prüfen.'}
+          </p>
+        )}
+        <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Häufige Gründe">
+          {REJECTION_REASON_PRESETS.map((preset) => {
+            const active = rejectReason === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={active}
+                className={cn(ui.chip, active && ui.chipActive)}
+                onClick={() => setRejectReason(active ? '' : preset)}
+              >
+                {preset}
+              </button>
+            );
+          })}
+        </div>
+        <textarea
+          aria-label="Ablehnungsgrund (optional)"
+          placeholder="Ablehnungsgrund (optional)"
+          maxLength={500}
+          rows={3}
+          value={rejectReason}
+          onChange={(e) => setRejectReason(e.target.value)}
+          className={cn(ui.input, 'mt-2 h-auto resize-none py-2 sm:h-auto')}
+        />
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={playTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setPlayTarget(null);
+        }}
+        title="Sofort abspielen?"
+        description={`„${playTarget?.titel ?? ''}“ unterbricht die laufende Wiedergabe auf der Videowand.`}
+        confirmLabel="Jetzt abspielen"
+        destructive={false}
+        busy={busy}
+        onConfirm={() => {
+          const target = playTarget;
+          setPlayTarget(null);
+          if (target) void handlePlayNow(target.id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={archiveTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setArchiveTarget(null);
+        }}
+        title="Beitrag archivieren?"
+        description={`„${archiveTarget?.titel ?? ''}“ wird aus der Wiedergabe genommen und ins Archiv verschoben.`}
+        confirmLabel="Archivieren"
+        destructive={false}
+        busy={busy}
+        onConfirm={() => {
+          const target = archiveTarget;
+          setArchiveTarget(null);
+          if (target) void handleArchive(target.id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmRerenderOpen}
+        onOpenChange={setConfirmRerenderOpen}
+        title="Alle Beiträge neu rendern?"
+        description="Alle freigegebenen Beiträge werden erneut zum Rendern eingeplant. Das kann einige Zeit dauern."
+        confirmLabel="Alle neu rendern"
+        destructive={false}
+        busy={busy}
+        onConfirm={() => {
+          setConfirmRerenderOpen(false);
+          void handleRerenderAll();
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmCalibrationOpen}
+        onOpenChange={setConfirmCalibrationOpen}
+        title="Testbild aktivieren?"
+        description="Das Kalibrierungs-Testbild ersetzt vorübergehend die Wiedergabe auf der Videowand, bis es beendet wird."
+        confirmLabel="Testbild aktivieren"
+        destructive={false}
+        busy={busy}
+        onConfirm={() => {
+          setConfirmCalibrationOpen(false);
+          void handleToggleCalibration(true);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmSettingsOpen}
+        onOpenChange={setConfirmSettingsOpen}
+        title="Alles neu rendern?"
+        description={`${[
+          ...(bezelChanged ? [`Steg-Abstand: ${baseBezelPx} → ${bezelPx} px`] : []),
+          ...(fpsChanged ? [`Bildrate: ${baseFps} → ${fps} FPS`] : []),
+        ].join(', ')}. Alle freigegebenen Beiträge und Instagram-Stories werden neu gerendert. Das kann einige Zeit dauern.`}
+        confirmLabel="Speichern und neu rendern"
+        destructive={false}
+        busy={busy}
+        onConfirm={() => {
+          setConfirmSettingsOpen(false);
+          void handleSaveSettings({ preventDefault() {} } as FormEvent);
         }}
       />
     </main>

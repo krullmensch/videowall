@@ -30,6 +30,7 @@ describe('admin routes', () => {
     const routes: Array<['GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', string]> = [
       ['GET', '/api/admin/dashboard'], ['GET', '/api/admin/player/preview'],
       ['POST', '/api/admin/beitraege/x/freigeben'], ['POST', '/api/admin/beitraege/x/ablehnen'],
+      ['POST', '/api/admin/beitraege/x/wiederherstellen'],
       ['POST', '/api/admin/beitraege/x/sofort-rendern'], ['POST', '/api/admin/beitraege/x/archivieren'],
       ['DELETE', '/api/admin/beitraege/x'], ['PATCH', '/api/admin/beitraege/x'], ['POST', '/api/admin/archiv/cleanup'],
       ['PUT', '/api/admin/queue'], ['POST', '/api/admin/queue/play-now'],
@@ -245,5 +246,115 @@ describe('admin routes', () => {
     const ok = await call('POST', url, { expectedUpdatedAt: aktualisiertAm });
     expect(ok.statusCode).toBe(200);
     expect(ok.json().beitrag.status).toBe('freigegeben');
+  });
+
+  it('stores the play range together with the approval, or neither', async () => {
+    const id = submitted();
+    t.app.ctx.beitraege.updateDraft(id, { abspielBis: '2027-01-31' });
+    const url = `/api/admin/beitraege/${id}/freigeben`;
+    const before = t.app.ctx.beitraege.findById(id)!;
+
+    // The stored end date counts for a request that only sends the start.
+    for (const bad of [
+      { abspielVon: '2026-02-30' }, { abspielBis: 20270131 }, { abspielVon: '2027-02-01' },
+      { abspielVon: '2027-02-01', abspielBis: '2027-01-01' },
+    ]) {
+      expect((await call('POST', url, bad)).statusCode, JSON.stringify(bad)).toBe(400);
+    }
+    const stale = await call('POST', url, { expectedUpdatedAt: '2000-01-01T00:00:00.000Z', abspielVon: '2027-01-15' });
+    expect(stale.statusCode).toBe(409);
+    expect(t.app.ctx.beitraege.findById(id)).toEqual(before);
+
+    const ok = await call('POST', url, { expectedUpdatedAt: before.aktualisiertAm, abspielVon: '2027-01-15', abspielBis: null });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().beitrag).toMatchObject({ status: 'freigegeben', renderStatus: 'geplant', abspielVon: '2027-01-15' });
+    expect(ok.json().beitrag).not.toHaveProperty('abspielBis');
+
+    // Too late: an approved contribution keeps its dates.
+    expect((await call('POST', url, { abspielVon: '2027-03-01' })).statusCode).toBe(409);
+    expect(t.app.ctx.beitraege.findById(id)?.abspielVon).toBe('2027-01-15');
+  });
+
+  it('validates, trims and stores the rejection reason', async () => {
+    const id = submitted();
+    const url = `/api/admin/beitraege/${id}/ablehnen`;
+    for (const grund of [5, true, ['x'], { a: 1 }]) {
+      expect((await call('POST', url, { grund })).statusCode, JSON.stringify(grund)).toBe(400);
+    }
+    const tooLong = await call('POST', url, { grund: 'x'.repeat(501) });
+    expect(tooLong.statusCode).toBe(400);
+    expect(tooLong.json()).toEqual({ error: 'Ablehnungsgrund darf höchstens 500 Zeichen lang sein.' });
+    expect(t.app.ctx.beitraege.findById(id)?.status).toBe('eingereicht');
+
+    const ok = await call('POST', url, { grund: `  ${'x'.repeat(500)}\n` });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().beitrag).toMatchObject({ status: 'abgelehnt', ablehnungsgrund: 'x'.repeat(500) });
+    expect((await dashboard()).abgelehnte[0].ablehnungsgrund).toBe('x'.repeat(500));
+
+    for (const payload of [undefined, {}, { grund: null }, { grund: '   ' }]) {
+      const other = await call('POST', `/api/admin/beitraege/${submitted()}/ablehnen`, payload);
+      expect(other.statusCode).toBe(200);
+      expect(other.json().beitrag).not.toHaveProperty('ablehnungsgrund');
+    }
+  });
+
+  it('keeps a queued contribution untouched when the rejection reason is invalid', async () => {
+    const id = rendered();
+    t.app.ctx.queue.appendIfAbsent(id);
+    expect((await call('POST', `/api/admin/beitraege/${id}/ablehnen`, { grund: 5 })).statusCode).toBe(400);
+    expect(t.app.ctx.queue.list()).toEqual([id]);
+  });
+
+  it('rejects only the version the admin has seen when expectedUpdatedAt is sent', async () => {
+    const id = submitted();
+    const url = `/api/admin/beitraege/${id}/ablehnen`;
+    const { aktualisiertAm } = t.app.ctx.beitraege.findById(id)!;
+    for (const bad of [5, null]) expect((await call('POST', url, { expectedUpdatedAt: bad })).statusCode).toBe(400);
+    const stale = await call('POST', url, { grund: 'x', expectedUpdatedAt: '2000-01-01T00:00:00.000Z' });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({ error: 'Der Beitrag wurde zwischenzeitlich geändert. Bitte Ansicht aktualisieren und erneut prüfen.' });
+    expect(t.app.ctx.beitraege.findById(id)?.status).toBe('eingereicht');
+    expect((await call('POST', url, { expectedUpdatedAt: aktualisiertAm })).json().beitrag.status).toBe('abgelehnt');
+
+    // Approved and queued by another admin meanwhile: a late rejection must not take it off the wall.
+    const live = rendered();
+    t.app.ctx.queue.appendIfAbsent(live);
+    const liveUrl = `/api/admin/beitraege/${live}/ablehnen`;
+    const late = await call('POST', liveUrl, { expectedUpdatedAt: t.app.ctx.beitraege.findById(live)!.aktualisiertAm });
+    expect(late.statusCode).toBe(409);
+    expect(late.json()).toEqual({ error: 'Beitrag ist nicht mehr im Eingang.' });
+    expect(t.app.ctx.queue.list()).toEqual([live]);
+    expect((await call('POST', liveUrl)).statusCode).toBe(200);
+  });
+
+  it('restores a rejected contribution to its old place in the inbox', async () => {
+    const first = submitted('Erster');
+    t.app.ctx.db.prepare('UPDATE beitraege SET eingereicht_am = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', first);
+    const second = submitted('Zweiter');
+    const url = `/api/admin/beitraege/${first}/wiederherstellen`;
+    expect((await call('POST', url)).statusCode).toBe(409);
+    expect((await call('POST', '/api/admin/beitraege/nope/wiederherstellen')).statusCode).toBe(404);
+
+    await call('POST', `/api/admin/beitraege/${first}/ablehnen`, { grund: 'Versehen' });
+    const res = await call('POST', url);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().beitrag).toMatchObject({ status: 'eingereicht', eingereichtAm: '2026-01-01T00:00:00.000Z' });
+    expect(res.json().beitrag).not.toHaveProperty('abgelehntAm');
+    expect(res.json().beitrag).not.toHaveProperty('ablehnungsgrund');
+    const d = await dashboard();
+    expect(d.eingang.map((e: { beitrag: { id: string } }) => e.beitrag.id)).toEqual([first, second]);
+    expect(d.abgelehnte).toEqual([]);
+  });
+
+  it('refuses to restore a contribution whose media were cleaned up', async () => {
+    const id = submitted();
+    t.app.ctx.beitraege.updateDraft(id, {
+      timeline: { version: 1, clips: [{ id: 'c1', assetId: 'weg', bereich: 'alle', start: 0, dauer: 5, einpassung: 'füllen' }] },
+    });
+    await call('POST', `/api/admin/beitraege/${id}/ablehnen`);
+    const res = await call('POST', `/api/admin/beitraege/${id}/wiederherstellen`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: 'Die Mediendateien wurden bereits bereinigt.' });
+    expect(t.app.ctx.beitraege.findById(id)?.status).toBe('abgelehnt');
   });
 });

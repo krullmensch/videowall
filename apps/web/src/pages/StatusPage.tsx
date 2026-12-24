@@ -610,6 +610,7 @@ export function StatusPage() {
                   <input
                     id="status-kontakt"
                     type="text"
+                    maxLength={254}
                     value={kontakt}
                     onChange={(e) => setKontakt(e.target.value)}
                     className={ui.input}
@@ -758,6 +759,11 @@ export function StatusPage() {
                 <p>{renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}</p>
               )}
               {beitrag.status === 'abgelehnt' && <p>Dieser Beitrag wurde abgelehnt.</p>}
+              {beitrag.status === 'abgelehnt' && beitrag.ablehnungsgrund && (
+                <p data-testid="rejection-reason" className="break-words text-zinc-200">
+                  Begründung: {beitrag.ablehnungsgrund}
+                </p>
+              )}
               {beitrag.status === 'archiviert' && <p>Dieser Beitrag wurde archiviert.</p>}
               {beitrag.status !== 'eingereicht' && <p className="text-amber-200">{LOCKED_TEXT}</p>}
             </div>

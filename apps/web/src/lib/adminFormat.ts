@@ -5,8 +5,10 @@ import {
   type AdminCleanupResult,
   type AdminDashboardResponse,
   type ArchivStatus,
+  type Asset,
   type Beitrag,
   type PlayerStatus,
+  type Timeline,
 } from '@videowand/shared';
 
 export type Tab = 'uebersicht' | 'archiv' | 'instagram' | 'einstellungen';
@@ -28,6 +30,35 @@ export const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   oauth_failed: 'Die Verbindung mit Instagram ist fehlgeschlagen. Bitte erneut versuchen.',
 };
 export const OAUTH_ERROR_FALLBACK = 'Die Verbindung mit Instagram ist fehlgeschlagen.';
+
+/** Vorschläge für die häufigsten Ablehnungsgründe. */
+export const REJECTION_REASON_PRESETS = [
+  'Zu lang (über 60 Sekunden)',
+  'Format / Qualität ungeeignet',
+  'Kein HSBI-Bezug',
+  'Unvollständig / fehlerhaft',
+] as const;
+
+/** Medium des zeitlich ersten Clips, sonst das erste vorhandene Medium. */
+export function firstPreviewAsset(assets: readonly Asset[], timeline: Timeline): Asset | null {
+  const first = timeline.clips.reduce<Timeline['clips'][number] | null>(
+    (min, clip) => (min === null || clip.start < min.start ? clip : min),
+    null,
+  );
+  return assets.find((a) => a.id === first?.assetId) ?? assets[0] ?? null;
+}
+
+/** Link für die frei eingegebene Kontaktangabe: E-Mail oder Telefonnummer, sonst `null`. */
+export function kontaktHref(kontakt: string): string | null {
+  // Vor jeder Regex: Deren Laufzeit wächst bei langen Eingaben quadratisch.
+  if (kontakt.length > 254) return null;
+  const mail = /[^\s@<>()[\],;:"]+@[^\s@<>()[\],;:"]+\.[^\s@<>()[\],;:"]+/.exec(kontakt);
+  if (mail) return `mailto:${encodeURIComponent(mail[0]).replace('%40', '@')}`;
+  if (kontakt.includes('@')) return null;
+  // „+49 (0)521 …“: Die eingeklammerte 0 entfällt hinter der Ländervorwahl.
+  const phone = /(?:^|[^\w])(\+?\d[\d\s()/.-]{4,}\d)/.exec(kontakt.replace(/(\+\d{1,3}\s*)\(0\)/, '$1'));
+  return phone ? `tel:${phone[1].replace(/[^\d+]/g, '')}` : null;
+}
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

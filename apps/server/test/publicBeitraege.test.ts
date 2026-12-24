@@ -144,6 +144,27 @@ describe('public beitraege routes', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().beitrag.status).toBe('eingereicht');
     expect(res.json().beitrag.dauer).toBe(5);
+    expect(Date.parse(res.json().beitrag.eingereichtAm)).not.toBeNaN();
+  });
+
+  it('limits the contact to 254 characters', async () => {
+    const id = await draft();
+    const max = 'k'.repeat(254);
+    for (const [method, url, ok] of [['POST', '/api/beitraege', 201], ['PATCH', `/api/beitraege/${id}`, 200]] as const) {
+      const tooLong = await t.app.inject({ method, url, payload: { kontakt: `${max}k` } });
+      expect(tooLong.statusCode, method).toBe(400);
+      expect(tooLong.json()).toEqual({ error: 'Kontakt darf höchstens 254 Zeichen lang sein.' });
+      const res = await t.app.inject({ method, url, payload: { kontakt: max } });
+      expect(res.statusCode, method).toBe(ok);
+      expect(res.json().beitrag.kontakt).toBe(max);
+    }
+  });
+
+  it('shows the rejection reason to the submitter', async () => {
+    const id = await draft();
+    t.app.ctx.beitraege.setStatus(id, 'abgelehnt', { ablehnungsgrund: 'Kein HSBI-Bezug' });
+    const res = await t.app.inject({ url: `/api/beitraege/${id}` });
+    expect(res.json().beitrag).toMatchObject({ status: 'abgelehnt', ablehnungsgrund: 'Kein HSBI-Bezug' });
   });
 
   it('returns 409 once freigegeben', async () => {

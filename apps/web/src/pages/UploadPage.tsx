@@ -442,6 +442,7 @@ export function UploadPage() {
                 <input
                   id="kontakt"
                   type="text"
+                  maxLength={254}
                   value={shownKontakt}
                   readOnly={tourActive}
                   onChange={(e) => setKontakt(e.target.value)}

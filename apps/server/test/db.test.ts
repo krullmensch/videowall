@@ -210,6 +210,79 @@ it('enables the runtime progress bar on new databases and on ones without the co
     expect(repo.findAssetById(asset.id)).toBeNull();
   });
 
+  it('tracks submission time and rejection reason across status changes', () => {
+    db = openDatabase(':memory:', 'secret');
+    let now = '2026-05-01T00:00:00.000Z';
+    const repo = new BeitraegeRepo(db, () => new Date(now));
+    const { id } = repo.createDraft();
+    expect(repo.findById(id)).not.toHaveProperty('eingereichtAm');
+
+    now = '2026-05-02T00:00:00.000Z';
+    expect(repo.setStatus(id, 'eingereicht')?.eingereichtAm).toBe(now);
+    now = '2026-05-03T00:00:00.000Z';
+    expect(repo.setStatus(id, 'abgelehnt', { ablehnungsgrund: 'Zu lang' })).toMatchObject({
+      abgelehntAm: now, ablehnungsgrund: 'Zu lang', eingereichtAm: '2026-05-02T00:00:00.000Z',
+    });
+
+    now = '2026-05-04T00:00:00.000Z';
+    const restored = repo.setStatus(id, 'eingereicht', { preserveEingereichtAm: true });
+    expect(restored).toMatchObject({ eingereichtAm: '2026-05-02T00:00:00.000Z', aktualisiertAm: now });
+    expect(restored).not.toHaveProperty('abgelehntAm');
+    expect(restored).not.toHaveProperty('ablehnungsgrund');
+    expect(repo.setStatus(id, 'eingereicht')?.eingereichtAm).toBe(now);
+
+    // Rejected before the column existed: the creation time keeps its place in the inbox.
+    const old = repo.createDraft();
+    repo.setStatus(old.id, 'abgelehnt');
+    now = '2026-05-05T00:00:00.000Z';
+    expect(repo.setStatus(old.id, 'eingereicht', { preserveEingereichtAm: true })).toMatchObject({
+      eingereichtAm: old.erstelltAm, aktualisiertAm: now,
+    });
+  });
+
+  it('lists the inbox first come, first served and other statuses newest first', () => {
+    db = openDatabase(':memory:', 'secret');
+    let now = '';
+    const repo = new BeitraegeRepo(db, () => new Date(now));
+    const create = (at: string) => { now = at; return repo.createDraft().id; };
+    const a = create('2026-05-01T00:00:00.000Z');
+    const b = create('2026-05-02T00:00:00.000Z');
+    const c = create('2026-05-03T00:00:00.000Z');
+    expect(repo.listByStatus('entwurf').map((x) => x.id)).toEqual([c, b, a]);
+
+    now = '2026-05-10T00:00:00.000Z';
+    repo.setStatus(b, 'eingereicht');
+    now = '2026-05-11T00:00:00.000Z';
+    repo.setStatus(a, 'eingereicht');
+    repo.setStatus(c, 'eingereicht');
+    // Submitted before the column existed: falls back to the creation time.
+    db.prepare('UPDATE beitraege SET eingereicht_am = NULL WHERE id = ?').run(c);
+    expect(repo.listByStatus('eingereicht').map((x) => x.id)).toEqual([c, b, a]);
+  });
+
+  it('adds submission time and rejection reason to an existing database', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'videowand-moderation-'));
+    const path = join(dir, 'wall.sqlite');
+    try {
+      db = openDatabase(path, 'pw');
+      const { id } = new BeitraegeRepo(db).createDraft({ titel: 'Alt' });
+      db.exec('ALTER TABLE beitraege DROP COLUMN eingereicht_am');
+      db.exec('ALTER TABLE beitraege DROP COLUMN ablehnungsgrund');
+      db.close();
+
+      // Reopened twice: the upgrade must be idempotent.
+      openDatabase(path, 'pw').close();
+      db = openDatabase(path, 'pw');
+      const repo = new BeitraegeRepo(db);
+      expect(repo.findById(id)).toMatchObject({ titel: 'Alt' });
+      expect(repo.setStatus(id, 'abgelehnt', { ablehnungsgrund: 'Grund' })?.ablehnungsgrund).toBe('Grund');
+    } finally {
+      db?.close();
+      db = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('updates and removes assets independently and safely handles missing records', () => {
     db = openDatabase(':memory:', 'secret');
     const repo = new BeitraegeRepo(db);

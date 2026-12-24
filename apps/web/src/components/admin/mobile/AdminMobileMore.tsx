@@ -7,7 +7,7 @@ import {
 } from '../../../lib/adminFormat';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import type { Beitrag } from '@videowand/shared';
-import { ControlSlider, Download, Refresh, RotateCameraLeft, RotateCameraRight, Trash, WarningTriangle } from 'iconoir-react';
+import { ControlSlider, Download, Refresh, RotateCameraLeft, RotateCameraRight, Trash, Undo, WarningTriangle } from 'iconoir-react';
 import { cn } from '../../../lib/ui';
 import { ProgressBarSwitch } from '../ProgressBarSwitch';
 import { CalibrationPanel } from '../../CalibrationPanel';
@@ -66,11 +66,11 @@ function MonitorRotationRow({
   onChange: (index: 1 | 2 | 3, rotation: 'cw' | 'ccw') => void;
 }) {
   const options = [
-    { id: 'cw' as const, label: '90° cw', Icon: RotateCameraRight },
-    { id: 'ccw' as const, label: '90° ccw', Icon: RotateCameraLeft },
+    { id: 'cw' as const, label: '90° rechts (cw)', Icon: RotateCameraRight },
+    { id: 'ccw' as const, label: '90° links (ccw)', Icon: RotateCameraLeft },
   ];
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex flex-col gap-1.5">
       <span className="text-[13px] text-zinc-300">Monitor {index}</span>
       <div className="grid grid-cols-2 gap-1 rounded-lg border border-white/10 bg-[#111114] p-0.5" role="group" aria-label={`Drehung Monitor ${index}`}>
         {options.map(({ id, label, Icon }) => (
@@ -101,8 +101,12 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
     rotations,
     setRotations,
     markSettingsDirty,
+    bezelPx,
+    setBezelPx,
+    bezelChanged,
     fps,
     setFps,
+    fpsChanged,
     notfallId,
     setNotfallId,
     renderStart,
@@ -114,7 +118,8 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
   } = controller;
 
   const [calibrationConfirmOpen, setCalibrationConfirmOpen] = useState(false);
-  const [fpsConfirmOpen, setFpsConfirmOpen] = useState(false);
+  /** Which save waits for the confirmation that everything gets rendered again. */
+  const [rerenderConfirm, setRerenderConfirm] = useState<'kalibrierung' | 'einstellungen' | null>(null);
   const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [extendedOpen, setExtendedOpen] = useState(false);
@@ -137,6 +142,15 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
   const calibrationActive = Boolean(dashboard.kalibrierungAktiv);
   const savedRotations = dashboard.einstellungen.drehungProMonitor;
   const rotationsDirty = rotations.some((r, i) => r !== savedRotations[i]);
+  const savedBezelPx = dashboard.einstellungen.bezelPx;
+  const bezelValid = Number.isInteger(Number(bezelPx)) && Number(bezelPx) >= 0 && Number(bezelPx) <= 500;
+  const bezelPatch = bezelChanged ? { bezelPx: Number(bezelPx) } : {};
+  const rerenderChanges = [
+    ...(bezelChanged ? [`Steg-Abstand ${savedBezelPx} → ${Number(bezelPx)} px`] : []),
+    ...(fpsChanged && rerenderConfirm === 'einstellungen'
+      ? [`Bildrate ${dashboard.einstellungen.fps} → ${Number(fps)} FPS`]
+      : []),
+  ].join(', ');
 
   const changeRotation = (index: 1 | 2 | 3, rotation: 'cw' | 'ccw') => {
     const next = [...rotations] as typeof rotations;
@@ -145,44 +159,57 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
     markSettingsDirty();
   };
 
-  const saveRotations = async () => {
-    const ok = await controller.handleSavePartialSettings(
-      { drehungProMonitor: rotations },
-      'Monitor-Drehungen gespeichert.',
-    );
-    if (!ok) return;
+  const saveKalibrierung = async () => {
+    setRerenderConfirm(null);
     const saved = dashboard.einstellungen;
     const nothingElseDirty =
-      Number(fps) === saved.fps &&
+      !fpsChanged &&
       (notfallId || null) === saved.notfallBeitragId &&
       renderStart === saved.renderFensterStart &&
       renderEnde === saved.renderFensterEnde &&
       archivZiel === saved.archivZiel;
-    if (nothingElseDirty) controller.settingsDirtyRef.current = false;
+    await controller.handleSavePartialSettings(
+      { drehungProMonitor: rotations, ...bezelPatch },
+      bezelChanged ? 'Kalibrierung gespeichert.' : 'Monitor-Drehungen gespeichert.',
+      { complete: nothingElseDirty },
+    );
   };
 
   const requestEnableCalibration = () => setCalibrationConfirmOpen(true);
 
   const saveEinstellungen = async () => {
-    setFpsConfirmOpen(false);
-    const ok = await controller.handleSavePartialSettings(
+    setRerenderConfirm(null);
+    await controller.handleSavePartialSettings(
       {
-        fps: Number(fps),
         notfallBeitragId: notfallId || null,
         renderFensterStart: renderStart,
         renderFensterEnde: renderEnde,
         archivZiel,
         drehungProMonitor: rotations,
+        ...bezelPatch,
+        ...(fpsChanged ? { fps: Number(fps) } : {}),
       },
       'Einstellungen gespeichert.',
+      { complete: true },
     );
-    if (ok) controller.settingsDirtyRef.current = false;
   };
 
   const archivMenuItems: AdminActionSheetItem[] =
     archivMenuFor === null
       ? []
       : [
+          ...(archivMenuFor.status === 'abgelehnt'
+            ? [
+                {
+                  id: 'restore',
+                  label: 'Zurück in Eingang',
+                  icon: <Undo className="size-4" aria-hidden="true" />,
+                  onSelect: () => {
+                    void controller.handleRestore(archivMenuFor.id);
+                  },
+                } satisfies AdminActionSheetItem,
+              ]
+            : []),
           ...(dashboard.archiveConfigured && archivMenuFor.archivStatus === 'warte_auf_video'
             ? [
                 {
@@ -242,10 +269,6 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
             <span>{calibrationActive ? 'Testbild aktiv' : 'Inaktiv'}</span>
           </span>
         </div>
-        <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
-          Steg: {dashboard.einstellungen.bezelPx} px
-        </p>
-
         <button
           type="button"
           disabled={busy}
@@ -266,6 +289,30 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
           {calibrationActive ? 'Testbild beenden' : 'Testbild auf der Wand anzeigen'}
         </button>
 
+        <label className="mt-3 flex flex-col gap-1.5">
+          <span className={adminMobileUi.sectionLabel}>Steg-Abstand (px)</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={500}
+            step={1}
+            value={bezelPx}
+            disabled={busy}
+            aria-invalid={!bezelValid}
+            onChange={(e) => {
+              markSettingsDirty();
+              setBezelPx(Number(e.target.value));
+            }}
+            className={adminMobileUi.input}
+          />
+        </label>
+        {!bezelValid && (
+          <p role="alert" className="mt-1.5 text-[13px] leading-snug text-red-400">
+            Bitte eine ganze Zahl von 0 bis 500 eingeben.
+          </p>
+        )}
+
         <div className="mt-3 flex flex-col gap-2">
           {([1, 2, 3] as const).map((i) => (
             <MonitorRotationRow
@@ -278,27 +325,30 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
           ))}
         </div>
 
-        {rotationsDirty && (
+        {(rotationsDirty || bezelChanged) && (
           <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2">
             <WarningTriangle className="size-4 shrink-0 text-amber-300" aria-hidden="true" />
             <span className="text-[13px] font-medium text-amber-200">Ungespeichert</span>
           </div>
         )}
-        {rotationsDirty && (
+        {(rotationsDirty || bezelChanged) && (
           <button
             type="button"
-            disabled={busy}
-            onClick={() => void saveRotations()}
+            disabled={busy || !bezelValid}
+            onClick={() => {
+              if (bezelChanged) setRerenderConfirm('kalibrierung');
+              else void saveKalibrierung();
+            }}
             className={cn(adminMobileUi.btnPrimary, 'mt-2 min-h-[48px] w-full')}
           >
-            <span>Drehungen speichern</span>
+            <span>{bezelChanged ? 'Kalibrierung speichern' : 'Drehungen speichern'}</span>
           </button>
         )}
 
         <div className="mt-2">
           <Disclosure open={calibrationPanelOpen} onToggle={setCalibrationPanelOpen} title="Testbild-Vorschau">
             <CalibrationPanel
-              bezelPx={dashboard.einstellungen.bezelPx}
+              bezelPx={bezelPx}
               rotations={rotations}
               active={calibrationActive}
               busy={busy}
@@ -400,10 +450,10 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
 
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !bezelValid}
             onClick={() => {
-              if (Number(fps) !== dashboard.einstellungen.fps) {
-                setFpsConfirmOpen(true);
+              if (fpsChanged || bezelChanged) {
+                setRerenderConfirm('einstellungen');
               } else {
                 void saveEinstellungen();
               }
@@ -456,6 +506,11 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
                         )}
                       </div>
                       <p className="mt-0.5 text-[12px] text-zinc-500">({b.einreicherName})</p>
+                      {b.status === 'abgelehnt' && b.ablehnungsgrund && (
+                        <p className="mt-1 break-words text-[12px] leading-snug text-zinc-300">
+                          Begründung: {b.ablehnungsgrund}
+                        </p>
+                      )}
                       {b.archivPfad && (
                         <button
                           type="button"
@@ -555,13 +610,15 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
         }}
       />
       <AdminConfirmSheet
-        open={fpsConfirmOpen}
-        onOpenChange={setFpsConfirmOpen}
-        title="Bildrate ändern?"
-        description="Eine geänderte Bildrate (FPS) plant alle freigegebenen Beiträge zum erneuten Rendern ein. Das kann einige Zeit dauern."
+        open={rerenderConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setRerenderConfirm(null);
+        }}
+        title="Alles neu rendern?"
+        description={`${rerenderChanges}: Dadurch werden alle freigegebenen Beiträge und Instagram-Stories neu gerendert. Das kann einige Zeit dauern.`}
         confirmLabel="Speichern & neu rendern"
         busy={busy}
-        onConfirm={() => void saveEinstellungen()}
+        onConfirm={() => void (rerenderConfirm === 'kalibrierung' ? saveKalibrierung() : saveEinstellungen())}
       />
       <AdminConfirmSheet
         open={purgeConfirmOpen}

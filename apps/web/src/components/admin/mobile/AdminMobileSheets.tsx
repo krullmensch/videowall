@@ -1,14 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { validateAbspielzeitraum } from '@videowand/shared';
+import { localIsoDate, validateAbspielzeitraum } from '@videowand/shared';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
 import { adminMobileUi } from './adminMobileUi';
-
-/** Local today in `YYYY-MM-DD` (calendar, not network time). */
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
 
 // ---------------------------------------------------------------------------
 // AdminConfirmSheet
@@ -21,6 +15,8 @@ export interface AdminConfirmSheetProps {
   description: string;
   /** Highlighted item title/info shown in a bordered box under the description. */
   detail?: string;
+  /** Optional extra content (e.g. a form field) below `detail`. */
+  children?: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
   destructive?: boolean;
@@ -35,6 +31,7 @@ export function AdminConfirmSheet({
   title,
   description,
   detail,
+  children,
   confirmLabel,
   cancelLabel = 'Abbrechen',
   destructive = false,
@@ -77,6 +74,7 @@ export function AdminConfirmSheet({
             <p className="truncate text-[14px] font-medium text-zinc-100">{detail}</p>
           </div>
         )}
+        {children}
       </div>
     </MobileBottomSheet>
   );
@@ -233,7 +231,7 @@ export function AdminDateRangeSheet({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setVon(todayIso())}
+            onClick={() => setVon(localIsoDate())}
             className={cn(chipBase, adminMobileUi.pillInactive)}
           >
             Ab heute

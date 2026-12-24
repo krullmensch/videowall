@@ -45,6 +45,21 @@ export interface AdminUpdateBeitragRequest {
   abspielBis?: string | null;
 }
 
+export interface AdminFreigebenRequest {
+  /** `aktualisiertAm` of the reviewed version; the server answers 409 if the Beitrag changed since. */
+  expectedUpdatedAt?: string;
+  /** Play range to store together with the approval; an omitted side stays as it is. */
+  abspielVon?: string | null;
+  abspielBis?: string | null;
+}
+
+export interface AdminAblehnenRequest {
+  /** At most 500 characters after trimming. */
+  grund?: string | null;
+  /** `aktualisiertAm` of the reviewed version; the server answers 409 if it changed or left the inbox since. */
+  expectedUpdatedAt?: string;
+}
+
 export interface BeitragDetailResponse {
   beitrag: Beitrag;
   assets: Asset[];

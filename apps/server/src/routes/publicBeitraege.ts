@@ -15,6 +15,20 @@ const canWithdraw = (status: Beitrag['status']): boolean => status === 'entwurf'
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
 const NOT_EDITABLE = { error: 'Beitrag kann nicht mehr bearbeitet werden.' };
 
+/** Longest valid e-mail address. */
+const MAX_KONTAKT = 254;
+
+/** Error message for the first invalid text field of a request body, or `null`. */
+function textFieldError(body: Record<string, unknown>): string | null {
+  for (const key of ['titel', 'einreicherName', 'kontakt']) {
+    if (body[key] !== undefined && typeof body[key] !== 'string') return `${key} muss ein Text sein.`;
+  }
+  if (typeof body.kontakt === 'string' && body.kontakt.length > MAX_KONTAKT) {
+    return 'Kontakt darf höchstens 254 Zeichen lang sein.';
+  }
+  return null;
+}
+
 type AbspielPatch = { abspielVon?: string | null; abspielBis?: string | null };
 
 /** Normalize the optional play dates of a request body; only fields that are present (`!== undefined`) are returned. */
@@ -43,9 +57,8 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
 
   app.post('/api/beitraege', async (request, reply) => {
     const body = (request.body ?? {}) as Record<string, unknown>;
-    for (const key of ['titel', 'einreicherName', 'kontakt']) {
-      if (body[key] !== undefined && typeof body[key] !== 'string') return reply.code(400).send({ error: `${key} muss ein Text sein.` });
-    }
+    const textError = textFieldError(body);
+    if (textError) return reply.code(400).send({ error: textError });
     const abspiel = parseAbspielFields(body);
     if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
     const range = validateAbspielzeitraum(abspiel.patch.abspielVon ?? null, abspiel.patch.abspielBis ?? null);
@@ -86,9 +99,8 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     if (!existing) return reply.code(404).send(NOT_FOUND);
     if (!canEdit(existing.status)) return reply.code(409).send(NOT_EDITABLE);
     const body = (request.body ?? {}) as Record<string, unknown>;
-    for (const key of ['titel', 'einreicherName', 'kontakt']) {
-      if (body[key] !== undefined && typeof body[key] !== 'string') return reply.code(400).send({ error: `${key} muss ein Text sein.` });
-    }
+    const textError = textFieldError(body);
+    if (textError) return reply.code(400).send({ error: textError });
     const abspiel = parseAbspielFields(body);
     if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
     const nextVon = abspiel.patch.abspielVon !== undefined ? abspiel.patch.abspielVon : existing.abspielVon ?? null;

@@ -1,4 +1,5 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog';
+import type { ReactNode } from 'react';
 import { cn, ui } from '../../lib/ui';
 
 export interface ConfirmDialogProps {
@@ -10,7 +11,11 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  /** Blocks only the confirm button; cancelling stays possible. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
+  /** Extra content between the description and the buttons. */
+  children?: ReactNode;
 }
 
 /** Accessible confirmation dialog built on Base UI AlertDialog for destructive actions. */
@@ -23,7 +28,9 @@ export function ConfirmDialog({
   cancelLabel = 'Abbrechen',
   destructive = true,
   busy = false,
+  confirmDisabled = false,
   onConfirm,
+  children,
 }: ConfirmDialogProps) {
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -36,6 +43,7 @@ export function ConfirmDialog({
           <AlertDialog.Description className="mt-2 text-[13px] text-zinc-400 text-pretty">
             {description}
           </AlertDialog.Description>
+          {children}
           <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
             <AlertDialog.Close
               type="button"
@@ -46,7 +54,7 @@ export function ConfirmDialog({
             </AlertDialog.Close>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || confirmDisabled}
               onClick={onConfirm}
               className={cn(
                 'inline-flex h-10 sm:h-9 items-center justify-center rounded-md px-3 sm:px-3.5 whitespace-nowrap text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2',

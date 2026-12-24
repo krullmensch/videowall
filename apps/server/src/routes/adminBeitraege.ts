@@ -20,6 +20,29 @@ import { streamFileWithRange } from './mediaUtil.js';
 const strip = ({ assets: _assets, ...beitrag }: BeitragMitAssets): Beitrag => beitrag;
 const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
 
+const CHANGED_MEANWHILE = { error: 'Der Beitrag wurde zwischenzeitlich geändert. Bitte Ansicht aktualisieren und erneut prüfen.' };
+const MAX_ABLEHNUNGSGRUND = 500;
+
+type AbspielPatch = { abspielVon?: string | null; abspielBis?: string | null };
+
+/** Normalize the play dates present in `body` and check the range that results together with the stored dates. */
+function parseAbspielPatch(
+  body: Record<string, unknown>,
+  existing: Beitrag,
+): { ok: true; patch: AbspielPatch } | { ok: false; error: string } {
+  const patch: AbspielPatch = {};
+  for (const key of ['abspielVon', 'abspielBis'] as const) {
+    if (body[key] === undefined) continue;
+    const result = normalizeAbspielDatum(body[key]);
+    if (!result.ok) return { ok: false, error: result.error };
+    patch[key] = result.value;
+  }
+  const nextVon = patch.abspielVon !== undefined ? patch.abspielVon : existing.abspielVon ?? null;
+  const nextBis = patch.abspielBis !== undefined ? patch.abspielBis : existing.abspielBis ?? null;
+  const range = validateAbspielzeitraum(nextVon, nextBis);
+  return range.valid ? { ok: true, patch } : { ok: false, error: range.error };
+}
+
 function removeFile(ctx: AppContext, path: string): void {
   try { ctx.storage.deleteFile(path); } catch { /* already missing */ }
 }
@@ -106,19 +129,9 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     const { id } = request.params as { id: string };
     const existing = ctx.beitraege.findById(id);
     if (!existing) return reply.code(404).send(NOT_FOUND);
-    const body = (request.body ?? {}) as Record<string, unknown>;
-    const patch: { abspielVon?: string | null; abspielBis?: string | null } = {};
-    for (const key of ['abspielVon', 'abspielBis'] as const) {
-      if (body[key] === undefined) continue;
-      const result = normalizeAbspielDatum(body[key]);
-      if (!result.ok) return reply.code(400).send({ error: result.error });
-      patch[key] = result.value;
-    }
-    const nextVon = patch.abspielVon !== undefined ? patch.abspielVon : existing.abspielVon ?? null;
-    const nextBis = patch.abspielBis !== undefined ? patch.abspielBis : existing.abspielBis ?? null;
-    const range = validateAbspielzeitraum(nextVon, nextBis);
-    if (!range.valid) return reply.code(400).send({ error: range.error });
-    const updated = ctx.beitraege.updateDraft(id, patch);
+    const abspiel = parseAbspielPatch((request.body ?? {}) as Record<string, unknown>, existing);
+    if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
+    const updated = ctx.beitraege.updateDraft(id, abspiel.patch);
     if (!updated) return reply.code(404).send(NOT_FOUND);
     const rangeChanged = updated.abspielVon !== existing.abspielVon || updated.abspielBis !== existing.abspielBis;
     if (rangeChanged && ctx.queue.list().includes(id)) ctx.queue.bumpRevision();
@@ -138,25 +151,62 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (!existing) return reply.code(404).send(NOT_FOUND);
     if (existing.status !== 'eingereicht') return reply.code(409).send({ error: 'Beitrag ist nicht eingereicht.' });
     // Guards against approving a version the admin has not seen; older clients send no body.
-    const { expectedUpdatedAt } = (request.body ?? {}) as { expectedUpdatedAt?: unknown };
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { expectedUpdatedAt } = body;
     if (expectedUpdatedAt !== undefined) {
       if (typeof expectedUpdatedAt !== 'string') return reply.code(400).send({ error: 'expectedUpdatedAt muss ein Text sein.' });
-      if (existing.aktualisiertAm !== expectedUpdatedAt) {
-        return reply.code(409).send({ error: 'Der Beitrag wurde zwischenzeitlich geändert. Bitte Ansicht aktualisieren und erneut prüfen.' });
-      }
+      if (existing.aktualisiertAm !== expectedUpdatedAt) return reply.code(409).send(CHANGED_MEANWHILE);
     }
-    ctx.beitraege.setStatus(id, 'freigegeben');
-    const updated = ctx.beitraege.setRenderState(id, { renderStatus: 'geplant', renderFehler: null, renderFortschritt: 0 });
+    let patch: AbspielPatch = {};
+    if (body.abspielVon !== undefined || body.abspielBis !== undefined) {
+      const abspiel = parseAbspielPatch(body, existing);
+      if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
+      patch = abspiel.patch;
+    }
+    const updated = ctx.db.transaction(() => {
+      ctx.beitraege.updateDraft(id, patch);
+      ctx.beitraege.setStatus(id, 'freigegeben');
+      return ctx.beitraege.setRenderState(id, { renderStatus: 'geplant', renderFehler: null, renderFortschritt: 0 });
+    })();
     notify(id);
     return { beitrag: strip(updated!) };
   });
 
   app.post('/api/admin/beitraege/:id/ablehnen', { preHandler }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    if (!ctx.beitraege.findById(id)) return reply.code(404).send(NOT_FOUND);
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    const { grund, expectedUpdatedAt } = (request.body ?? {}) as { grund?: unknown; expectedUpdatedAt?: unknown };
+    if (grund !== undefined && grund !== null && typeof grund !== 'string') {
+      return reply.code(400).send({ error: 'grund muss ein Text oder null sein.' });
+    }
+    const ablehnungsgrund = grund?.trim() || null;
+    if (ablehnungsgrund && ablehnungsgrund.length > MAX_ABLEHNUNGSGRUND) {
+      return reply.code(400).send({ error: 'Ablehnungsgrund darf höchstens 500 Zeichen lang sein.' });
+    }
+    // Guards against rejecting a version the admin has not seen, or one another admin has already decided on.
+    if (expectedUpdatedAt !== undefined) {
+      if (typeof expectedUpdatedAt !== 'string') return reply.code(400).send({ error: 'expectedUpdatedAt muss ein Text sein.' });
+      if (existing.status !== 'eingereicht') return reply.code(409).send({ error: 'Beitrag ist nicht mehr im Eingang.' });
+      if (existing.aktualisiertAm !== expectedUpdatedAt) return reply.code(409).send(CHANGED_MEANWHILE);
+    }
     detach(id);
-    const beitrag = strip(ctx.beitraege.setStatus(id, 'abgelehnt')!);
+    const beitrag = strip(ctx.beitraege.setStatus(id, 'abgelehnt', { ablehnungsgrund })!);
     pruneLiveVideos(ctx);
+    notify(id);
+    return { beitrag };
+  });
+
+  app.post('/api/admin/beitraege/:id/wiederherstellen', { preHandler }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = ctx.beitraege.findById(id);
+    if (!existing) return reply.code(404).send(NOT_FOUND);
+    if (existing.status !== 'abgelehnt') return reply.code(409).send({ error: 'Beitrag ist nicht abgelehnt.' });
+    // The cleanup deletes the media of aged rejected contributions but keeps the row.
+    if (existing.timeline.clips.length > 0 && existing.assets.length === 0) {
+      return reply.code(409).send({ error: 'Die Mediendateien wurden bereits bereinigt.' });
+    }
+    const beitrag = strip(ctx.beitraege.setStatus(id, 'eingereicht', { preserveEingereichtAm: true })!);
     notify(id);
     return { beitrag };
   });

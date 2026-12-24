@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -7,13 +7,16 @@ import {
   STORY_PRESETS,
   type AdminDashboardResponse,
   type AdminInstagramOverviewResponse,
+  type Asset,
   type Beitrag,
   type InstagramStory,
 } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
+import { clearToasts } from '../src/components/ui/Toaster';
 import { FakeEventSource } from './fakeEventSource';
 import { keyboardDragDown } from './sortableKeyboard';
+import { useAdminDashboardController } from '../src/hooks/useAdminDashboardController';
 import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobile';
 
 vi.mock('../src/api/client', async (importOriginal) => {
@@ -26,6 +29,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
     getDashboard: vi.fn(),
     freigeben: vi.fn(),
     ablehnen: vi.fn(),
+    wiederherstellen: vi.fn(),
     playNow: vi.fn(),
     putQueue: vi.fn(),
     removeFromQueue: vi.fn(),
@@ -205,12 +209,14 @@ function bottomTab(name: string) {
 describe('AdminDashboardPage (mobile)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearToasts();
     installMobileMatchMedia();
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
     vi.mocked(api.getDashboard).mockResolvedValue(SAMPLE_DASHBOARD);
     vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
     vi.mocked(api.freigeben).mockResolvedValue({});
     vi.mocked(api.ablehnen).mockResolvedValue({});
+    vi.mocked(api.wiederherstellen).mockResolvedValue({ beitrag: SAMPLE_DASHBOARD.eingang[0]!.beitrag });
     vi.mocked(api.playNow).mockResolvedValue({});
     vi.mocked(api.putQueue).mockResolvedValue({});
     vi.mocked(api.setKalibrierung).mockResolvedValue({ active: false, playlist: {} });
@@ -283,7 +289,6 @@ describe('AdminDashboardPage (mobile)', () => {
 
     await user.click(await screen.findByRole('button', { name: /Neuer Entwurf/ }));
     const sheet = await screen.findByRole('dialog');
-    await user.click(within(sheet).getByRole('button', { name: 'Vorschau laden' }));
     expect(await within(sheet).findByRole('group', { name: 'Ausschnitt wählen' })).toBeInTheDocument();
     expect(screen.queryByRole('group', { name: 'Vorlagen' })).toBeNull();
     expect(screen.queryByLabelText('Clip-Einstellungen')).toBeNull();
@@ -293,7 +298,7 @@ describe('AdminDashboardPage (mobile)', () => {
     expect(api.ablehnen).not.toHaveBeenCalled();
     const confirm = await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
     await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
-    await waitFor(() => expect(api.ablehnen).toHaveBeenCalledWith('b-in'));
+    await waitFor(() => expect(api.ablehnen).toHaveBeenCalledWith('b-in', null, NOW));
   });
 
   it('Eingang detail sheet: Freigeben calls api.freigeben', async () => {
@@ -351,6 +356,344 @@ describe('AdminDashboardPage (mobile)', () => {
     await user.click(screen.getByRole('button', { name: 'Freigeben' }));
     await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in', later));
     expect(api.freigeben).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Eingang mit mehreren Einreichungen', () => {
+    const asset = (overrides: Partial<Asset>): Asset => ({
+      id: 'a-1',
+      beitragId: 'b-in',
+      originalName: 'x',
+      typ: 'video',
+      mimeType: 'video/mp4',
+      breite: 100,
+      hoehe: 100,
+      groesseBytes: 1,
+      pfad: '/x',
+      erstelltAm: NOW,
+      ...overrides,
+    });
+    const first = {
+      beitrag: makeBeitrag({ id: 'b-in', titel: 'Erster', eingereichtAm: '2026-12-11T10:00:00.000Z', kontakt: 'ada@example.test' }),
+      assets: [asset({})],
+    };
+    const second = {
+      beitrag: makeBeitrag({ id: 'b-in2', titel: 'Zweiter', kontakt: '0521 / 123-456' }),
+      assets: [asset({ id: 'a-2', beitragId: 'b-in2', typ: 'bild', mimeType: 'image/png' })],
+    };
+    let eingang = [first, second];
+
+    beforeEach(() => {
+      eingang = [first, second];
+      vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...SAMPLE_DASHBOARD, eingang }));
+      const remove = async (id: string) => {
+        eingang = eingang.filter((e) => e.beitrag.id !== id);
+        return {};
+      };
+      vi.mocked(api.freigeben).mockImplementation(remove);
+      vi.mocked(api.ablehnen).mockImplementation(remove);
+    });
+
+    it('zeigt Vorschaubild, Einreichdatum und Kontakt-Link', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+
+      const list = await screen.findByRole('list', { name: 'Offene Einreichungen' });
+      const [img1, img2] = [...list.querySelectorAll('img')];
+      expect(img1).toHaveAttribute('src', '/api/assets/a-1/poster');
+      expect(img2).toHaveAttribute('src', '/api/assets/a-2/file');
+      fireEvent.error(img1!);
+      expect(list.querySelectorAll('img')).toHaveLength(1);
+      expect(within(list).getByRole('button', { name: /Erster/ })).toHaveTextContent('Eingereicht am 11.12.2026');
+      expect(within(list).getByRole('button', { name: /Zweiter/ })).toHaveTextContent('Eingereicht am 9.12.2026');
+
+      await user.click(within(list).getByRole('button', { name: /Erster/ }));
+      expect(await screen.findByRole('link', { name: 'ada@example.test' })).toHaveAttribute('href', 'mailto:ada@example.test');
+    });
+
+    it('sperrt nach dem Weiterschalten kurz beide Aktionen gegen Doppeltippen', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+
+      await user.click(await screen.findByRole('button', { name: /Erster/ }));
+      const sheet = await screen.findByRole('dialog', { name: 'Erster' });
+      const approve = within(sheet).getByRole('button', { name: 'Freigeben' });
+      await user.click(approve);
+
+      await waitFor(() => expect(approve).toHaveTextContent('Lädt nächsten…'));
+      expect(sheet).toHaveAccessibleName('Zweiter');
+      expect(within(sheet).getByRole('link', { name: '0521 / 123-456' })).toHaveAttribute('href', 'tel:0521123456');
+      expect(approve).toBeDisabled();
+      expect(within(sheet).getByRole('button', { name: 'Ablehnen' })).toBeDisabled();
+      fireEvent.click(approve);
+      expect(api.freigeben).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => expect(approve).toBeEnabled(), { timeout: 2000 });
+      await user.click(approve);
+      await waitFor(() => expect(api.freigeben).toHaveBeenLastCalledWith('b-in2', NOW));
+      expect(api.freigeben).toHaveBeenCalledTimes(2);
+    });
+
+    it('lehnt mit Vorschlag oder Freitext ab und macht es per Toast rückgängig', async () => {
+      const user = userEvent.setup();
+      renderAdmin();
+
+      await user.click(await screen.findByRole('button', { name: /Erster/ }));
+      const sheet = await screen.findByRole('dialog', { name: 'Erster' });
+      await user.click(within(sheet).getByRole('button', { name: 'Ablehnen' }));
+      let confirm = await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+      await user.click(within(confirm).getByRole('button', { name: 'Kein HSBI-Bezug' }));
+      const reason = () => screen.getByLabelText('Ablehnungsgrund (optional)');
+      expect(reason()).toHaveValue('Kein HSBI-Bezug');
+
+      // Abbrechen behält den Grund.
+      await user.click(within(confirm).getByRole('button', { name: 'Abbrechen' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Einreichung ablehnen' })).toBeNull());
+      await user.click(within(sheet).getByRole('button', { name: 'Ablehnen' }));
+      confirm = await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+      expect(reason()).toHaveValue('Kein HSBI-Bezug');
+
+      await user.type(reason(), ', bitte anpassen ');
+      await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
+      await waitFor(() => expect(api.ablehnen).toHaveBeenCalledWith('b-in', 'Kein HSBI-Bezug, bitte anpassen', NOW));
+
+      expect(await screen.findByText('„Erster“ abgelehnt.')).toBeInTheDocument();
+      eingang = [first, second];
+      await user.click(screen.getByRole('button', { name: 'Rückgängig', hidden: true }));
+      expect(api.wiederherstellen).toHaveBeenCalledWith('b-in');
+      expect(await screen.findByText('„Erster“ wieder in den Eingang verschoben.')).toBeInTheDocument();
+      // Die Prüfung des nächsten Beitrags bleibt offen.
+      expect(sheet).toHaveAccessibleName('Zweiter');
+
+      // Der Grund gehörte zum vorigen Beitrag.
+      const reject = within(sheet).getByRole('button', { name: 'Ablehnen' });
+      await waitFor(() => expect(reject).toBeEnabled(), { timeout: 2000 });
+      await user.click(reject);
+      await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+      expect(reason()).toHaveValue('');
+    });
+
+    it('zeigt nach 409 beim Ablehnen Meldung und neuen Stand und behält den Grund', async () => {
+      const user = userEvent.setup();
+      const later = '2026-12-09T11:00:00.000Z';
+      vi.mocked(api.ablehnen).mockImplementationOnce(async () => {
+        eingang = [{ ...first, beitrag: { ...first.beitrag, titel: 'Erster neu', aktualisiertAm: later } }, second];
+        throw new api.ApiError(409, 'Beitrag wurde geändert.');
+      });
+      renderAdmin();
+
+      await user.click(await screen.findByRole('button', { name: /Erster/ }));
+      const sheet = await screen.findByRole('dialog', { name: 'Erster' });
+      const openConfirm = async () => {
+        await user.click(within(sheet).getByRole('button', { name: 'Ablehnen' }));
+        return screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+      };
+      let confirm = await openConfirm();
+      await user.type(screen.getByLabelText('Ablehnungsgrund (optional)'), 'Ton fehlt');
+      await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Einreichung ablehnen' })).toBeNull());
+      expect(within(sheet).getByRole('alert')).toHaveTextContent('Beitrag wurde geändert.');
+      await waitFor(() => expect(sheet).toHaveAccessibleName('Erster neu'));
+
+      confirm = await openConfirm();
+      expect(screen.getByLabelText('Ablehnungsgrund (optional)')).toHaveValue('Ton fehlt');
+      await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
+      await waitFor(() => expect(api.ablehnen).toHaveBeenLastCalledWith('b-in', 'Ton fehlt', later));
+    });
+
+    it('sperrt beide Aktionen, sobald der offene Beitrag nicht mehr im Eingang ist', async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.ablehnen).mockImplementation(async () => {
+        eingang = [second];
+        throw new api.ApiError(409, 'Beitrag ist nicht mehr im Eingang.');
+      });
+      renderAdmin();
+
+      await user.click(await screen.findByRole('button', { name: /Erster/ }));
+      const sheet = await screen.findByRole('dialog', { name: 'Erster' });
+      expect(within(sheet).queryByRole('alert')).toBeNull();
+      const reject = within(sheet).getByRole('button', { name: 'Ablehnen' });
+      await user.click(reject);
+      const confirm = await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+      await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Einreichung ablehnen' })).toBeNull());
+      expect(await within(sheet).findByText('Dieser Beitrag ist nicht mehr im Eingang.')).toBeInTheDocument();
+      expect(sheet).toHaveAccessibleName('Erster');
+      expect(reject).toBeDisabled();
+      expect(within(sheet).getByRole('button', { name: 'Freigeben' })).toBeDisabled();
+      fireEvent.click(reject);
+      expect(screen.queryByRole('dialog', { name: 'Einreichung ablehnen' })).toBeNull();
+      expect(vi.mocked(api.ablehnen).mock.calls).toEqual([['b-in', null, first.beitrag.aktualisiertAm]]);
+    });
+  });
+
+  it('hält andere Tabs trotz offener Einreichungen aktuell', async () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    try {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Live' }));
+      vi.mocked(api.getDashboard).mockClear();
+      act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
+      await waitFor(() => expect(api.getDashboard).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('status', { name: 'Neue Änderungen verfügbar' })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Eingang: hinter dem offenen Sheet erscheint kein Banner, Schließen lädt nach', async () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    try {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: /Neuer Entwurf/ }));
+      const sheet = await screen.findByRole('dialog');
+      vi.mocked(api.getDashboard).mockClear();
+      act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
+      await act(() => new Promise<void>((r) => setTimeout(r, 200)));
+      expect(api.getDashboard).not.toHaveBeenCalled();
+      expect(screen.queryByText('Neue Änderungen verfügbar')).toBeNull();
+
+      await user.click(within(sheet).getByRole('button', { name: 'Schließen' }));
+      await waitFor(() => expect(api.getDashboard).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.queryByText('Neue Änderungen verfügbar')).toBeNull());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Mehr: speichert ein anderes Feld, ohne neuere Serverwerte für Steg und FPS zu überschreiben', async () => {
+    const user = userEvent.setup();
+    let saved = SAMPLE_DASHBOARD.einstellungen;
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...EMPTY_EINGANG, einstellungen: saved }));
+    vi.mocked(api.updateAdminEinstellungen).mockImplementation(async (payload) => {
+      saved = { ...saved, ...payload };
+      return saved;
+    });
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Mehr' }));
+    await user.click(screen.getByRole('button', { name: /Erweitert/ }));
+    fireEvent.change(screen.getByLabelText('Render-Fenster Start'), { target: { value: '22:00' } });
+    saved = { ...saved, bezelPx: 40, fps: 25 };
+    // Einmal ohne und einmal mit bereits geladenem neuen Stand.
+    for (const start of ['22:00', '21:00']) {
+      vi.mocked(api.updateAdminEinstellungen).mockClear();
+      fireEvent.change(screen.getByLabelText('Render-Fenster Start'), { target: { value: start } });
+      if (start === '21:00') {
+        saved = { ...saved, bezelPx: 50, fps: 24 };
+        await user.click(screen.getByRole('button', { name: 'Aktualisieren' }));
+      }
+      await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+      await waitFor(() => expect(api.updateAdminEinstellungen).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      const payload = vi.mocked(api.updateAdminEinstellungen).mock.calls[0]![0];
+      expect(payload).toMatchObject({ renderFensterStart: start });
+      expect(payload).not.toHaveProperty('bezelPx');
+      expect(payload).not.toHaveProperty('fps');
+      // Danach zeigt das Formular den Serverstand, ohne ungespeicherte Änderungen zu melden.
+      await waitFor(() => expect(screen.getByLabelText('Steg-Abstand (px)')).toHaveValue(saved.bezelPx));
+      expect(screen.queryByText('Ungespeichert')).toBeNull();
+    }
+    await user.click(bottomTab('Live'));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
+  });
+
+  it('Queue: aufgeschobene Änderungen zeigen ein Banner, das von Hand aktualisiert', async () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    try {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: 'Queue' }));
+      await user.click(await screen.findByRole('button', { name: 'Sortieren' }));
+      vi.mocked(api.getDashboard).mockClear();
+      expect(screen.queryByRole('status', { name: 'Neue Änderungen verfügbar' })).toBeNull();
+      act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
+
+      const banner = await screen.findByRole('status', { name: 'Neue Änderungen verfügbar' });
+      expect(api.getDashboard).not.toHaveBeenCalled();
+      await user.click(within(banner).getByRole('button', { name: 'Aktualisieren' }));
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Neue Änderungen verfügbar' })).toBeNull());
+      expect(api.getDashboard).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Fertig' })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Mehr: zeigt den Ablehnungsgrund und stellt abgelehnte Beiträge wieder her', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...EMPTY_EINGANG,
+      archivierte: [makeBeitrag({ id: 'b-arch', titel: 'Altes', status: 'archiviert' })],
+      abgelehnte: [makeBeitrag({ id: 'b-rej', titel: 'Abgelehntes', status: 'abgelehnt', ablehnungsgrund: 'Zu lang' })],
+    });
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Mehr' }));
+    expect(screen.getByText('Begründung: Zu lang')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Aktionen für Altes' }));
+    const archived = await screen.findByRole('dialog', { name: 'Altes' });
+    expect(within(archived).queryByRole('button', { name: 'Zurück in Eingang' })).toBeNull();
+    await user.click(within(archived).getByRole('button', { name: 'Schließen' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Aktionen für Abgelehntes' }));
+    await user.click(await screen.findByRole('button', { name: 'Zurück in Eingang' }));
+    await waitFor(() => expect(api.wiederherstellen).toHaveBeenCalledWith('b-rej'));
+    expect(await screen.findByText('„Abgelehntes“ wieder in den Eingang verschoben.')).toBeInTheDocument();
+  });
+
+  it('Mehr: ein geänderter Steg-Abstand wirkt in der Vorschau und wird erst nach Warnung gespeichert', async () => {
+    const user = userEvent.setup();
+    let saved = SAMPLE_DASHBOARD.einstellungen;
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...EMPTY_EINGANG, einstellungen: saved }));
+    vi.mocked(api.updateAdminEinstellungen).mockImplementation(async (payload) => {
+      saved = { ...saved, ...payload };
+      return saved;
+    });
+    renderAdmin();
+
+    await user.click(await screen.findByRole('button', { name: 'Mehr' }));
+    await user.click(screen.getByRole('button', { name: 'Testbild-Vorschau' }));
+    const input = screen.getByLabelText('Steg-Abstand (px)');
+    expect(input).toHaveValue(99);
+    fireEvent.change(input, { target: { value: '501' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('0 bis 500');
+    expect(screen.getByRole('button', { name: 'Einstellungen speichern' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '120' } });
+    expect(screen.getByText(/Steg: 120 px/)).toBeInTheDocument();
+    expect(screen.getByText('Ungespeichert')).toBeInTheDocument();
+
+    // Verlassen fragt nach.
+    await user.click(bottomTab('Live'));
+    const leave = await screen.findByRole('dialog', { name: 'Ungespeicherte Einstellungen' });
+    await user.click(within(leave).getByRole('button', { name: 'Hier bleiben' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Einstellungen speichern' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Alles neu rendern?' });
+    expect(confirm).toHaveTextContent('Steg-Abstand 99 → 120 px');
+    expect(confirm).toHaveTextContent('alle freigegebenen Beiträge und Instagram-Stories neu gerendert');
+    expect(api.updateAdminEinstellungen).not.toHaveBeenCalled();
+    await user.click(within(confirm).getByRole('button', { name: 'Speichern & neu rendern' }));
+    await waitFor(() => expect(api.updateAdminEinstellungen).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0][0]).toMatchObject({ bezelPx: 120 });
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0][0]).not.toHaveProperty('fps');
+    await waitFor(() => expect(screen.queryByText('Ungespeichert')).toBeNull());
+
+    // Direkt in der Kalibrierung speichern warnt ebenso.
+    fireEvent.change(input, { target: { value: '80' } });
+    await user.click(screen.getByRole('button', { name: 'Kalibrierung speichern' }));
+    const confirm2 = await screen.findByRole('dialog', { name: 'Alles neu rendern?' });
+    await user.click(within(confirm2).getByRole('button', { name: 'Speichern & neu rendern' }));
+    await waitFor(() => expect(saved.bezelPx).toBe(80));
   });
 
   it('Queue: inaktive Beiträge haben Badge, keine ETA und kein „Jetzt abspielen“', async () => {
@@ -551,5 +894,169 @@ describe('AdminDashboardPage (mobile)', () => {
     await user.click(bottomTab('Queue'));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('heading', { level: 1, name: 'Queue' })).toBeInTheDocument();
+  });
+});
+
+describe('useAdminDashboardController (Desktop)', () => {
+  let current: AdminDashboardResponse;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearToasts();
+    restoreMatchMedia();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    current = SAMPLE_DASHBOARD;
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockImplementation(async () => current);
+    vi.mocked(api.freigeben).mockResolvedValue({});
+    vi.mocked(api.updateAdminEinstellungen).mockResolvedValue({ ...SAMPLE_DASHBOARD.einstellungen });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const setup = async () => {
+    const { result } = renderHook(() => useAdminDashboardController(), { wrapper: MemoryRouter });
+    await waitFor(() => expect(result.current.dashboard).not.toBeNull());
+    return result;
+  };
+
+  const update = () => act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
+
+  it('lädt bei offener Vorschau weiter und behält unveränderte Einträge als dasselbe Objekt', async () => {
+    const other = { beitrag: makeBeitrag({ id: 'b-in2', titel: 'Zweiter' }), assets: [] };
+    current = { ...SAMPLE_DASHBOARD, eingang: [...SAMPLE_DASHBOARD.eingang, other] };
+    // Wie vom Server: jede Antwort besteht aus neuen Objekten.
+    vi.mocked(api.getDashboard).mockImplementation(async () => structuredClone(current));
+    const result = await setup();
+    expect(result.current.eingangPreviewOpen).toBe(true);
+    const before = result.current.dashboard!;
+
+    current = {
+      ...current,
+      eingang: [current.eingang[0]!, { ...other, beitrag: { ...other.beitrag, titel: 'Geändert' } }],
+    };
+    update();
+    await waitFor(() => expect(result.current.dashboard).not.toBe(before));
+    const after = result.current.dashboard!;
+    expect(after.eingang[0]).toBe(before.eingang[0]);
+    expect(after.eingang[1]).not.toBe(before.eingang[1]);
+    expect(after.eingang[1]!.beitrag.titel).toBe('Geändert');
+    expect(result.current.pendingDashboardUpdate).toBe(false);
+  });
+
+  it('schließt die Vorschau bei leerem Eingang und öffnet sie bei neuen Einreichungen', async () => {
+    const result = await setup();
+    expect(result.current.eingangPreviewOpen).toBe(true);
+
+    current = EMPTY_EINGANG;
+    await act(() => result.current.loadDashboard());
+    expect(result.current.eingangPreviewOpen).toBe(false);
+
+    current = SAMPLE_DASHBOARD;
+    await act(() => result.current.loadDashboard());
+    expect(result.current.eingangPreviewOpen).toBe(true);
+
+    // Von Hand geschlossen bleibt sie zu.
+    act(() => result.current.setEingangPreviewOpen(false));
+    await act(() => result.current.loadDashboard());
+    expect(result.current.eingangPreviewOpen).toBe(false);
+  });
+
+  it.each(['setMobilePreviewOpen', 'setMobileSorting'] as const)('%s verschiebt das Neuladen', async (block) => {
+    const result = await setup();
+    act(() => result.current[block](true));
+    vi.mocked(api.getDashboard).mockClear();
+    update();
+    await waitFor(() => expect(result.current.pendingDashboardUpdate).toBe(true));
+    expect(api.getDashboard).not.toHaveBeenCalled();
+
+    act(() => result.current[block](false));
+    await waitFor(() => expect(result.current.pendingDashboardUpdate).toBe(false));
+    expect(api.getDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it('gibt mit ungespeichertem Zeitraum in einem Aufruf frei', async () => {
+    const result = await setup();
+    act(() => result.current.setEingangDatesDraft({ id: 'b-in', von: '2027-02-01', bis: '2027-01-01' }));
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.handleApprove('b-in');
+    });
+    expect(ok).toBe(false);
+    expect(result.current.error).toBe('Das Enddatum muss am oder nach dem Anfangsdatum liegen.');
+    expect(api.freigeben).not.toHaveBeenCalled();
+
+    act(() => result.current.setEingangDatesDraft({ id: 'b-in', von: '2027-02-01', bis: '' }));
+    await act(async () => {
+      ok = await result.current.handleApprove('b-in');
+    });
+    expect(ok).toBe(true);
+    expect(api.freigeben).toHaveBeenCalledWith('b-in', {
+      expectedUpdatedAt: NOW,
+      abspielVon: '2027-02-01',
+      abspielBis: null,
+    });
+    expect(api.adminUpdateBeitrag).not.toHaveBeenCalled();
+    expect(result.current.eingangDatesDraft).toBeNull();
+  });
+
+  it('lädt nach einem Konflikt beim Ablehnen den neuen Stand und meldet ihn', async () => {
+    const result = await setup();
+    vi.mocked(api.ablehnen).mockRejectedValueOnce(new api.ApiError(409, 'Beitrag ist nicht mehr im Eingang.'));
+    current = EMPTY_EINGANG;
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.handleReject('b-in', 'Zu lang', NOW);
+    });
+    expect(ok).toBe(false);
+    expect(api.ablehnen).toHaveBeenCalledWith('b-in', 'Zu lang', NOW);
+    await waitFor(() => expect(result.current.dashboard?.eingang).toEqual([]));
+    expect(result.current.error).toBe('Beitrag ist nicht mehr im Eingang.');
+
+    // Auch ohne den Beitrag im Dashboard geht der geprüfte Stand mit.
+    await act(async () => {
+      await result.current.handleReject('b-in', null, NOW);
+      await result.current.handleApprove('b-in', NOW);
+    });
+    expect(api.ablehnen).toHaveBeenLastCalledWith('b-in', null, NOW);
+    expect(api.freigeben).toHaveBeenLastCalledWith('b-in', NOW);
+  });
+
+  it('überschreibt mit einem Entwurf keine neueren Serverwerte für Steg und FPS', async () => {
+    const result = await setup();
+    act(() => {
+      result.current.markSettingsDirty();
+      result.current.setRenderStart('22:00');
+    });
+    current = { ...current, einstellungen: { ...current.einstellungen, bezelPx: 40, fps: 25 } };
+    await act(() => result.current.loadDashboard());
+    expect(result.current).toMatchObject({ baseBezelPx: 99, baseFps: 30, bezelChanged: false, fpsChanged: false });
+
+    await act(() => result.current.handleSaveSettings({ preventDefault: () => {} } as React.FormEvent));
+    const payload = vi.mocked(api.updateAdminEinstellungen).mock.lastCall![0];
+    expect(payload).toMatchObject({ renderFensterStart: '22:00' });
+    expect(payload).not.toHaveProperty('bezelPx');
+    expect(payload).not.toHaveProperty('fps');
+    expect(result.current).toMatchObject({ bezelPx: 40, baseBezelPx: 40, fps: 25, baseFps: 25 });
+
+    act(() => result.current.setFps(24));
+    expect(result.current.fpsChanged).toBe(true);
+    act(() => result.current.handleDiscardSettings());
+    expect(result.current).toMatchObject({ fps: 25, fpsChanged: false });
+  });
+
+  it('sendet den Steg-Abstand nur, wenn er geändert wurde', async () => {
+    const result = await setup();
+    expect(result.current.bezelPx).toBe(99);
+    const save = () =>
+      act(() => result.current.handleSaveSettings({ preventDefault: () => {} } as React.FormEvent));
+    await save();
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.lastCall![0]).not.toHaveProperty('bezelPx');
+    act(() => {
+      result.current.markSettingsDirty();
+      result.current.setBezelPx(120);
+    });
+    await save();
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.lastCall![0]).toMatchObject({ bezelPx: 120 });
   });
 });

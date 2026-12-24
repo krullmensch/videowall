@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { formatAbspielzeitraum } from '@videowand/shared';
-import type { BeitragDetailResponse } from '@videowand/shared';
-import { Calendar, Check, Eye, MailIn, Xmark } from 'iconoir-react';
+import type { Beitrag, BeitragDetailResponse } from '@videowand/shared';
+import { Calendar, Check, MailIn, MediaImage, Xmark } from 'iconoir-react';
+import { assetFileUrl, assetVideoPosterUrl } from '../../../api/client';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
+import { REJECTION_REASON_PRESETS, firstPreviewAsset, kontaktHref } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
 import { adminMobileUi } from './adminMobileUi';
@@ -13,7 +15,43 @@ export interface AdminMobileEingangProps {
   controller: AdminDashboardController;
 }
 
-function MetaRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+/** Buttons stay locked this long after the sheet moved on, so a double tap cannot hit the next submission. */
+const ADVANCE_COOLDOWN_MS = 800;
+
+/** 56×36 thumbnail of the first clip; an icon if there is no picture or it fails to load. */
+function EingangThumbnail({ entry }: { entry: BeitragDetailResponse }) {
+  const asset = firstPreviewAsset(entry.assets, entry.beitrag.timeline);
+  const src = asset && (asset.typ === 'video' ? assetVideoPosterUrl(asset.id) : assetFileUrl(asset.id));
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  return (
+    <span className="flex h-9 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-white/10 bg-[#050507]">
+      {src && src !== failedSrc ? (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedSrc(src)}
+          className="size-full object-cover"
+        />
+      ) : (
+        <MediaImage className="size-4 text-zinc-600" aria-hidden="true" />
+      )}
+    </span>
+  );
+}
+
+function KontaktValue({ kontakt }: { kontakt: string }) {
+  const href = kontaktHref(kontakt);
+  if (!href) return <>{kontakt}</>;
+  return (
+    <a href={href} className="touch-manipulation text-sky-300 underline underline-offset-2 active:text-sky-200">
+      {kontakt}
+    </a>
+  );
+}
+
+function MetaRow({ label, value, mono = false }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="shrink-0 text-[12px] text-zinc-500">{label}</span>
@@ -32,8 +70,9 @@ function MetaRow({ label, value, mono = false }: { label: string; value: string;
 export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
   // Snapshot of the open submission: survives the dashboard reload that follows an action.
   const [openEntry, setOpenEntry] = useState<BeitragDetailResponse | null>(null);
-  const [previewLoaded, setPreviewLoaded] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [advanceCooldown, setAdvanceCooldown] = useState(false);
   const [dateOpen, setDateOpen] = useState(false);
 
   const detailOpen = openEntry !== null;
@@ -48,6 +87,12 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
   // Never leave the polling pause behind on unmount.
   useEffect(() => () => controller.setMobilePreviewOpen(false), [controller.setMobilePreviewOpen]);
 
+  useEffect(() => {
+    if (!advanceCooldown) return;
+    const timer = setTimeout(() => setAdvanceCooldown(false), ADVANCE_COOLDOWN_MS);
+    return () => clearTimeout(timer);
+  }, [advanceCooldown]);
+
   const dashboard = controller.dashboard;
 
   // Nach einer Änderung (z. B. Konflikt beim Freigeben) zeigt das Sheet den neuen Stand.
@@ -60,18 +105,18 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
 
   if (!dashboard) return null;
 
-  const openDetail = (entry: BeitragDetailResponse) => {
-    setPreviewLoaded(false);
-    setRejectOpen(false);
-    setDateOpen(false);
-    setOpenEntry(entry);
-  };
+  // Während einer Aktion verschwindet der Beitrag regulär; erst danach ist sein Fehlen eine Meldung wert.
+  const stillInEingang =
+    openEntry !== null && dashboard.eingang.some((e) => e.beitrag.id === openEntry.beitrag.id);
+  const actionsDisabled = controller.busy || advanceCooldown || !stillInEingang;
 
-  const closeDetail = () => {
-    setPreviewLoaded(false);
+  /** Shows an entry (or none) and drops everything that belonged to the previous one. */
+  const showEntry = (entry: BeitragDetailResponse | null, cooldown = false) => {
     setRejectOpen(false);
+    setRejectReason('');
     setDateOpen(false);
-    setOpenEntry(null);
+    setAdvanceCooldown(cooldown);
+    setOpenEntry(entry);
   };
 
   /** Moves the sheet to the next pending item (or closes it when the list is exhausted). */
@@ -79,19 +124,16 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
     const list = controller.dashboard?.eingang ?? [];
     const rest = list.filter((e) => e.beitrag.id !== id);
     if (rest.length === 0) {
-      closeDetail();
+      showEntry(null);
       return;
     }
     const idx = list.findIndex((e) => e.beitrag.id === id);
     const next = idx >= 0 ? rest[Math.min(idx, rest.length - 1)] : rest[0];
-    setPreviewLoaded(false);
-    setRejectOpen(false);
-    setDateOpen(false);
-    setOpenEntry(next);
+    showEntry(next, true);
   };
 
-  const handleApprove = async (id: string) => {
-    const ok = await controller.handleApprove(id);
+  const handleApprove = async ({ id, aktualisiertAm }: Beitrag) => {
+    const ok = await controller.handleApprove(id, aktualisiertAm);
     if (ok) advanceAfterAction(id);
   };
 
@@ -111,21 +153,24 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
               <li key={b.id}>
                 <button
                   type="button"
-                  onClick={() => openDetail(entry)}
+                  onClick={() => showEntry(entry)}
                   className={cn(
                     adminMobileUi.card,
-                    'flex w-full touch-manipulation flex-col gap-1 text-left transition-colors active:bg-white/[0.06]',
+                    'flex w-full touch-manipulation items-start gap-3 text-left transition-colors active:bg-white/[0.06]',
                   )}
                 >
-                  <span className="truncate text-[15px] font-semibold text-zinc-100">{b.titel}</span>
-                  <span className="truncate text-[12px] text-zinc-400">
-                    {b.einreicherName} · <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span> ·{' '}
-                    {entry.assets.length} Medien
+                  <EingangThumbnail entry={entry} />
+                  <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="truncate text-[15px] font-semibold text-zinc-100">{b.titel}</span>
+                    <span className="truncate text-[12px] text-zinc-400">
+                      {b.einreicherName} · <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span> ·{' '}
+                      {entry.assets.length} Medien
+                    </span>
+                    <span className="text-[11px] text-zinc-500">
+                      Eingereicht am {new Date(b.eingereichtAm ?? b.erstelltAm).toLocaleDateString('de-DE')}
+                    </span>
+                    {zeitraum && <span className="truncate text-[11px] text-zinc-500">Abspielzeitraum: {zeitraum}</span>}
                   </span>
-                  <span className="text-[11px] text-zinc-500">
-                    Eingereicht am {new Date(b.erstelltAm).toLocaleDateString('de-DE')}
-                  </span>
-                  {zeitraum && <span className="truncate text-[11px] text-zinc-500">Abspielzeitraum: {zeitraum}</span>}
                 </button>
               </li>
             );
@@ -136,7 +181,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
       <MobileBottomSheet
         open={detailOpen}
         onOpenChange={(next) => {
-          if (!next) closeDetail();
+          if (!next) showEntry(null);
         }}
         title={openEntry?.beitrag.titel ?? 'Einreichung'}
         subtitle={openEntry ? `Von ${openEntry.beitrag.einreicherName}` : undefined}
@@ -146,7 +191,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                disabled={controller.busy}
+                disabled={actionsDisabled}
                 onClick={() => setRejectOpen(true)}
                 className={cn(adminMobileUi.btnDanger, 'min-h-[48px]')}
               >
@@ -155,12 +200,12 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
               </button>
               <button
                 type="button"
-                disabled={controller.busy}
-                onClick={() => void handleApprove(openEntry.beitrag.id)}
+                disabled={actionsDisabled}
+                onClick={() => void handleApprove(openEntry.beitrag)}
                 className={cn(adminMobileUi.btnPrimary, 'min-h-[48px]')}
               >
                 <Check className="size-4" aria-hidden="true" />
-                <span>Freigeben</span>
+                <span>{advanceCooldown ? 'Lädt nächsten…' : 'Freigeben'}</span>
               </button>
             </div>
           ) : undefined
@@ -174,28 +219,28 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                 {controller.error}
               </p>
             )}
-            {previewLoaded ? (
-              <AdminMobileWallPreview
-                bezelPx={dashboard.einstellungen.bezelPx}
-                timeline={openEntry.beitrag.timeline}
-                assets={openEntry.assets}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setPreviewLoaded(true)}
-                className={cn('w-full min-h-[48px]', adminMobileUi.btnSecondary)}
-              >
-                <Eye className="size-4" aria-hidden="true" />
-                <span>Vorschau laden</span>
-              </button>
+            {!stillInEingang && !controller.busy && (
+              <p role="alert" className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[13px] text-amber-200">
+                Dieser Beitrag ist nicht mehr im Eingang.
+              </p>
             )}
+            <AdminMobileWallPreview
+              key={openEntry.beitrag.id}
+              bezelPx={dashboard.einstellungen.bezelPx}
+              timeline={openEntry.beitrag.timeline}
+              assets={openEntry.assets}
+            />
 
             <div className={cn(adminMobileUi.cardInner, 'flex flex-col gap-2')}>
               <MetaRow label="Einreichende Person" value={openEntry.beitrag.einreicherName} />
-              {openEntry.beitrag.kontakt && <MetaRow label="Kontakt" value={openEntry.beitrag.kontakt} />}
+              {openEntry.beitrag.kontakt && (
+                <MetaRow label="Kontakt" value={<KontaktValue kontakt={openEntry.beitrag.kontakt} />} />
+              )}
               <MetaRow label="Dauer" value={`${openEntry.beitrag.dauer.toFixed(1)} s`} mono />
-              <MetaRow label="Eingereicht" value={new Date(openEntry.beitrag.erstelltAm).toLocaleString('de-DE')} />
+              <MetaRow
+                label="Eingereicht"
+                value={new Date(openEntry.beitrag.eingereichtAm ?? openEntry.beitrag.erstelltAm).toLocaleString('de-DE')}
+              />
               <MetaRow label="Medien" value={String(openEntry.assets.length)} mono />
             </div>
 
@@ -224,21 +269,51 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
         open={rejectOpen}
         onOpenChange={setRejectOpen}
         title="Einreichung ablehnen"
-        description="Der Beitrag wird abgelehnt und aus dem Eingang entfernt. Das kann nicht rückgängig gemacht werden."
+        description="Der Beitrag wird aus dem Eingang entfernt. Du findest ihn danach unter „Mehr“ bei „Archiv & Abgelehnt“. Die Begründung wird auf der Statusseite des Beitrags angezeigt."
         detail={openEntry?.beitrag.titel}
         confirmLabel="Ablehnen"
         destructive
         busy={controller.busy}
         onConfirm={async () => {
           if (!openEntry) return;
-          const id = openEntry.beitrag.id;
-          const ok = await controller.handleReject(id);
-          if (ok) {
-            setRejectOpen(false);
-            advanceAfterAction(id);
-          }
+          const { id, aktualisiertAm } = openEntry.beitrag;
+          const ok = await controller.handleReject(id, rejectReason.trim() || null, aktualisiertAm);
+          if (ok) advanceAfterAction(id);
+          // Fehler und neuer Stand stehen im Sheet darunter; der getippte Grund bleibt für den nächsten Versuch.
+          else setRejectOpen(false);
         }}
-      />
+      >
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Häufige Gründe">
+          {REJECTION_REASON_PRESETS.map((preset) => {
+            const active = rejectReason === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={active}
+                disabled={controller.busy}
+                onClick={() => setRejectReason(active ? '' : preset)}
+                className={cn(
+                  'inline-flex min-h-[40px] items-center rounded-full border px-3.5 text-left text-[13px] font-medium touch-manipulation transition-colors disabled:opacity-40',
+                  active ? adminMobileUi.pillActive : adminMobileUi.pillInactive,
+                )}
+              >
+                {preset}
+              </button>
+            );
+          })}
+        </div>
+        <textarea
+          aria-label="Ablehnungsgrund (optional)"
+          placeholder="Ablehnungsgrund (optional)"
+          maxLength={500}
+          rows={3}
+          value={rejectReason}
+          disabled={controller.busy}
+          onChange={(e) => setRejectReason(e.target.value)}
+          className="w-full resize-none rounded-xl border border-white/15 bg-black px-3 py-2.5 text-[16px] text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-white/40 disabled:opacity-50"
+        />
+      </AdminConfirmSheet>
 
       <AdminDateRangeSheet
         open={dateOpen && openEntry !== null}

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { MonitorRotation } from '@videowand/shared';
 import { LogOut, MoreHoriz, Refresh, Upload, WarningTriangle, Xmark } from 'iconoir-react';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import type { Tab } from '../../../lib/adminFormat';
@@ -45,9 +44,11 @@ const iconBtn =
 /** Mobile admin: top bar, global banners, scrolling tab body and pinned bottom tab bar. */
 export function AdminMobileShell({ controller }: AdminMobileShellProps) {
   const calibrationActive = controller.dashboard?.kalibrierungAktiv === true;
-  const toasterTop = calibrationActive
-    ? 'calc(env(safe-area-inset-top, 0px) + 6.75rem)'
-    : 'calc(env(safe-area-inset-top, 0px) + 3.5rem)';
+  // Behind the moderation sheet the banner is out of reach; closing the sheet loads the update anyway.
+  const showPendingBanner = controller.pendingDashboardUpdate && !controller.mobilePreviewOpen;
+  // Top bar (3.5rem) plus 3.25rem for each pinned banner.
+  const bannerCount = Number(calibrationActive) + Number(showPendingBanner);
+  const toasterTop = `calc(env(safe-area-inset-top, 0px) + ${3.5 + 3.25 * bannerCount}rem)`;
   useMobileStudioChrome(true, toasterTop);
   const navigate = useNavigate();
 
@@ -105,7 +106,8 @@ export function AdminMobileShell({ controller }: AdminMobileShellProps) {
       (i) => controller.rotations[i] !== saved.drehungProMonitor[i],
     );
     return (
-      Number(controller.fps) !== saved.fps ||
+      controller.bezelChanged ||
+      controller.fpsChanged ||
       (controller.notfallId || null) !== (saved.notfallBeitragId ?? null) ||
       controller.renderStart !== saved.renderFensterStart ||
       controller.renderEnde !== saved.renderFensterEnde ||
@@ -125,16 +127,7 @@ export function AdminMobileShell({ controller }: AdminMobileShellProps) {
 
   const discardSettingsAndSwitch = () => {
     const target = pendingTab;
-    if (dashboard) {
-      const saved = dashboard.einstellungen;
-      controller.setFps(saved.fps);
-      controller.setNotfallId(saved.notfallBeitragId ?? '');
-      controller.setRenderStart(saved.renderFensterStart);
-      controller.setRenderEnde(saved.renderFensterEnde);
-      controller.setArchivZiel(saved.archivZiel);
-      controller.setRotations([...saved.drehungProMonitor] as [MonitorRotation, MonitorRotation, MonitorRotation]);
-    }
-    controller.settingsDirtyRef.current = false;
+    controller.handleDiscardSettings();
     setPendingTab(null);
     if (target) applyTab(target);
   };
@@ -210,6 +203,25 @@ export function AdminMobileShell({ controller }: AdminMobileShellProps) {
             className="inline-flex min-h-[44px] shrink-0 touch-manipulation items-center justify-center rounded-lg px-3 text-[13px] font-semibold text-amber-100 transition-colors active:bg-amber-400/20 disabled:opacity-40 disabled:pointer-events-none"
           >
             Beenden
+          </button>
+        </div>
+      )}
+
+      {/* ── Deferred update banner ──────────────────────────────────────── */}
+      {showPendingBanner && (
+        <div
+          role="status"
+          aria-label="Neue Änderungen verfügbar"
+          className="shrink-0 flex items-center gap-2 border-b border-sky-400/30 bg-sky-400/10 px-3 py-1"
+        >
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-sky-100">Neue Änderungen verfügbar</span>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void handleRefresh()}
+            className="inline-flex min-h-[44px] shrink-0 touch-manipulation items-center justify-center rounded-lg px-3 text-[13px] font-semibold text-sky-100 transition-colors active:bg-sky-400/20 disabled:opacity-40 disabled:pointer-events-none"
+          >
+            Aktualisieren
           </button>
         </div>
       )}

@@ -1,8 +1,43 @@
-import type { AdminDashboardResponse, Beitrag } from '@videowand/shared';
+import type { AdminDashboardResponse, Asset, Beitrag, Clip } from '@videowand/shared';
 import { describe, expect, it } from 'vitest';
-import { abspielStatus, deriveDashboardView } from '../src/lib/adminFormat';
+import { abspielStatus, deriveDashboardView, firstPreviewAsset, kontaktHref } from '../src/lib/adminFormat';
 
 const NOW = new Date(2026, 11, 23, 0, 30).getTime();
+
+describe('firstPreviewAsset', () => {
+  const assets = [{ id: 'a' }, { id: 'b' }] as Asset[];
+  const clip = (assetId: string, start: number) => ({ assetId, start }) as Clip;
+
+  it('nimmt das Medium des zeitlich ersten Clips, sonst das erste Medium', () => {
+    expect(firstPreviewAsset(assets, { version: 1, clips: [clip('a', 5), clip('b', 0)] })?.id).toBe('b');
+    expect(firstPreviewAsset(assets, { version: 1, clips: [clip('weg', 0)] })?.id).toBe('a');
+    expect(firstPreviewAsset(assets, { version: 1, clips: [] })?.id).toBe('a');
+    expect(firstPreviewAsset([], { version: 1, clips: [] })).toBeNull();
+  });
+});
+
+describe('kontaktHref', () => {
+  it.each([
+    ['ada@example.test', 'mailto:ada@example.test'],
+    ['Ada <ada+wand@example.test>, 0521 123456', 'mailto:ada%2Bwand@example.test'],
+    ['a@b.de?bcc=x', 'mailto:a@b.de%3Fbcc%3Dx'],
+    ['+49 (0)521 / 123-45', 'tel:+4952112345'],
+    ['Tel: 0521 123456', 'tel:0521123456'],
+    ['@ada_123456', null],
+    ['ada1234567', null],
+    ['Raum 123', null],
+  ])('%s', (kontakt, href) => {
+    expect(kontaktHref(kontakt)).toBe(href);
+  });
+
+  it('prüft überlange Angaben gar nicht erst', () => {
+    const start = performance.now();
+    expect(kontaktHref('a'.repeat(100_000))).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+    expect(kontaktHref(`${'a'.repeat(248)}@bc.de`)).toBeTruthy();
+    expect(kontaktHref(`${'a'.repeat(249)}@bc.de`)).toBeNull();
+  });
+});
 
 describe('abspielStatus', () => {
   it('vergleicht das lokale Datum, beide Grenzen inklusive', () => {

@@ -15,6 +15,8 @@ export interface CalibrationPanelProps {
   active: boolean;
   busy: boolean;
   onToggle: (nextActive: boolean) => void;
+  /** The canvas shows settings that are not saved yet. */
+  unsaved?: boolean;
 }
 
 const INTERNAL_WIDTH = 960;
@@ -30,6 +32,7 @@ export function CalibrationPanel({
   active,
   busy,
   onToggle,
+  unsaved = false,
 }: CalibrationPanelProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const safeBezel = Number.isFinite(bezelPx) ? Math.max(0, Math.round(bezelPx)) : 0;
@@ -152,12 +155,17 @@ export function CalibrationPanel({
             Virtuelle Fläche: {wall.width} × {wall.height} px · Steg: {safeBezel} px
           </p>
         </div>
-        {active && (
-          <span className={cn(ui.badge, 'border-amber-400/30 bg-amber-400/10 text-amber-200')}>
-            <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
-            Testbild aktiv
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {unsaved && (
+            <span className={cn(ui.badge, 'border-amber-400/30 text-amber-200')}>Vorschau (ungespeichert)</span>
+          )}
+          {active && (
+            <span className={cn(ui.badge, 'border-amber-400/30 bg-amber-400/10 text-amber-200')}>
+              <span className="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+              Testbild aktiv
+            </span>
+          )}
+        </div>
       </div>
 
       <canvas
