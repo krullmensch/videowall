@@ -700,6 +700,51 @@ describe('timelineOps: batch state after user edits', () => {
     expect(empty).toEqual({ cursor: 0, row: null });
     expect(placeSmartBatchAsset(tl(), empty, portrait('p2'), 1).clip).toMatchObject({ bereich: 1, start: 0 });
   });
+
+  describe('a row of portraits never leaves Monitor 1 empty', () => {
+    /** Uploads the portraits one by one like the upload hooks; `edits[n]` changes the timeline after the n-th one. */
+    const upload = (count: number, edits: Record<number, (t: Timeline, ids: string[]) => Timeline>) => {
+      let t = tl();
+      let state: SmartBatchState = { cursor: 0, row: null };
+      const ids: string[] = [];
+      for (let n = 1; n <= count; n++) {
+        const r = placeSmartBatchAsset(t, reconcileSmartBatchState(t, state, ids, 0), portrait(`p${n}`), count - ids.length);
+        state = r.state;
+        ids.push(r.clip.id);
+        t = edits[n]?.(r.timeline, ids) ?? r.timeline;
+      }
+      return t.clips.map((c) => [c.assetId, c.bereich, c.start]);
+    };
+
+    it('P1 moved to Monitor 2: P2 and P3 take Monitors 1 and 3', () => {
+      expect(upload(3, { 1: (t, ids) => updateClip(t, ids[0]!, { bereich: 2 }) })).toEqual([
+        ['p1', 2, 0], ['p2', 1, 0], ['p3', 3, 0],
+      ]);
+    });
+    it('P1 moved to the whole wall: P2 and P3 start a new row behind it', () => {
+      const toWall = (t: Timeline, ids: string[]) => updateClip(t, ids[0]!, { bereich: 'alle' });
+      expect(upload(3, { 1: toWall })).toEqual([['p1', 'alle', 0], ['p2', 1, 15], ['p3', 2, 15]]);
+    });
+    it('P1 moved to the whole wall behind P2: P3 takes the free Monitor 1', () => {
+      const toWall = (t: Timeline, ids: string[]) => updateClip(t, ids[0]!, { bereich: 'alle', start: 15 });
+      expect(upload(3, { 2: toWall })).toEqual([['p1', 'alle', 15], ['p2', 2, 0], ['p3', 1, 0]]);
+    });
+    it('P1 deleted before P2: the row starts again on Monitor 1', () => {
+      expect(upload(3, { 1: (t, ids) => deleteClip(t, ids[0]!) })).toEqual([['p2', 1, 0], ['p3', 2, 0]]);
+    });
+    it('P1 deleted before P3: P3 takes the free Monitor 1, P4 fills the row', () => {
+      expect(upload(4, { 2: (t, ids) => deleteClip(t, ids[0]!) })).toEqual([['p2', 2, 0], ['p3', 1, 0], ['p4', 3, 0]]);
+    });
+    it('unchanged rows still fill up in order and wrap after three', () => {
+      expect(upload(4, {})).toEqual([['p1', 1, 0], ['p2', 2, 0], ['p3', 3, 0], ['p4', 1, 15]]);
+    });
+    it('a row without clip ids continues by its counter', () => {
+      const row = { start: 0, used: 1, size: 3 };
+      const second = placeSmartBatchAsset(tl(), { cursor: 0, row }, portrait('p2'), 2);
+      const third = placeSmartBatchAsset(second.timeline, second.state, portrait('p3'), 1);
+      expect([second.clip.bereich, third.clip.bereich]).toEqual([2, 3]);
+    });
+  });
 });
 
 describe('timelineOps: Synchron groups', () => {

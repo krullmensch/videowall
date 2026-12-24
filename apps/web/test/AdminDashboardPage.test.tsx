@@ -1421,6 +1421,42 @@ describe('AdminDashboardPage', () => {
         expect(vi.mocked(api.ablehnen).mock.calls).toEqual([['b-in', null, snapshot]]);
       });
 
+      it('zeigt beim erfolgreichen Ablehnen nie den „nicht mehr im Eingang“-Hinweis', async () => {
+        const user = userEvent.setup();
+        let resolve!: () => void;
+        vi.mocked(api.ablehnen).mockReturnValue(new Promise((r) => (resolve = () => r({}))));
+        const dialog = await openReject(user);
+
+        // Der Hinweis blitzt nur für einen Render auf, deshalb alles Eingefügte mitschreiben.
+        const inserted: string[] = [];
+        const collect = (records: MutationRecord[]) => {
+          for (const record of records) {
+            if (record.type === 'characterData') inserted.push(record.target.textContent ?? '');
+            record.addedNodes.forEach((node) => inserted.push(node.textContent ?? ''));
+          }
+        };
+        const observer = new MutationObserver(collect);
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+        await user.click(within(dialog).getByRole('button', { name: 'Ablehnen' }));
+        // Der Beitrag verlässt den Eingang, während die Anfrage noch läuft.
+        vi.mocked(api.getDashboard).mockResolvedValue(withoutFirst());
+        push();
+        await waitFor(() =>
+          expect(screen.queryByRole('button', { name: /Erste Einreichung/, hidden: true })).not.toBeInTheDocument(),
+        );
+        // Der Dialog lässt sich währenddessen nicht schließen.
+        expect(within(dialog).getByRole('button', { name: 'Abbrechen' })).toBeDisabled();
+        await user.keyboard('{Escape}');
+        expect(dialog).toBeInTheDocument();
+
+        await act(async () => resolve());
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        collect(observer.takeRecords());
+        observer.disconnect();
+        expect(inserted.filter((text) => text.includes('Dieser Beitrag ist nicht mehr im Eingang.'))).toEqual([]);
+      });
+
       it('sperrt Ablehnen, wenn der Beitrag zwischenzeitlich geändert wurde', async () => {
         const user = userEvent.setup();
         const dialog = await openReject(user);

@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Version comes from "packageManager" in package.json.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # server, worker and web resolve @videowand/shared through its dist folder.
+      - name: Build shared
+        run: pnpm --filter @videowand/shared build
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      # One package after another: in parallel the ffmpeg tests starve each other and hit the 5 s timeout.
+      - name: Test shared
+        run: pnpm --filter @videowand/shared test --reporter=dot
+
+      - name: Test server
+        run: pnpm --filter @videowand/server test --reporter=dot
+
+      - name: Test worker
+        run: pnpm --filter @videowand/worker test --reporter=dot
+
+      - name: Test web
+        run: pnpm --filter @videowand/web test --reporter=dot --minWorkers=1 --maxWorkers=2
+
+      - name: Build
+        run: pnpm build

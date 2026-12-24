@@ -37,8 +37,9 @@ describe('VideoPreviewService progress', () => {
   });
 
   it('reports processing progress from ffmpeg -progress output, then ready', async () => {
-    // Fake ffmpeg: emits progress (2.5 s of 10 s), waits, then writes the output file (last argument).
+    // Fake ffmpeg: emits progress (2.5 s of 10 s), waits for the gate file, then writes the output file (last argument).
     const fake = join(dir, 'fake-ffmpeg.sh');
+    const gate = join(dir, 'gate');
     writeFileSync(
       fake,
       [
@@ -46,7 +47,13 @@ describe('VideoPreviewService progress', () => {
         'for a in "$@"; do out="$a"; done',
         'case "$out" in *.jpg) printf x > "$out"; exit 0;; esac',
         'printf "frame=1\\nout_time_us=2500000\\nprogress=continue\\n"',
-        'sleep 0.6',
+        // At most 100 × 0.05 s, so a failed test leaves no process behind; without the gate this is an error.
+        'i=0',
+        `while [ ! -e "${gate}" ]; do`,
+        '  i=$((i + 1))',
+        '  [ "$i" -gt 100 ] && exit 1',
+        '  sleep 0.05',
+        'done',
         'printf x > "$out"',
         'printf "out_time_us=10000000\\nprogress=end\\n"',
         'exit 0',
@@ -82,7 +89,7 @@ describe('VideoPreviewService progress', () => {
     });
 
     let seen: number | undefined;
-    for (let i = 0; i < 40 && seen === undefined; i++) {
+    for (let i = 0; i < 100 && seen === undefined; i++) {
       const info = await service.resolveStatus(asset);
       expect(info.status).toBe('processing');
       if (info.progress !== undefined && info.progress > 0) seen = info.progress;
@@ -90,6 +97,7 @@ describe('VideoPreviewService progress', () => {
     }
     expect(seen).toBe(25);
     expect(service.getProgress('a1')).toBe(25);
+    writeFileSync(gate, '');
 
     let final = await service.resolveStatus(asset);
     for (let i = 0; i < 60 && final.status === 'processing'; i++) {

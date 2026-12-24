@@ -1251,20 +1251,58 @@ describe('Zoom der Zeitleiste', () => {
     expect(button('Herauszoomen')).toBeDisabled();
   });
 
+  const longClip = (dauer: number): Timeline => ({
+    version: 1,
+    clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer, einpassung: 'füllen' }],
+  });
+  const fittedWidth = (viewDuration: number, zoom: number) => {
+    const el = document.createElement('div');
+    el.style.width = timelineContentWidth(viewDuration, zoom);
+    return el.style.width;
+  };
+  const zoomLevel = () => screen.getByTestId('timeline-zoom-level').textContent;
+
   it.each([
-    [30, '1×'],
-    [60, '1×'],
-    [120, '0,5×'],
-  ])('passt mit „Einpassen“ einen %i-s-Beitrag auf %s ein', async (dauer, level) => {
+    [30, 60, 1, '1×'],
+    [60, 60, 1, '1×'],
+    [120, 125, 60 / 125, '0,48×'],
+    [240, 245, 60 / 245, '0,24×'],
+  ])('passt mit „Einpassen“ einen %i-s-Beitrag vollständig ein', async (dauer, viewDuration, zoom, level) => {
     const user = userEvent.setup();
-    const timeline: Timeline = {
-      version: 1,
-      clips: [{ id: 'c1', assetId: 'a1', bereich: 1, projektion: 'monitor', start: 0, dauer, einpassung: 'füllen' }],
-    };
-    render(<TimelineEditor timeline={timeline} assets={[asset('a1')]} bezelPx={99} />);
+    render(<TimelineEditor timeline={longClip(dauer)} assets={[asset('a1')]} bezelPx={99} />);
     await user.click(button('Hineinzoomen'));
     await user.click(button('Einpassen'));
-    expect(screen.getByTestId('timeline-zoom-level').textContent).toBe(level);
+    expect(zoomLevel()).toBe(level);
+    expect(grid().style.width).toBe(fittedWidth(viewDuration, zoom));
+  });
+
+  it.each([120, 240])('kommt nach dem Einpassen eines %i-s-Beitrags mit + sauber auf 0,5× zurück', async (dauer) => {
+    const user = userEvent.setup();
+    render(<TimelineEditor timeline={longClip(dauer)} assets={[asset('a1')]} bezelPx={99} />);
+    await user.click(button('Einpassen'));
+    expect(button('Herauszoomen')).toBeDisabled();
+
+    await user.click(button('Hineinzoomen'));
+    expect(zoomLevel()).toBe('0,5×');
+    expect(button('Herauszoomen')).toBeDisabled();
+
+    await user.click(button('Hineinzoomen'));
+    expect(zoomLevel()).toBe('1×');
+    await user.click(button('Herauszoomen'));
+    expect(zoomLevel()).toBe('0,5×');
+  });
+
+  it('zoomt per Mausrad nach dem Einpassen weder kleiner noch sprunghaft auf 0,5×', async () => {
+    const user = userEvent.setup();
+    render(<TimelineEditor timeline={longClip(240)} assets={[asset('a1')]} bezelPx={99} />);
+    await user.click(button('Einpassen'));
+    const scroller = grid().parentElement!;
+
+    fireEvent.wheel(scroller, { deltaY: 50, ctrlKey: true });
+    expect(zoomLevel()).toBe('0,24×');
+
+    fireEvent.wheel(scroller, { deltaY: -20, ctrlKey: true });
+    expect(zoomLevel()).toBe('0,27×');
   });
 
   it('zoomt stufenlos mit Strg/Cmd + Mausrad, auch nach Ein- und Ausklappen', async () => {

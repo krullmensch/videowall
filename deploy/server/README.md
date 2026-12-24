@@ -23,7 +23,8 @@ mkdir -p archive && sudo chown 1000:1000 archive   # falls Archiv-Mount genutzt 
 | `HOST_PORT` | nein | `3000` | Nur Compose: Host-Port, der auf Container-Port 3000 zeigt |
 | `PORT` | nein | `3000` | Port im Container |
 | `HOST` | nein | `0.0.0.0` | Bind-Adresse des Servers im Container |
-| `TZ` | nein | `Europe/Berlin` | Zeitzone für Server-Prozesse und Zeitstempel |
+| `TZ` | nein | `Europe/Berlin` (Compose) | Zeitzone des Servers; bestimmt den Tageswechsel der Abspielzeiträume und das Renderfenster (siehe unten) |
+| `TRUST_PROXY` | hinter Proxy | – (aus) | Adresse des Reverse Proxys, dessen `X-Forwarded-For` gilt (siehe [`TRUST_PROXY`](#trust_proxy)) |
 | `DATA_DIR` | nein | `/data/media` | Uploads, Vorschaubilder (Volume `wall-media`) |
 | `DB_PATH` | nein | `/data/db/wall.sqlite` | SQLite-Datei (Volume `wall-db`) |
 | `STATIC_DIR` | nein | `/app/web` | Verzeichnis der gebauten Web-App |
@@ -47,6 +48,10 @@ Das Admin-Passwort wird beim ersten Start mit `INSERT OR IGNORE` in die Datenban
 
 Der `DEVICE_TOKEN` wird nicht in der Datenbank gespeichert, sondern bei jeder Geräte-Anfrage mit dem aktuellen Wert aus der Umgebung verglichen. Derselbe Wert muss auf dem Mac mini als **Geräte-Token** eingetragen sein: im Installer bzw. in den Einstellungen von `Videowand.app` oder als `WALL_DEVICE_TOKEN` in `~/Library/Application Support/wall-worker/worker.env`. Bei einem Wechsel des Tokens den Container mit `docker compose up -d` neu erzeugen (ein bloßes `docker compose restart` liest die `.env` nicht neu ein) und den Wert auf dem Mac anpassen; sonst meldet der Worker HTTP 401.
 
+### `TZ` und der Abspielzeitraum
+
+Abspielzeiträume sind reine Kalendertage. Welcher Tag „heute“ ist, bestimmt der Server in der Zeitzone `TZ`: Ein Beitrag läuft ab 0:00 Uhr des Von-Tags bis zum Ende des Bis-Tags (beide Tage eingeschlossen). Mit einer falschen Zeitzone verschiebt sich dieser Wechsel, bei `TZ=UTC` zum Beispiel auf 1:00 bzw. 2:00 Uhr deutscher Zeit. `docker-compose.yml` setzt ohne Angabe `Europe/Berlin`; wer den Container ohne Compose startet, muss `TZ` selbst setzen.
+
 ## Starten
 
 ```bash
@@ -64,7 +69,36 @@ Für Internetzugriff einen Reverse-Proxy mit TLS (z. B. Caddy, nginx) vorschalte
 - **Header:** Der tus-Server wertet `X-Forwarded-Proto` und `X-Forwarded-Host` aus, um korrekte Upload-URLs zu erzeugen. Der Proxy muss diese Header setzen; `X-Forwarded-For` wie üblich ebenfalls weitergeben.
 - **HTTPS:** Für Instagram Stories muss `PUBLIC_BASE_URL` eine öffentliche `https://`-Adresse dieses Proxys sein.
 
+### `TRUST_PROXY`
+
+Hinter einem Proxy kommen alle Verbindungen von dessen Adresse. Erst mit `TRUST_PROXY` übernimmt der Server die echte Client-IP aus `X-Forwarded-For`. Er braucht sie für die [Anmeldesperre](#anmeldesperre-im-admin-bereich).
+
+| Wert | Wirkung |
+|---|---|
+| leer, `false`, `0` | Aus (Standard): `X-Forwarded-For` wird für die Client-IP ignoriert |
+| IP, CIDR oder Name wie `loopback` | Nur diesen Absendern wird geglaubt; mehrere mit Komma trennen |
+| `true` | Jedem Absender wird geglaubt. **Nicht verwenden:** Ist Port 3000 direkt erreichbar, kann jeder seine IP fälschen und die Anmeldesperre umgehen |
+| Zahl ab `1` (Hop-Anzahl) | Wird abgelehnt, der Server startet nicht. Fastify 5 wertet Hop-Anzahlen nicht mehr aus |
+
+Einzutragen ist die Adresse, die der **Container** sieht. Läuft der Proxy direkt auf dem Docker-Host, ist das meist das Gateway der Docker-Bridge (`172.x.0.1`) und nicht `127.0.0.1`:
+
+```bash
+docker network inspect server_default --format '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+Der Netzwerkname beginnt mit dem Compose-Projektnamen (siehe `docker network ls`). Läuft der Proxy auf einem anderen Rechner, dessen IP eintragen; läuft er als Container im selben Docker-Netz, dessen Subnetz (z. B. `172.18.0.0/16`).
+
+Compose reicht den Wert über `env_file: .env` an den Container weiter. Nach einer Änderung `docker compose up -d` ausführen; `docker compose restart` liest die `.env` nicht neu ein.
+
+### Anmeldesperre im Admin-Bereich
+
+Nach **10 fehlgeschlagenen Anmeldungen innerhalb von 15 Minuten** (gleitendes Fenster) sperrt der Server die IP-Adresse und antwortet mit HTTP 429. Der Header `Retry-After` und die Meldung nennen die Wartezeit. Während der Sperre wird auch das richtige Passwort abgewiesen. Eine erfolgreiche Anmeldung setzt den Zähler der IP zurück. Die Zähler liegen nur im Arbeitsspeicher, ein Neustart des Containers löscht sie.
+
+Ohne `TRUST_PROXY` teilen sich hinter einem Proxy alle Personen eine IP und damit einen Zähler: Zehn Fehlversuche einer einzelnen Person sperren dann den Login für alle.
+
 ## Update
+
+**Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet Beiträge der Warteschlange, die heute nicht laufen (etwa mit einem Von-Datum in der Zukunft), getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht, hält ihre fertigen Videos für verwaist und löscht sie, sobald die Datei älter als die Schonfrist von 10 Minuten ist. Umgekehrt stört es einen neuen Worker nicht, wenn ein älterer Server das Feld noch nicht sendet.
 
 ```bash
 git pull

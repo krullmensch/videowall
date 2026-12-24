@@ -206,7 +206,10 @@ export function isPortraitOnWallCropped(clip: Clip, asset: Asset | undefined): b
 export interface SmartBatchState {
   /** The next wall medium or row of portraits goes here or later. */
   cursor: number;
-  /** Portraits side by side on the first `size` monitors, `used` of them taken by `clipIds`. */
+  /**
+   * Portraits side by side, `size` of them at most. `used` monitors are taken; with `clipIds` they are
+   * read from the timeline instead, because the user may have moved those clips.
+   */
   row: { start: number; used: number; size: number; clipIds?: string[] } | null;
 }
 
@@ -218,6 +221,11 @@ function findRowStart(clips: readonly Clip[], monitors: readonly (1 | 2 | 3)[], 
     if (next === start) return start;
     start = next;
   }
+}
+
+/** Monitors the clips of a row are on right now; a clip on the whole wall takes no place in the row. */
+function rowMonitors(clips: readonly Clip[], clipIds: readonly string[]): Set<ClipBereich> {
+  return new Set(clips.filter((c) => c.bereich !== 'alle' && clipIds.includes(c.id)).map((c) => c.bereich));
 }
 
 /**
@@ -238,14 +246,16 @@ export function placeSmartBatchAsset(
   let row = state.row;
   let clip: Clip;
   if (isPortraitAsset(asset)) {
-    if (!row || row.used >= row.size) {
+    let taken = row?.clipIds && rowMonitors(clips, row.clipIds);
+    if (!row || (taken?.size ?? row.used) >= row.size) {
       const size = Math.max(1, Math.min(MONITORS.length, rowSize));
       const start = findRowStart(clips, MONITORS.slice(0, size), Math.max(dauer, rowDauer), state.cursor);
       row = { start, used: 0, size, clipIds: [] };
+      taken = new Set();
     }
-    const bereich = MONITORS[row.used];
+    const bereich = MONITORS.find((m) => taken && !taken.has(m)) ?? MONITORS[row.used % MONITORS.length];
     clip = buildMobileClip(asset, bereich, findInsertStart(clips, bereich, dauer, row.start), dauer);
-    row = { ...row, used: row.used + 1, clipIds: [...(row.clipIds ?? []), clip.id] };
+    row = { ...row, used: (taken?.size ?? row.used) + 1, clipIds: row.clipIds && [...row.clipIds, clip.id] };
   } else {
     clip = buildWallClip(asset, findInsertStart(clips, 'alle', dauer, state.cursor), dauer);
   }
@@ -277,11 +287,18 @@ export function reconcileSmartBatchState(
   const { row } = state;
   if (!row?.clipIds || row.clipIds.length === 0) return { cursor, row };
   const rowIds = new Set(row.clipIds);
-  const aliveRow = timeline.clips.filter((c) => rowIds.has(c.id));
-  if (aliveRow.length === 0) return { cursor, row: null };
+  // Deleted clips and clips moved to the whole wall have left the row and free their monitor.
+  const inRow = timeline.clips.filter((c) => c.bereich !== 'alle' && rowIds.has(c.id));
+  if (inRow.length === 0) return { cursor, row: null };
+  const clipIds = inRow.map((c) => c.id);
   return {
     cursor,
-    row: { ...row, start: Math.min(...aliveRow.map((c) => c.start)), clipIds: aliveRow.map((c) => c.id) },
+    row: {
+      ...row,
+      start: Math.min(...inRow.map((c) => c.start)),
+      used: rowMonitors(inRow, clipIds).size,
+      clipIds,
+    },
   };
 }
 

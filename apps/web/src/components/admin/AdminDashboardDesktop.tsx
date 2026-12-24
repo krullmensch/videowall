@@ -166,6 +166,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
 
   const [rejectTarget, setRejectTarget] = useState<Beitrag | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  // Bleibt bis zum Schließen gesetzt: `busy` fällt schon vorher ab, und der Toast rendert dazwischen.
+  const [rejecting, setRejecting] = useState(false);
   const [playTarget, setPlayTarget] = useState<Beitrag | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<Beitrag | null>(null);
   const [confirmRerenderOpen, setConfirmRerenderOpen] = useState(false);
@@ -1318,23 +1320,28 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
       <ConfirmDialog
         open={rejectTarget !== null}
         onOpenChange={(open) => {
-          if (!open && !busy) closeReject();
+          if (!open && !busy && !rejecting) closeReject();
         }}
         title="Einreichung ablehnen?"
         description={`„${rejectTarget?.titel ?? ''}“ wird aus dem Eingang entfernt. Die Begründung wird auf der Statusseite des Beitrags angezeigt.`}
         confirmLabel="Ablehnen"
         destructive
-        busy={busy}
+        busy={busy || rejecting}
         confirmDisabled={rejectRemoved || rejectChanged}
         onConfirm={async () => {
           if (!rejectTarget) return;
           // Erst bei Erfolg schließen, damit der getippte Grund bei einem Fehler erhalten bleibt.
-          const ok = await handleReject(
-            rejectTarget.id,
-            rejectReason.trim() || null,
-            rejectTarget.aktualisiertAm,
-          );
-          if (ok) closeReject();
+          setRejecting(true);
+          try {
+            const ok = await handleReject(
+              rejectTarget.id,
+              rejectReason.trim() || null,
+              rejectTarget.aktualisiertAm,
+            );
+            if (ok) closeReject();
+          } finally {
+            setRejecting(false);
+          }
         }}
       >
         {error && (
@@ -1342,7 +1349,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
             {error}
           </p>
         )}
-        {!busy && (rejectRemoved || rejectChanged) && (
+        {!busy && !rejecting && (rejectRemoved || rejectChanged) && (
           <p role="status" className="mt-3 rounded-md border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-200">
             {rejectRemoved
               ? 'Dieser Beitrag ist nicht mehr im Eingang.'

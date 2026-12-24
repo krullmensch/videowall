@@ -15,6 +15,8 @@ export interface AdminMobileEingangProps {
   controller: AdminDashboardController;
 }
 
+type RejectTarget = Pick<Beitrag, 'id' | 'titel' | 'aktualisiertAm'>;
+
 /** Buttons stay locked this long after the sheet moved on, so a double tap cannot hit the next submission. */
 const ADVANCE_COOLDOWN_MS = 800;
 
@@ -70,9 +72,12 @@ function MetaRow({ label, value, mono = false }: { label: string; value: ReactNo
 export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
   // Snapshot of the open submission: survives the dashboard reload that follows an action.
   const [openEntry, setOpenEntry] = useState<BeitragDetailResponse | null>(null);
-  const [rejectOpen, setRejectOpen] = useState(false);
+  // Stand beim Öffnen der Rückfrage: Ein Neuladen währenddessen darf nicht ändern, was abgelehnt wird.
+  const [rejectTarget, setRejectTarget] = useState<RejectTarget | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [advanceCooldown, setAdvanceCooldown] = useState(false);
+  /** Covers the renders between `controller.busy` ending and the sheet moving on. */
+  const [actionPending, setActionPending] = useState(false);
   const [dateOpen, setDateOpen] = useState(false);
 
   const detailOpen = openEntry !== null;
@@ -108,11 +113,12 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
   // Während einer Aktion verschwindet der Beitrag regulär; erst danach ist sein Fehlen eine Meldung wert.
   const stillInEingang =
     openEntry !== null && dashboard.eingang.some((e) => e.beitrag.id === openEntry.beitrag.id);
-  const actionsDisabled = controller.busy || advanceCooldown || !stillInEingang;
+  const busy = controller.busy || actionPending;
+  const actionsDisabled = busy || advanceCooldown || !stillInEingang;
 
   /** Shows an entry (or none) and drops everything that belonged to the previous one. */
   const showEntry = (entry: BeitragDetailResponse | null, cooldown = false) => {
-    setRejectOpen(false);
+    setRejectTarget(null);
     setRejectReason('');
     setDateOpen(false);
     setAdvanceCooldown(cooldown);
@@ -132,10 +138,23 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
     showEntry(next, true);
   };
 
-  const handleApprove = async ({ id, aktualisiertAm }: Beitrag) => {
-    const ok = await controller.handleApprove(id, aktualisiertAm);
+  /** Runs approve/reject and moves on in the same render that ends `actionPending`. */
+  const runAndAdvance = async (id: string, action: () => Promise<boolean>): Promise<boolean> => {
+    setActionPending(true);
+    let ok = false;
+    try {
+      ok = await action();
+    } finally {
+      setActionPending(false);
+    }
     if (ok) advanceAfterAction(id);
+    return ok;
   };
+
+  const handleApprove = ({ id, aktualisiertAm }: Beitrag) =>
+    runAndAdvance(id, () => controller.handleApprove(id, aktualisiertAm));
+
+  const openReject = ({ id, titel, aktualisiertAm }: Beitrag) => setRejectTarget({ id, titel, aktualisiertAm });
 
   return (
     <div className="flex flex-col gap-3">
@@ -192,7 +211,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
               <button
                 type="button"
                 disabled={actionsDisabled}
-                onClick={() => setRejectOpen(true)}
+                onClick={() => openReject(openEntry.beitrag)}
                 className={cn(adminMobileUi.btnDanger, 'min-h-[48px]')}
               >
                 <Xmark className="size-4" aria-hidden="true" />
@@ -219,7 +238,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                 {controller.error}
               </p>
             )}
-            {!stillInEingang && !controller.busy && (
+            {!stillInEingang && !busy && (
               <p role="alert" className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[13px] text-amber-200">
                 Dieser Beitrag ist nicht mehr im Eingang.
               </p>
@@ -253,7 +272,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
               </div>
               <button
                 type="button"
-                disabled={controller.busy}
+                disabled={busy}
                 onClick={() => setDateOpen(true)}
                 className={cn('w-full', adminMobileUi.btnSecondary)}
               >
@@ -266,21 +285,24 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
       </MobileBottomSheet>
 
       <AdminConfirmSheet
-        open={rejectOpen}
-        onOpenChange={setRejectOpen}
+        open={rejectTarget !== null}
+        onOpenChange={(next) => {
+          if (!next) setRejectTarget(null);
+        }}
         title="Einreichung ablehnen"
         description="Der Beitrag wird aus dem Eingang entfernt. Du findest ihn danach unter „Mehr“ bei „Archiv & Abgelehnt“. Die Begründung wird auf der Statusseite des Beitrags angezeigt."
-        detail={openEntry?.beitrag.titel}
+        detail={rejectTarget?.titel}
         confirmLabel="Ablehnen"
         destructive
-        busy={controller.busy}
+        busy={busy}
         onConfirm={async () => {
-          if (!openEntry) return;
-          const { id, aktualisiertAm } = openEntry.beitrag;
-          const ok = await controller.handleReject(id, rejectReason.trim() || null, aktualisiertAm);
-          if (ok) advanceAfterAction(id);
+          if (!rejectTarget) return;
+          const { id, aktualisiertAm } = rejectTarget;
+          const ok = await runAndAdvance(id, () =>
+            controller.handleReject(id, rejectReason.trim() || null, aktualisiertAm),
+          );
           // Fehler und neuer Stand stehen im Sheet darunter; der getippte Grund bleibt für den nächsten Versuch.
-          else setRejectOpen(false);
+          if (!ok) setRejectTarget(null);
         }}
       >
         <div className="flex flex-wrap gap-2" role="group" aria-label="Häufige Gründe">
@@ -291,7 +313,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                 key={preset}
                 type="button"
                 aria-pressed={active}
-                disabled={controller.busy}
+                disabled={busy}
                 onClick={() => setRejectReason(active ? '' : preset)}
                 className={cn(
                   'inline-flex min-h-[40px] items-center rounded-full border px-3.5 text-left text-[13px] font-medium touch-manipulation transition-colors disabled:opacity-40',
@@ -309,7 +331,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
           maxLength={500}
           rows={3}
           value={rejectReason}
-          disabled={controller.busy}
+          disabled={busy}
           onChange={(e) => setRejectReason(e.target.value)}
           className="w-full resize-none rounded-xl border border-white/15 bg-black px-3 py-2.5 text-[16px] text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-white/40 disabled:opacity-50"
         />
@@ -321,7 +343,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
         title="Abspielzeitraum"
         initialVon={openEntry?.beitrag.abspielVon ?? ''}
         initialBis={openEntry?.beitrag.abspielBis ?? ''}
-        busy={controller.busy}
+        busy={busy}
         onSave={async (von, bis) => {
           if (!openEntry) return;
           const id = openEntry.beitrag.id;

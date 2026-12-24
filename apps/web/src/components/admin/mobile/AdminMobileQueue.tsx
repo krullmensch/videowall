@@ -43,7 +43,26 @@ export interface AdminMobileQueueProps {
   controller: AdminDashboardController;
 }
 
-type ConfirmTarget = { kind: 'play' | 'delete'; beitrag: Beitrag };
+type ConfirmKind = 'play' | 'archive' | 'delete';
+type ConfirmTarget = { kind: ConfirmKind; beitrag: Beitrag };
+
+const CONFIRM_TEXT: Record<ConfirmKind, { title: string; description: string; confirmLabel: string }> = {
+  play: {
+    title: 'Jetzt abspielen',
+    description: 'Der Beitrag wird sofort auf der Videowand abgespielt.',
+    confirmLabel: 'Jetzt abspielen',
+  },
+  archive: {
+    title: 'Beitrag archivieren?',
+    description: 'Der Beitrag wird aus der Wiedergabe genommen und ins Archiv verschoben.',
+    confirmLabel: 'Archivieren',
+  },
+  delete: {
+    title: 'Beitrag löschen',
+    description: 'Der Beitrag und seine Medien werden dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.',
+    confirmLabel: 'Löschen',
+  },
+};
 
 function StatusChip({ label, count, dotClass }: { label: string; count: number; dotClass: string }) {
   return (
@@ -226,7 +245,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
       id: 'archive',
       label: 'Archivieren',
       icon: <Archive className="size-4" aria-hidden="true" />,
-      onSelect: () => void controller.handleArchive(b.id),
+      onSelect: () => setConfirmTarget({ kind: 'archive', beitrag: b }),
     });
     items.push({
       id: 'delete',
@@ -551,24 +570,19 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
         onOpenChange={(next) => {
           if (!next) setConfirmTarget(null);
         }}
-        title={confirmTarget?.kind === 'delete' ? 'Beitrag löschen' : 'Jetzt abspielen'}
-        description={
-          confirmTarget?.kind === 'delete'
-            ? 'Der Beitrag und seine Medien werden dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.'
-            : 'Der Beitrag wird sofort auf der Videowand abgespielt.'
-        }
+        {...CONFIRM_TEXT[confirmTarget?.kind ?? 'play']}
         detail={confirmTarget?.beitrag.titel}
-        confirmLabel={confirmTarget?.kind === 'delete' ? 'Löschen' : 'Jetzt abspielen'}
         destructive={confirmTarget?.kind === 'delete'}
         busy={controller.busy}
         onConfirm={async () => {
           if (!confirmTarget) return;
           const { kind, beitrag } = confirmTarget;
-          const ok =
-            kind === 'delete'
-              ? await controller.handleDeleteBeitrag(beitrag.id, beitrag.titel)
-              : await controller.handlePlayNow(beitrag.id);
-          if (ok) setConfirmTarget(null);
+          const run: Record<ConfirmKind, () => Promise<boolean>> = {
+            play: () => controller.handlePlayNow(beitrag.id),
+            archive: () => controller.handleArchive(beitrag.id),
+            delete: () => controller.handleDeleteBeitrag(beitrag.id, beitrag.titel),
+          };
+          if (await run[kind]()) setConfirmTarget(null);
         }}
       />
 

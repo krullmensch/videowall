@@ -526,6 +526,61 @@ describe('AdminDashboardPage (mobile)', () => {
       expect(screen.queryByRole('dialog', { name: 'Einreichung ablehnen' })).toBeNull();
       expect(vi.mocked(api.ablehnen).mock.calls).toEqual([['b-in', null, first.beitrag.aktualisiertAm]]);
     });
+
+    it('lehnt den Stand ab, bei dem die Rückfrage geöffnet wurde, auch wenn dahinter neu geladen wird', async () => {
+      const user = userEvent.setup();
+      const later = '2026-12-09T11:00:00.000Z';
+      renderAdmin();
+      const item = await screen.findByRole('button', { name: /Erster/ });
+
+      // Der Abruf läuft schon, bevor das Sheet weiteres Neuladen aufschiebt.
+      let finishReload!: (data: AdminDashboardResponse) => void;
+      vi.mocked(api.getDashboard).mockImplementationOnce(() => new Promise((resolve) => (finishReload = resolve)));
+      await user.click(screen.getByRole('button', { name: 'Aktualisieren' }));
+      await user.click(item);
+      const sheet = await screen.findByRole('dialog', { name: 'Erster' });
+      await user.click(within(sheet).getByRole('button', { name: 'Ablehnen' }));
+      const confirm = await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+
+      eingang = [{ ...first, beitrag: { ...first.beitrag, titel: 'Erster neu', aktualisiertAm: later } }, second];
+      await act(async () => finishReload({ ...SAMPLE_DASHBOARD, eingang }));
+      await waitFor(() => expect(sheet).toHaveAccessibleName('Erster neu'));
+      expect(within(confirm).getByText('Erster')).toBeInTheDocument();
+
+      await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
+      await waitFor(() => expect(api.ablehnen).toHaveBeenCalledTimes(1));
+      expect(api.ablehnen).toHaveBeenCalledWith('b-in', null, NOW);
+    });
+
+    it.each(['Ablehnen', 'Freigeben'])('%s: beim Weiterschalten blitzt keine Meldung auf', async (action) => {
+      const user = userEvent.setup();
+      renderAdmin();
+      await user.click(await screen.findByRole('button', { name: /Erster/ }));
+      const sheet = await screen.findByRole('dialog', { name: 'Erster' });
+
+      // Jede Änderung am DOM prüfen: `queryByRole` am Ende sähe eine kurz gezeigte Meldung nicht.
+      const alerts: string[] = [];
+      const observer = new MutationObserver((records) => {
+        for (const node of records.flatMap((r) => [...r.addedNodes])) {
+          if (!(node instanceof Element)) continue;
+          for (const el of [node, ...node.querySelectorAll('[role="alert"]')]) {
+            if (el.getAttribute('role') === 'alert') alerts.push(el.textContent ?? '');
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      try {
+        await user.click(within(sheet).getByRole('button', { name: action }));
+        if (action === 'Ablehnen') {
+          const confirm = await screen.findByRole('dialog', { name: 'Einreichung ablehnen' });
+          await user.click(within(confirm).getByRole('button', { name: 'Ablehnen' }));
+        }
+        await waitFor(() => expect(sheet).toHaveAccessibleName('Zweiter'));
+      } finally {
+        observer.disconnect();
+      }
+      expect(alerts).toEqual([]);
+    });
   });
 
   it('hält andere Tabs trotz offener Einreichungen aktuell', async () => {
@@ -738,6 +793,33 @@ describe('AdminDashboardPage (mobile)', () => {
     await user.click(screen.getByRole('button', { name: 'Fertig' }));
     await waitFor(() => expect(api.putQueue).toHaveBeenCalledTimes(1));
     expect(api.putQueue).toHaveBeenCalledWith(['b-q2', 'b-q1'], ['b-q1', 'b-q2']);
+  });
+
+  it('Queue: Archivieren fragt nach, Abbrechen ändert nichts', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.archivieren).mockResolvedValue({} as Awaited<ReturnType<typeof api.archivieren>>);
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+
+    const openConfirm = async () => {
+      await user.click(await screen.findByRole('button', { name: 'Aktionen für Queue-Eins' }));
+      const actions = await screen.findByRole('dialog', { name: 'Queue-Eins' });
+      await user.click(within(actions).getByRole('button', { name: 'Archivieren' }));
+      return screen.findByRole('dialog', { name: 'Beitrag archivieren?' });
+    };
+
+    let confirm = await openConfirm();
+    expect(within(confirm).getByText('Queue-Eins')).toBeInTheDocument();
+    await user.click(within(confirm).getByRole('button', { name: 'Abbrechen' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.archivieren).not.toHaveBeenCalled();
+
+    confirm = await openConfirm();
+    await user.click(within(confirm).getByRole('button', { name: 'Archivieren' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(vi.mocked(api.archivieren).mock.calls).toEqual([['b-q1']]);
+    expect(api.playNow).not.toHaveBeenCalled();
+    expect(api.adminDeleteBeitrag).not.toHaveBeenCalled();
   });
 
   it('Queue: server events during sort mode are flushed exactly once afterwards', async () => {

@@ -67,7 +67,8 @@ Danach `.env` bearbeiten. Die wichtigsten Variablen:
 | `DEVICE_TOKEN` | ja | Geheimes Token für den Mac mini (`/api/device/*`). Erzeugen mit `openssl rand -hex 32`. |
 | `HOST_PORT` | nein | Host-Port, der auf Container-Port 3000 zeigt (Standard `3000`) |
 | `HOST` | nein | Bind-Adresse des Servers im Container (Standard `0.0.0.0`). Muss in der Regel nicht geändert werden. |
-| `TZ` | nein | Zeitzone, Standard `Europe/Berlin`; wirkt auf Zeitstempel, Renderfenster und Logs |
+| `TZ` | nein | Zeitzone, Standard `Europe/Berlin`; bestimmt den Tageswechsel der Abspielzeiträume (Mitternacht in dieser Zeitzone) und wirkt auf Renderfenster und Logs |
+| `TRUST_PROXY` | hinter Proxy | Adresse des Reverse Proxys (IP, CIDR oder Name wie `loopback`), dessen `X-Forwarded-For` der Server für die Anmeldesperre im Admin-Bereich glaubt. Standard: aus. `true` vermeiden, Hop-Anzahlen wie `1` brechen den Serverstart ab (siehe 2.3) |
 | `ARCHIVE_HOST_DIR` | nein | Host-Ordner (lokal oder NAS-Mount), der im Container unter `/archive` liegt; Standard `./archive` |
 | `FILEBROWSER_INDEX_URL`, `FILEBROWSER_INDEX_TOKEN` | nein | Optionaler Webhook, der nach einem Archiv-Export ein Reindexieren anstößt |
 | `PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY` | nur Instagram | Müssen **gemeinsam** gesetzt sein oder gar nicht. Eine Teilkonfiguration bricht den Serverstart ab. |
@@ -97,10 +98,11 @@ Die Web-App ist danach unter `http://<server>:3000/` erreichbar, der Admin-Berei
 
 ### 2.3 Reverse Proxy (TLS)
 
-Für den Betrieb im Netz gehört ein Reverse Proxy mit TLS vor den Container. Dabei sind drei Punkte wichtig:
+Für den Betrieb im Netz gehört ein Reverse Proxy mit TLS vor den Container. Dabei sind vier Punkte wichtig:
 
 - **Upload-Größe:** Eine einzelne Datei darf bis zu **4 GB** groß sein. Das Request-Body-Limit des Proxys für den Upload-Pfad `/api/uploads` muss also mindestens 4 GB betragen oder abgeschaltet sein. tus überträgt in Teilstücken, große Limits schaden trotzdem nicht.
 - **Weitergeleitete Header:** Der tus-Upload-Server wertet `X-Forwarded-Proto` und `X-Forwarded-Host` aus, um korrekte Upload-URLs zu erzeugen. Der Proxy muss diese Header setzen; `X-Forwarded-For` sollte wie üblich ebenfalls weitergegeben werden.
+- **Client-IP für die Anmeldesperre:** Nach 10 Fehlversuchen innerhalb von 15 Minuten sperrt der Server die IP-Adresse für den Admin-Login (HTTP 429). Ohne `TRUST_PROXY` teilen sich hinter dem Proxy alle Personen eine IP, und die Fehlversuche einer Person sperren alle aus. Welche Adresse einzutragen ist, steht in [deploy/server/README.md](../deploy/server/README.md#trust_proxy).
 - **HTTPS für Instagram:** `PUBLIC_BASE_URL` muss eine öffentliche `https://`-Adresse sein, unter der der Proxy erreichbar ist.
 
 ### 2.4 Optional: Instagram Stories
@@ -116,6 +118,10 @@ Weitere Hintergründe zum Stories-Endpunkt: [tools/instagram/README.md](../tools
 
 ### 2.5 Updates
 
+> **Wichtig – Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet Beiträge der Warteschlange, die erst an einem späteren Tag laufen, getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht und löscht ihre fertigen Videos, sobald die Dateien älter als die Schonfrist von 10 Minuten sind.
+
+Den Worker aktualisiert `Videowand.app` unter *Installation / Update* (mit aktivem „git pull“) oder von Hand `deploy/mac/install-worker.sh`. Danach der Server:
+
 ```bash
 git pull
 cd deploy/server
@@ -124,14 +130,14 @@ docker compose up -d --build
 
 Die Docker-Volumes bleiben erhalten, das Datenbankschema wird beim Start automatisch migriert.
 
-#### Laufzeitbalken und Live-Vorschau ausrollen
+#### Früheres Update: Laufzeitbalken und Live-Vorschau
 
-Diese Version braucht alle vier Teile. Reihenfolge: **Server → Worker → Player → Mac-App**.
+Dieser Abschnitt betrifft nur Installationen, die noch aus der Zeit vor Laufzeitbalken und Live-Vorschau stammen. Beide Funktionen brauchen alle vier Teile: Worker, Player, Mac-App und Server. Die damals empfohlene Reihenfolge mit dem Server zuerst gilt nicht mehr; auch hier kommt der Mac mini vor dem Server oder zusammen mit ihm an die Reihe.
 
-1. **Server:** vorher sichern (Abschnitt 2.6), dann wie oben aktualisieren.
-2. **Worker**, **Player** und **Mac-App** auf dem Mac mini: In `Videowand.app` unter *Installation / Update* mit aktivem „git pull“ den Installer durchlaufen lassen und danach „App jetzt neu starten“ wählen. Er erneuert alle drei in einem Durchgang. Von Hand zuerst `deploy/mac/install-worker.sh`, dann `deploy/mac/install-player.sh`, dann die App über den Installer.
+1. **Worker**, **Player** und **Mac-App** auf dem Mac mini: In `Videowand.app` unter *Installation / Update* mit aktivem „git pull“ den Installer durchlaufen lassen und danach „App jetzt neu starten“ wählen. Er erneuert alle drei in einem Durchgang. Von Hand zuerst `deploy/mac/install-worker.sh`, dann `deploy/mac/install-player.sh`, dann die App über den Installer.
+2. **Server:** vorher sichern (Abschnitt 2.6), dann wie oben aktualisieren.
 
-Ein neuer Server arbeitet mit altem Worker und Player weiter; die Admin-Vorschau zeigt dann das Standbild. Fehlt der Schlüssel `laufzeitbalken` in der `playlist.json`, ist der Balken an.
+Solange Worker oder Player noch alt sind, zeigt die Admin-Vorschau das Standbild. Fehlt der Schlüssel `laufzeitbalken` in der `playlist.json`, ist der Balken an.
 
 Nach dem Update prüfen:
 

@@ -112,7 +112,9 @@ export function timelineContentWidth(viewDuration: number, zoom = 1): string {
 const ZOOM_STEPS = [0.5, 1, 1.5, 2, 3, 4];
 const MIN_ZOOM = ZOOM_STEPS[0]!;
 const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1]!;
-const clampZoom = (zoom: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+/** Nur „Einpassen“ darf unter `MIN_ZOOM`, damit auch lange Beiträge ganz sichtbar sind. */
+const MIN_FIT_ZOOM = 0.15;
+const clampZoom = (zoom: number, min = MIN_ZOOM) => Math.max(min, Math.min(MAX_ZOOM, zoom));
 const SHORTCUTS: [string, string][] = [
   ['Leertaste', 'Abspielen / Pause'],
   ['Entf / Backspace', 'Löschen'],
@@ -847,7 +849,8 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const delta = Math.max(-50, Math.min(50, e.deltaY));
-      setZoom((z) => clampZoom(z * Math.exp(-delta * 0.005)));
+      // Ein eingepasster Zoom unter `MIN_ZOOM` springt beim Scrollen nicht hoch.
+      setZoom((z) => clampZoom(z * Math.exp(-delta * 0.005), Math.min(z, MIN_ZOOM)));
     };
     scroller.addEventListener('wheel', onWheel, { passive: false });
     return () => scroller.removeEventListener('wheel', onWheel);
@@ -1609,7 +1612,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
               −
             </button>
             <span data-testid="timeline-zoom-level" className="w-9 text-center font-mono text-[11px] tabular-nums text-zinc-400">
-              {String(Math.round(zoom * 10) / 10).replace('.', ',')}×
+              {String(Number(zoom.toFixed(zoom < MIN_ZOOM ? 2 : 1))).replace('.', ',')}×
             </span>
             <button
               type="button"
@@ -1625,7 +1628,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
               type="button"
               className={cn(ui.ghost, 'h-8 px-2 text-[12px]')}
               title="Gesamte Timeline einpassen"
-              onClick={() => setZoom(clampZoom(TIMELINE_BASE_DURATION / viewDuration))}
+              onClick={() => setZoom(clampZoom(Math.min(1, TIMELINE_BASE_DURATION / viewDuration), MIN_FIT_ZOOM))}
             >
               Einpassen
             </button>
