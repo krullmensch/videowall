@@ -135,9 +135,12 @@ function ChannelCard({
   const badge = connectionBadge(channel);
   const [zoomDraft, setZoomDraft] = useState(String(config.zoomFactor));
 
-  useEffect(() => {
+  // Beim Rendern statt im Effekt abgleichen: Der Effekt lief auch nach dem ersten Rendern und überschrieb frühe Eingaben.
+  const [syncedZoom, setSyncedZoom] = useState(config.zoomFactor);
+  if (syncedZoom !== config.zoomFactor) {
+    setSyncedZoom(config.zoomFactor);
     setZoomDraft(String(config.zoomFactor));
-  }, [config.zoomFactor]);
+  }
 
   const patchConfig = (patch: Partial<CenterBlurQrConfig>) =>
     onUpdate(channel, { presetConfig: { ...config, ...patch } });

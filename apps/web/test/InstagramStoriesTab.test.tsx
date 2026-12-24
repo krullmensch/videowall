@@ -307,6 +307,25 @@ describe('InstagramStoriesTab', () => {
     expect(api.updateInstagramChannel).not.toHaveBeenCalled();
   });
 
+  it('behält eine Zoom-Eingabe, die direkt nach dem ersten Rendern kommt', async () => {
+    // Im selben Moment tippen, in dem das Feld im DOM erscheint: vor den passiven Effekten von React.
+    const typed = new Promise<HTMLInputElement>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const input = document.querySelector<HTMLInputElement>('input[type="number"][max="3.5"]');
+        if (!input) return;
+        observer.disconnect();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '3.1');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        resolve(input);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    setup();
+    const input = await typed;
+    await channelCard('digital_hsbi');
+    expect(input).toHaveValue(3.1);
+  });
+
   it('zeigt die 3-Monitor-Mini-Vorschau passend zu den Optionen', async () => {
     const user = userEvent.setup();
     setup();
