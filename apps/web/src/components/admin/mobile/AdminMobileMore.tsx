@@ -10,6 +10,7 @@ import type { Beitrag } from '@videowand/shared';
 import { ControlSlider, Download, Refresh, RotateCameraLeft, RotateCameraRight, Trash, Undo, WarningTriangle } from 'iconoir-react';
 import { cn } from '../../../lib/ui';
 import { ProgressBarSwitch } from '../ProgressBarSwitch';
+import { RenderWindowSwitch } from '../RenderWindowSwitch';
 import { CalibrationPanel } from '../../CalibrationPanel';
 import { AdminActionSheet, AdminConfirmSheet, type AdminActionSheetItem } from './AdminMobileSheets';
 import { adminMobileUi } from './adminMobileUi';
@@ -390,7 +391,39 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
 
           <ProgressBarSwitch controller={controller} />
 
-          <Disclosure open={extendedOpen} onToggle={setExtendedOpen} title="Erweitert (FPS, Render-Fenster, Archivpfad)">
+          <RenderWindowSwitch controller={controller} />
+          {view.fenster.aktiv && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={adminMobileUi.sectionLabel}>Renderfenster Start</span>
+                <input
+                  type="time"
+                  value={renderStart}
+                  disabled={busy}
+                  onChange={(e) => {
+                    markSettingsDirty();
+                    setRenderStart(e.target.value);
+                  }}
+                  className={adminMobileUi.input}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={adminMobileUi.sectionLabel}>Renderfenster Ende</span>
+                <input
+                  type="time"
+                  value={renderEnde}
+                  disabled={busy}
+                  onChange={(e) => {
+                    markSettingsDirty();
+                    setRenderEnde(e.target.value);
+                  }}
+                  className={adminMobileUi.input}
+                />
+              </label>
+            </div>
+          )}
+
+          <Disclosure open={extendedOpen} onToggle={setExtendedOpen} title="Erweitert (FPS, Archivpfad)">
             <label className="flex flex-col gap-1.5">
               <span className={adminMobileUi.sectionLabel}>Bildrate (FPS)</span>
               <input
@@ -411,34 +444,6 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
                 Hinweis: Geänderte FPS plant alle freigegebenen Beiträge zum erneuten Rendern ein.
               </span>
             </label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1.5">
-                <span className={adminMobileUi.sectionLabel}>Render-Fenster Start</span>
-                <input
-                  type="time"
-                  value={renderStart}
-                  disabled={busy}
-                  onChange={(e) => {
-                    markSettingsDirty();
-                    setRenderStart(e.target.value);
-                  }}
-                  className={adminMobileUi.input}
-                />
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className={adminMobileUi.sectionLabel}>Render-Fenster Ende</span>
-                <input
-                  type="time"
-                  value={renderEnde}
-                  disabled={busy}
-                  onChange={(e) => {
-                    markSettingsDirty();
-                    setRenderEnde(e.target.value);
-                  }}
-                  className={adminMobileUi.input}
-                />
-              </label>
-            </div>
             <div className="flex flex-col gap-1">
               <span className={adminMobileUi.sectionLabel}>Archiv-Zielordner</span>
               <div className={cn(adminMobileUi.cardInner, 'font-mono text-[13px] text-zinc-400')}>
@@ -639,7 +644,7 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
           if (!open) setDeleteTarget(null);
         }}
         title={deleteTarget ? `„${deleteTarget.titel}“ löschen?` : 'Beitrag löschen?'}
-        description="Der Beitrag wird samt Medien aus Warteschlange, Render-Liste und Speicher gelöscht."
+        description="Der Beitrag wird samt Medien aus Wiedergabe, Render-Liste und Speicher gelöscht."
         confirmLabel="Endgültig löschen"
         destructive
         busy={busy}

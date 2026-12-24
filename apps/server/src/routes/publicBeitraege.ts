@@ -203,12 +203,15 @@ export function registerPublicBeitraege(app: FastifyInstance, ctx: AppContext): 
     const state = await ctx.videoPreviews.resolvePreview(asset);
     if (state.status === 'processing') {
       const progress = ctx.videoPreviews.getProgress(asset.id);
+      const phase = ctx.videoPreviews.getPhase(asset.id);
+      reply.header('X-Preview-Phase', phase);
       if (progress !== undefined) reply.header('X-Preview-Progress', String(progress));
       return reply
         .code(202)
         .header('Cache-Control', 'no-store')
-        .send(request.method === 'HEAD' ? undefined : { status: 'processing', ...(progress !== undefined ? { progress } : {}) });
+        .send(request.method === 'HEAD' ? undefined : { status: 'processing', phase, ...(progress !== undefined ? { progress } : {}) });
     }
+    reply.header('X-Preview-Status', state.status);
     const path = state.status === 'failed' ? state.fallbackPath : state.path;
     const mimeType = state.status === 'failed' ? state.fallbackMimeType : state.mimeType;
     return streamFileWithRange(path, mimeType, request, reply, {

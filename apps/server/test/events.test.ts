@@ -108,7 +108,7 @@ describe('server events', () => {
   it('summarizes queued and failed render jobs', async () => {
     const url = '/api/device/render-jobs/summary';
     expect((await t.app.inject({ method: 'GET', url })).statusCode).toBe(401);
-    t.app.ctx.einstellungen.update({ renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    t.app.ctx.einstellungen.update({ renderFensterAktiv: true, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
     const approved = (titel: string, renderStatus: 'geplant' | 'laeuft' | 'fehler' | 'fertig'): string => {
       current = new Date(current.getTime() + 1000);
       const id = submitted(titel);
@@ -130,10 +130,14 @@ describe('server events', () => {
     }).story;
 
     const body = (await t.app.inject({ method: 'GET', url, headers: auth })).json();
-    expect(body).toMatchObject({ renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    expect(body).toMatchObject({ renderFensterAktiv: true, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
     expect(body.queued.map((j: { id: string }) => j.id)).toEqual([running, story.id, urgent, oldest]);
     expect(body.queued[1]).toMatchObject({ jobType: 'instagram_story', title: '@hsbi', status: 'geplant' });
     expect(body.failed).toMatchObject([{ id: broken, title: 'kaputt', status: 'fehler' }]);
+
+    t.app.ctx.einstellungen.update({ renderFensterAktiv: false });
+    expect((await t.app.inject({ method: 'GET', url, headers: auth })).json())
+      .toMatchObject({ renderFensterAktiv: false, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
   });
 });
 

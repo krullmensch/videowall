@@ -31,6 +31,10 @@ export function registerAdminEinstellungen(app: FastifyInstance, ctx: AppContext
       }
       patch.drehungProMonitor = d as Einstellungen['drehungProMonitor'];
     }
+    if (body.renderFensterAktiv !== undefined) {
+      if (typeof body.renderFensterAktiv !== 'boolean') return bad('renderFensterAktiv muss ein Boolean sein.');
+      patch.renderFensterAktiv = body.renderFensterAktiv;
+    }
     for (const key of ['renderFensterStart', 'renderFensterEnde'] as const) {
       if (body[key] !== undefined) {
         if (typeof body[key] !== 'string' || !TIME.test(body[key] as string)) return bad(`${key} muss HH:MM sein.`);

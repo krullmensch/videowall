@@ -10,8 +10,8 @@ import {
   FastArrowUp,
   MoreHoriz,
   NavArrowRight,
+  Pause,
   Play,
-  PlaylistPlus,
   PlaylistPlay,
   Refresh,
   Sort,
@@ -20,6 +20,7 @@ import {
 } from 'iconoir-react';
 import { KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { RenderProgress } from '../RenderProgress';
 import { SortableQueueList } from '../SortableQueueList';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import {
@@ -27,8 +28,11 @@ import {
   abspielBadgeText,
   deriveDashboardView,
   formatClock,
+  inaktivHinweis,
   pipelineStatus,
+  renderAction,
   renderPlanText,
+  type RenderFenster,
 } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { adminMobileUi } from './adminMobileUi';
@@ -74,26 +78,27 @@ function StatusChip({ label, count, dotClass }: { label: string; count: number; 
   );
 }
 
-/** Pipeline badge + render plan + ETA + Abspielzeitraum for one Beitrag. */
+/** Pipeline badge + render plan, progress and error + ETA + Abspielzeitraum for one Beitrag. */
 function PipelineMeta({
   beitrag,
   isLive,
   isNotfall,
   startMs,
-  fensterStart,
-  fensterEnde,
+  fenster,
   inaktivText,
+  hinweis,
 }: {
   beitrag: Beitrag;
   isLive: boolean;
   isNotfall: boolean;
   startMs: number | undefined;
-  fensterStart: string;
-  fensterEnde: string;
+  fenster: RenderFenster;
   inaktivText?: string | null;
+  /** Why the Beitrag is inactive. */
+  hinweis?: string;
 }) {
   const info = pipelineStatus(beitrag);
-  const plan = renderPlanText(beitrag, fensterStart, fensterEnde);
+  const plan = renderPlanText(beitrag, fenster);
   const zeitraum = formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis);
   return (
     <>
@@ -121,22 +126,39 @@ function PipelineMeta({
           </span>
         )}
       </div>
-      {(plan || zeitraum || startMs !== undefined) && (
-        <div className="flex flex-col gap-0.5 text-[11px] text-zinc-500">
+      {(plan || zeitraum || hinweis || startMs !== undefined) && (
+        <div className="flex flex-col gap-0.5 text-[12px] text-zinc-400">
           {plan && <span>Render: {plan}</span>}
           {startMs !== undefined && !isLive && (
             <span className="font-mono tabular-nums">frühestens {formatClock(startMs)} Uhr</span>
           )}
           {zeitraum && <span>Abspielzeitraum: {zeitraum}</span>}
+          {hinweis && <span>{hinweis}</span>}
         </div>
       )}
+      {beitrag.renderStatus === 'fehler' && beitrag.renderFehler && (
+        <p className="break-words text-[12px] text-red-400">{beitrag.renderFehler}</p>
+      )}
+      <RenderProgress beitrag={beitrag} />
     </>
   );
 }
 
+/** Heading of the groups „Aktiv“ and „Inaktiv“; the icon tells them apart without colour. */
+function GroupTitle({ aktiv, count }: { aktiv: boolean; count: number }) {
+  const Icon = aktiv ? Play : Pause;
+  return (
+    <span className={cn('flex min-w-0 items-center gap-2 text-[15px] font-semibold', aktiv ? 'text-emerald-200' : 'text-zinc-300')}>
+      <Icon className={cn('size-4 shrink-0', aktiv ? 'text-emerald-400' : 'text-zinc-400')} aria-hidden="true" />
+      <span>{aktiv ? 'Aktiv' : 'Inaktiv'}</span>
+      <span className="font-mono text-[12px] font-normal tabular-nums">{count}</span>
+    </span>
+  );
+}
+
 /**
- * „Queue“ tab: render status overview, drag-free sort mode (batched `putQueue`), per-item
- * action sheet and the collapsible “Noch nicht in der Wiedergabe” section.
+ * „Beiträge“ tab: render status overview and the groups „Aktiv“ (in playback order, with a drag-free sort
+ * mode and one batched `putQueue`) and „Inaktiv“ (collapsible), plus the per-item action sheet.
  */
 export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   const [sorting, setSorting] = useState(false);
@@ -147,8 +169,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   const [dateTarget, setDateTarget] = useState<Beitrag | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
   const [rerenderAllOpen, setRerenderAllOpen] = useState(false);
-  // `null` = follow the default (expanded only when the queue is empty).
-  const [notInQueueOpen, setNotInQueueOpen] = useState<boolean | null>(null);
+  const [notInQueueOpen, setNotInQueueOpen] = useState(true);
 
   const sortSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -172,7 +193,6 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   const view = deriveDashboardView(dashboard);
   const queueItems = view.queueItems;
   const notfallId = dashboard.einstellungen.notfallBeitragId;
-  const notInQueueExpanded = notInQueueOpen ?? queueItems.length === 0;
 
   /** Drops an older error first, so the sheet does not open with a stale message. */
   const openConfirm = (target: ConfirmTarget) => {
@@ -214,10 +234,11 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
 
   const buildActions = (b: Beitrag, inQueue: boolean): AdminActionSheetItem[] => {
     const items: AdminActionSheetItem[] = [];
-    if (b.renderStatus !== 'fertig' && b.renderStatus !== 'laeuft') {
+    const render = renderAction(b, view.fenster, view.allBeitraege);
+    if (render && !render.disabled) {
       items.push({
         id: 'render',
-        label: b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern',
+        label: render.label,
         icon: <Refresh className="size-4" aria-hidden="true" />,
         onSelect: () => void controller.handleSofortRendern(b.id),
       });
@@ -243,7 +264,8 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
     if (inQueue) {
       items.push({
         id: 'remove',
-        label: 'Aus Warteschlange entfernen',
+        label: 'Deaktivieren',
+        icon: <Pause className="size-4" aria-hidden="true" />,
         onSelect: () => void controller.handleRemoveFromQueue(b.id),
       });
     }
@@ -263,29 +285,14 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
     return items;
   };
 
-  const canSofortRendern = (b: Beitrag) => b.renderStatus !== 'fertig' && b.renderStatus !== 'laeuft';
-  const sofortRendernLabel = (b: Beitrag) => (b.renderStatus === 'fehler' ? 'Erneut versuchen' : 'Sofort rendern');
-
   return (
     <div className="flex flex-col gap-3">
       {/* Header */}
       <div className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="flex min-w-0 items-center gap-2 text-[15px] font-semibold text-zinc-100">
-            <PlaylistPlay className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-            <span className="truncate">Warteschlange</span>
-            <span className="font-mono text-[12px] font-normal tabular-nums text-zinc-500">{queueItems.length}</span>
-          </h2>
-          <button
-            type="button"
-            disabled={controller.busy || sorting || queueItems.length <= 1}
-            onClick={enterSort}
-            className={adminMobileUi.btnSecondary}
-          >
-            <Sort className="size-4" aria-hidden="true" />
-            <span>Sortieren</span>
-          </button>
-        </div>
+        <h2 className="flex min-w-0 items-center gap-2 text-[15px] font-semibold text-zinc-100">
+          <PlaylistPlay className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+          <span className="truncate">Render-Status</span>
+        </h2>
 
         <div className="flex flex-wrap gap-1.5">
           <StatusChip label="Wird gerendert" count={view.wirdGerendertCount} dotClass="bg-sky-400" />
@@ -310,7 +317,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
 
       {sorting ? (
         <>
-          <p className="text-[12px] leading-snug text-zinc-500">
+          <p className="text-[12px] leading-snug text-zinc-400">
             Reihenfolge am Griff ziehen oder mit den Pfeilen anpassen. Gespeichert wird erst mit „Fertig“.
           </p>
           <SortableQueueList
@@ -318,7 +325,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
             sensors={sortSensors}
             isDisabled={() => controller.busy}
             onReorder={setDraftOrder}
-            label="Wiedergabe-Reihenfolge"
+            label="Aktive Beiträge in Wiedergabe-Reihenfolge"
             getLabel={(id) => queueItems.find((q) => q.beitrag.id === id)?.beitrag.titel ?? 'Beitrag'}
             className="flex flex-col gap-2.5"
             itemClassName={cn(adminMobileUi.card, 'flex flex-col gap-2')}
@@ -340,7 +347,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       {index + 1}.
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
+                      <p className="line-clamp-2 break-words text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
                       <p className="truncate text-[12px] text-zinc-400">
                         {b.einreicherName} · <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
                       </p>
@@ -408,139 +415,166 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
         </>
       ) : (
         <>
-          {queueItems.length === 0 ? (
-            <p className="rounded-2xl border border-dashed border-white/10 px-4 py-6 text-center text-[13px] text-zinc-500">
-              Die Warteschlange ist leer. Fertig gerenderte Beiträge erscheinen hier automatisch.
-            </p>
-          ) : (
-            <ol className="flex flex-col gap-2.5" aria-label="Wiedergabe-Reihenfolge">
-              {queueItems.map(({ beitrag: b }, index) => (
-                <li key={b.id} className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
-                  <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 w-7 shrink-0 font-mono text-[13px] font-semibold tabular-nums text-zinc-400">
-                      #{index + 1}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
-                      <p className="truncate text-[12px] text-zinc-400">
-                        Von {b.einreicherName} ·{' '}
-                        <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
-                      </p>
-                    </div>
-                  </div>
-
-                  <PipelineMeta
-                    beitrag={b}
-                    isLive={view.jetztLaufend.currentPlayingId === b.id}
-                    isNotfall={notfallId === b.id}
-                    startMs={view.etaById.get(b.id)}
-                    fensterStart={view.fensterStart}
-                    fensterEnde={view.fensterEnde}
-                    inaktivText={abspielBadgeText(b, view.abspielStatusById.get(b.id))}
-                  />
-
-                  <div className="flex items-center gap-2">
-                    {b.renderStatus === 'fertig' && (
-                      <button
-                        type="button"
-                        disabled={controller.busy || view.abspielStatusById.get(b.id) !== 'aktiv'}
-                        title={view.abspielStatusById.get(b.id) !== 'aktiv' ? ABSPIEL_INACTIVE_HINT : undefined}
-                        onClick={() => openConfirm({ kind: 'play', beitrag: b })}
-                        className={cn('flex-1', adminMobileUi.btnSecondary)}
-                      >
-                        <Play className="size-4" aria-hidden="true" />
-                        <span>Jetzt abspielen</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={`Aktionen für ${b.titel}`}
-                      title="Weitere Aktionen"
-                      onClick={() => setActionTarget(b)}
-                      className={cn(adminMobileUi.btnIcon, 'ml-auto')}
-                    >
-                      <MoreHoriz className="size-5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          )}
-
-          {view.notInQueue.length > 0 && (
-            <section className="flex flex-col gap-2">
+          <section
+            aria-labelledby="mobile-aktiv"
+            className="flex flex-col gap-2.5 rounded-2xl border border-emerald-400/30 bg-emerald-400/[0.06] p-2"
+          >
+            <div className="flex items-center justify-between gap-2 pl-1.5">
+              <div className="min-w-0">
+                <h2 id="mobile-aktiv">
+                  <GroupTitle aktiv count={queueItems.length} />
+                </h2>
+                <p className="text-[12px] text-zinc-400">Läuft in dieser Reihenfolge.</p>
+              </div>
               <button
                 type="button"
-                aria-expanded={notInQueueExpanded}
-                onClick={() => setNotInQueueOpen(!notInQueueExpanded)}
-                className="flex min-h-[44px] w-full touch-manipulation items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#09090b] px-3.5 text-left transition-colors active:bg-white/[0.06]"
+                disabled={controller.busy || queueItems.length <= 1}
+                onClick={enterSort}
+                className={cn('shrink-0', adminMobileUi.btnSecondary)}
               >
-                <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-zinc-200">
-                  <NavArrowRight
-                    className={cn('size-4 shrink-0 text-zinc-400 transition-transform', notInQueueExpanded && 'rotate-90')}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">Noch nicht in der Wiedergabe</span>
-                  <span className="font-mono text-[11px] tabular-nums text-zinc-500">{view.notInQueue.length}</span>
-                </span>
+                <Sort className="size-4" aria-hidden="true" />
+                <span>Sortieren</span>
               </button>
-
-              {notInQueueExpanded && (
-                <ul className="flex flex-col gap-2.5" aria-label="Noch nicht in der Wiedergabe">
-                  {view.notInQueue.map((b) => (
-                    <li key={b.id} className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
-                      <div className="min-w-0">
-                        <p className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
+            </div>
+            {queueItems.length === 0 ? (
+              <p className="rounded-2xl border border-dashed border-white/10 px-4 py-6 text-center text-[13px] text-zinc-400">
+                Kein aktiver Beitrag. Freigegebene Beiträge werden nach dem Rendern automatisch aktiv.
+              </p>
+            ) : (
+              <ol className="flex flex-col gap-2.5" aria-label="Aktive Beiträge in Wiedergabe-Reihenfolge">
+                {queueItems.map(({ beitrag: b }, index) => (
+                  <li key={b.id} className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
+                    <div className="flex items-start gap-2.5">
+                      <span className="mt-0.5 w-7 shrink-0 font-mono text-[13px] font-semibold tabular-nums text-zinc-400">
+                        #{index + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 break-words text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
                         <p className="truncate text-[12px] text-zinc-400">
                           Von {b.einreicherName} ·{' '}
                           <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
                         </p>
                       </div>
+                    </div>
 
-                      <PipelineMeta
-                        beitrag={b}
-                        isLive={false}
-                        isNotfall={notfallId === b.id}
-                        startMs={undefined}
-                        fensterStart={view.fensterStart}
-                        fensterEnde={view.fensterEnde}
-                      />
+                    <PipelineMeta
+                      beitrag={b}
+                      isLive={view.jetztLaufend.currentPlayingId === b.id}
+                      isNotfall={notfallId === b.id}
+                      startMs={view.etaById.get(b.id)}
+                      fenster={view.fenster}
+                      inaktivText={abspielBadgeText(b, view.abspielStatusById.get(b.id))}
+                    />
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {b.renderStatus === 'fertig' && (
-                          <button
-                            type="button"
-                            disabled={controller.busy}
-                            onClick={() => void controller.handleAddToQueue(b.id)}
-                            className={adminMobileUi.btnPrimary}
-                          >
-                            <PlaylistPlus className="size-4" aria-hidden="true" />
-                            <span>In Warteschlange</span>
-                          </button>
-                        )}
-                        {canSofortRendern(b) && (
-                          <button
-                            type="button"
-                            disabled={controller.busy}
-                            onClick={() => void controller.handleSofortRendern(b.id)}
-                            className={adminMobileUi.btnSecondary}
-                          >
-                            <Refresh className="size-4" aria-hidden="true" />
-                            <span>{sofortRendernLabel(b)}</span>
-                          </button>
-                        )}
+                    <div className="flex items-center gap-2">
+                      {b.renderStatus === 'fertig' && (
                         <button
                           type="button"
-                          aria-label={`Aktionen für ${b.titel}`}
-                          title="Weitere Aktionen"
-                          onClick={() => setActionTarget(b)}
-                          className={cn(adminMobileUi.btnIcon, 'ml-auto')}
+                          disabled={controller.busy || view.abspielStatusById.get(b.id) !== 'aktiv'}
+                          title={view.abspielStatusById.get(b.id) !== 'aktiv' ? ABSPIEL_INACTIVE_HINT : undefined}
+                          onClick={() => openConfirm({ kind: 'play', beitrag: b })}
+                          className={cn('flex-1', adminMobileUi.btnSecondary)}
                         >
-                          <MoreHoriz className="size-5" aria-hidden="true" />
+                          <Play className="size-4" aria-hidden="true" />
+                          <span>Jetzt abspielen</span>
                         </button>
-                      </div>
-                    </li>
-                  ))}
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Aktionen für ${b.titel}`}
+                        title="Weitere Aktionen"
+                        onClick={() => setActionTarget(b)}
+                        className={cn(adminMobileUi.btnIcon, 'ml-auto')}
+                      >
+                        <MoreHoriz className="size-5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
+
+          {view.notInQueue.length > 0 && (
+            <section
+              aria-labelledby="mobile-inaktiv"
+              className="mt-1 flex flex-col gap-2 rounded-2xl border border-dashed border-white/15 p-2"
+            >
+              <h2 id="mobile-inaktiv">
+                <button
+                  type="button"
+                  aria-expanded={notInQueueOpen}
+                  onClick={() => setNotInQueueOpen(!notInQueueOpen)}
+                  className="flex min-h-[44px] w-full touch-manipulation items-center justify-between gap-2 rounded-xl px-1.5 text-left transition-colors active:bg-white/[0.06]"
+                >
+                  <GroupTitle aktiv={false} count={view.notInQueue.length} />
+                  <NavArrowRight
+                    className={cn('size-4 shrink-0 text-zinc-400 transition-transform', notInQueueOpen && 'rotate-90')}
+                    aria-hidden="true"
+                  />
+                </button>
+              </h2>
+
+              {notInQueueOpen && (
+                <ul className="flex flex-col gap-2.5" aria-label="Inaktive Beiträge">
+                  {view.notInQueue.map((b) => {
+                    const render = renderAction(b, view.fenster, view.allBeitraege);
+                    return (
+                      <li key={b.id} className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
+                        <div className="min-w-0">
+                          <p className="line-clamp-2 break-words text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
+                          <p className="truncate text-[12px] text-zinc-400">
+                            Von {b.einreicherName} ·{' '}
+                            <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
+                          </p>
+                        </div>
+
+                        <PipelineMeta
+                          beitrag={b}
+                          isLive={false}
+                          isNotfall={notfallId === b.id}
+                          startMs={undefined}
+                          fenster={view.fenster}
+                          hinweis={inaktivHinweis(b)}
+                        />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {b.renderStatus === 'fertig' && (
+                            <button
+                              type="button"
+                              aria-label={`${b.titel} aktivieren`}
+                              disabled={controller.busy}
+                              onClick={() => void controller.handleAddToQueue(b.id)}
+                              className={adminMobileUi.btnPrimary}
+                            >
+                              <Play className="size-4" aria-hidden="true" />
+                              <span>Aktivieren</span>
+                            </button>
+                          )}
+                          {render && (
+                            <button
+                              type="button"
+                              disabled={controller.busy || render.disabled}
+                              onClick={() => void controller.handleSofortRendern(b.id)}
+                              className={adminMobileUi.btnSecondary}
+                            >
+                              <Refresh className="size-4" aria-hidden="true" />
+                              <span>{render.label}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Aktionen für ${b.titel}`}
+                            title="Weitere Aktionen"
+                            onClick={() => setActionTarget(b)}
+                            className={cn(adminMobileUi.btnIcon, 'ml-auto')}
+                          >
+                            <MoreHoriz className="size-5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>

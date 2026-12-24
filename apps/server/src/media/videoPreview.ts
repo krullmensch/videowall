@@ -14,7 +14,22 @@ export interface VideoStreamMeta {
   rotation?: number;
   formatName?: string;
   ext: string;
+  /** Average bitrate of the whole file; missing when size or duration is unknown. */
+  bitrate?: number;
 }
+
+/**
+ * Above this, the original is too heavy to stream to a browser: seeking and playing stall on ordinary connections.
+ * Camera originals usually have 15-50 Mbit/s, clips from messengers and exports for the web stay below.
+ */
+const MAX_DIRECT_BITRATE = 12_000_000;
+
+function averageBitrate(asset: Pick<Asset, 'groesseBytes' | 'dauer'>): number | undefined {
+  return asset.dauer && asset.dauer > 0 ? (asset.groesseBytes * 8) / asset.dauer : undefined;
+}
+
+const isStreamableBitrate = (meta: VideoStreamMeta): boolean =>
+  meta.bitrate === undefined || meta.bitrate <= MAX_DIRECT_BITRATE;
 
 export type PreviewState =
   | { status: 'direct'; path: string; mimeType: string }
@@ -27,7 +42,11 @@ export interface PreviewStatusInfo {
   status: PreviewState['status'];
   /** 0-100 while `processing` and the encode has started with a known duration; absent otherwise (e.g. queued). */
   progress?: number;
+  /** Only while `processing`: still waiting for an earlier encode, or being encoded right now. */
+  phase?: PreviewPhase;
 }
+
+export type PreviewPhase = 'queued' | 'converting';
 
 /**
  * Parse one chunk of `ffmpeg -progress` key=value output and return the latest encoded position in seconds,
@@ -75,6 +94,7 @@ interface FfprobeOutput {
 /** True only when the uploaded container and H.264 stream play reliably across Firefox, Safari, and Chrome. */
 export function isDirectBrowserSafe(meta: VideoStreamMeta): boolean {
   return (
+    isStreamableBitrate(meta) &&
     (meta.ext === '.mp4' || meta.ext === '.m4v') &&
     meta.codecName === 'h264' &&
     (meta.pixFmt === 'yuv420p' || meta.pixFmt === 'yuvj420p') &&
@@ -85,6 +105,7 @@ export function isDirectBrowserSafe(meta: VideoStreamMeta): boolean {
 /** True when the video bitstream is already 8-bit 4:2:0 H.264 without rotation and can be remuxed into MP4 without re-encoding. */
 export function isFastRemuxable(meta: VideoStreamMeta): boolean {
   return (
+    isStreamableBitrate(meta) &&
     meta.codecName === 'h264' &&
     (meta.pixFmt === 'yuv420p' || meta.pixFmt === 'yuvj420p') &&
     (meta.rotation ?? 0) === 0
@@ -118,6 +139,7 @@ export class VideoPreviewService {
 
   private queue: Array<{ asset: Asset; meta: VideoStreamMeta }> = [];
   private running = false;
+  private encodingId: string | null = null;
   private closed = false;
   private seq = 0;
 
@@ -139,6 +161,7 @@ export class VideoPreviewService {
       rotation: probed.rotation,
       formatName: probed.formatName,
       ext: extname(asset.originalName || asset.pfad).toLowerCase(),
+      bitrate: averageBitrate(asset),
     };
     if (isDirectBrowserSafe(meta)) {
       this.directPass.add(asset.id);
@@ -173,7 +196,7 @@ export class VideoPreviewService {
 
     let meta: VideoStreamMeta;
     try {
-      meta = await this.probeMeta(sourcePath, asset.originalName);
+      meta = { ...(await this.probeMeta(sourcePath, asset.originalName)), bitrate: averageBitrate(asset) };
     } catch {
       this.failed.add(asset.id);
       return { status: 'failed', fallbackPath: sourcePath, fallbackMimeType: asset.mimeType };
@@ -200,7 +223,12 @@ export class VideoPreviewService {
     const state = await this.resolvePreview(asset);
     if (state.status !== 'processing') return { status: state.status };
     const progress = this.progress.get(asset.id);
-    return progress === undefined ? { status: 'processing' } : { status: 'processing', progress };
+    return { status: 'processing', phase: this.getPhase(asset.id), ...(progress === undefined ? {} : { progress }) };
+  }
+
+  /** Whether an asset in `processing` is being encoded or still waiting in the queue. */
+  getPhase(assetId: string): PreviewPhase {
+    return this.encodingId === assetId ? 'converting' : 'queued';
   }
 
   /** Current encode progress (0-99) for an asset whose proxy is being generated, if known. */
@@ -397,9 +425,11 @@ export class VideoPreviewService {
     try {
       while (!this.closed && this.queue.length > 0) {
         const next = this.queue.shift()!;
+        this.encodingId = next.asset.id;
         try {
           await this.generateProxy(next.asset, next.meta);
         } finally {
+          this.encodingId = null;
           this.inFlight.delete(next.asset.id);
           this.progress.delete(next.asset.id);
         }
@@ -482,6 +512,11 @@ export class VideoPreviewService {
           'ultrafast',
           '-crf',
           '24',
+          // Caps detailed footage at a rate that still seeks and plays smoothly on a phone connection.
+          '-maxrate',
+          '4M',
+          '-bufsize',
+          '8M',
           '-profile:v',
           'main',
           '-pix_fmt',

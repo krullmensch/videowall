@@ -222,7 +222,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
       .filter((b) => b.renderStatus === 'geplant')
       .sort((a, b) => a.erstelltAm.localeCompare(b.erstelltAm));
     let pick = planned.find((b) => b.sofortRendern);
-    if (!pick && isWithinRenderWindow(ctx.now(), e.renderFensterStart, e.renderFensterEnde)) pick = planned[0];
+    if (!pick && (!e.renderFensterAktiv || isWithinRenderWindow(ctx.now(), e.renderFensterStart, e.renderFensterEnde))) pick = planned[0];
     if (!pick) return reply.code(204).send();
     const response: DeviceRenderJobResponse = {
       job: { jobType: 'beitrag', beitragId: pick.id, titel: pick.titel, einreicherName: pick.einreicherName, timeline: pick.timeline, assets: pick.assets, bezelPx: e.bezelPx, fps: e.fps },
@@ -233,7 +233,10 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
   app.get('/api/device/render-jobs/summary', { preHandler }, async (): Promise<DeviceRenderJobsSummaryResponse> => {
     refreshRenderState(ctx);
     const e = ctx.einstellungen.get();
-    return { renderFensterStart: e.renderFensterStart, renderFensterEnde: e.renderFensterEnde, ...summarizeRenderJobs(ctx) };
+    return {
+      renderFensterAktiv: e.renderFensterAktiv, renderFensterStart: e.renderFensterStart, renderFensterEnde: e.renderFensterEnde,
+      ...summarizeRenderJobs(ctx),
+    };
   });
 
   const notifyBeitrag = (beitragId: string): void => {

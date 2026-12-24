@@ -29,8 +29,8 @@ export function AdminMobileWallPreview({ bezelPx, timeline, assets, className }:
   const canvasHandleRef = useRef<WallPreviewCanvasHandle | null>(null);
   const totalDuration = computeTimelineDuration(timeline);
   const clock = usePlaybackClock(totalDuration, {
-    onBeforePlay: () => {
-      void canvasHandleRef.current?.unlockPlayback();
+    onBeforePlay: (startTime) => {
+      void canvasHandleRef.current?.unlockPlayback(startTime);
     },
   });
   const currentTime = useClockTime(clock);
@@ -39,13 +39,15 @@ export function AdminMobileWallPreview({ bezelPx, timeline, assets, className }:
   const [focus, setFocus] = useState<1 | 2 | 3 | 'all'>('all');
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const rafRef = useRef<number | null>(null);
+  const pendingSeekRef = useRef(0);
 
-  // rAF-throttled writes: the slider may fire change events faster than 60 fps.
+  // rAF-throttled writes: the slider may fire change events faster than 60 fps. The last value of a frame wins.
   const handleSeek = (value: number) => {
+    pendingSeekRef.current = value;
     if (rafRef.current !== null) return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      clock.seek(value);
+      clock.seek(pendingSeekRef.current);
     });
   };
 
@@ -79,7 +81,7 @@ export function AdminMobileWallPreview({ bezelPx, timeline, assets, className }:
               aria-pressed={active}
               onClick={() => setFocus(opt.value)}
               className={cn(
-                'min-h-[40px] rounded-full border px-3 text-[12px] font-medium touch-manipulation transition-colors',
+                'min-h-[44px] min-w-[44px] rounded-full border px-3 text-[12px] font-medium touch-manipulation transition-colors',
                 active ? adminMobileUi.pillActive : adminMobileUi.pillInactive,
               )}
             >

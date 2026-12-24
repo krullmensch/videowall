@@ -121,6 +121,21 @@ describe('WorkerStatusStore progress, history and summary', () => {
     store.recordJobSummary({ ...summary });
     expect(readStatus()).toMatchObject({ renderWindow: { start: '02:00', end: '05:00' }, updatedAt: new Date(0).toISOString() });
   });
+
+  it('drops the render window and marks planned contributions as immediate while the server has it off', () => {
+    const store = new WorkerStatusStore(mediaDir);
+    const job = (id: string, status: 'geplant' | 'laeuft') => ({ id, jobType: 'beitrag' as const, title: id, status, sofortRendern: false });
+    const summary = {
+      renderFensterStart: '02:00', renderFensterEnde: '05:00', failed: [],
+      queued: [job('b1', 'laeuft'), { id: 's1', jobType: 'instagram_story' as const, title: 's1', status: 'geplant' as const }, job('b2', 'geplant')],
+    };
+    store.recordJobSummary({ ...summary, renderFensterAktiv: false });
+    expect(readStatus().renderWindow).toBeNull();
+    expect(readStatus().queuedJobs).toEqual([summary.queued[0], summary.queued[1], { ...summary.queued[2], sofortRendern: true }]);
+
+    store.recordJobSummary({ ...summary, renderFensterAktiv: true });
+    expect(readStatus()).toMatchObject({ renderWindow: { start: '02:00', end: '05:00' }, queuedJobs: summary.queued });
+  });
 });
 
 describe('WorkerStatusStore restart', () => {

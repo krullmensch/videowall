@@ -46,6 +46,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
     getInstagramOverview: vi.fn(),
     blockInstagramStory: vi.fn(),
     unblockInstagramStory: vi.fn(),
+    getAssetPreviewStatus: vi.fn(),
   };
 });
 
@@ -167,6 +168,7 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
     bezelPx: 99,
     fps: 30,
     notfallBeitragId: null,
+    renderFensterAktiv: true,
     renderFensterStart: '23:00',
     renderFensterEnde: '05:00',
     archivZiel: '/Volumes/Archiv',
@@ -214,6 +216,7 @@ describe('AdminDashboardPage (mobile)', () => {
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
     vi.mocked(api.getDashboard).mockResolvedValue(SAMPLE_DASHBOARD);
     vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
+    vi.mocked(api.getAssetPreviewStatus).mockResolvedValue({ status: 'ready' });
     vi.mocked(api.freigeben).mockResolvedValue({});
     vi.mocked(api.ablehnen).mockResolvedValue({});
     vi.mocked(api.wiederherstellen).mockResolvedValue({ beitrag: SAMPLE_DASHBOARD.eingang[0]!.beitrag });
@@ -233,7 +236,7 @@ describe('AdminDashboardPage (mobile)', () => {
     const { container } = renderAdmin();
 
     expect(await screen.findByRole('navigation', { name: 'Admin-Bereiche' })).toBeInTheDocument();
-    for (const label of ['Live', 'Eingang', 'Queue', 'Stories', 'Mehr']) {
+    for (const label of ['Live', 'Eingang', 'Beiträge', 'Stories', 'Mehr']) {
       expect(bottomTab(label)).toBeInTheDocument();
     }
     await waitFor(() => expect(container.querySelector('header')).toBeNull());
@@ -633,12 +636,12 @@ describe('AdminDashboardPage (mobile)', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Mehr' }));
     await user.click(screen.getByRole('button', { name: /Erweitert/ }));
-    fireEvent.change(screen.getByLabelText('Render-Fenster Start'), { target: { value: '22:00' } });
+    fireEvent.change(screen.getByLabelText('Renderfenster Start'), { target: { value: '22:00' } });
     saved = { ...saved, bezelPx: 40, fps: 25 };
     // Einmal ohne und einmal mit bereits geladenem neuen Stand.
     for (const start of ['22:00', '21:00']) {
       vi.mocked(api.updateAdminEinstellungen).mockClear();
-      fireEvent.change(screen.getByLabelText('Render-Fenster Start'), { target: { value: start } });
+      fireEvent.change(screen.getByLabelText('Renderfenster Start'), { target: { value: start } });
       if (start === '21:00') {
         saved = { ...saved, bezelPx: 50, fps: 24 };
         await user.click(screen.getByRole('button', { name: 'Aktualisieren' }));
@@ -658,13 +661,84 @@ describe('AdminDashboardPage (mobile)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
   });
 
-  it('Queue: aufgeschobene Änderungen zeigen ein Banner, das von Hand aktualisiert', async () => {
+  it('Mehr: schaltet das Renderfenster sofort um und zeigt die Zeiten nur, solange es an ist', async () => {
+    const user = userEvent.setup();
+    let saved = { ...SAMPLE_DASHBOARD.einstellungen, renderFensterAktiv: false };
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...EMPTY_EINGANG, einstellungen: saved }));
+    vi.mocked(api.updateAdminEinstellungen).mockImplementation(async (payload) => {
+      saved = { ...saved, ...payload };
+      return saved;
+    });
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Mehr' }));
+    const toggle = screen.getByRole('switch', { name: 'Renderfenster' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByLabelText('Renderfenster Start')).toBeNull();
+
+    await user.click(toggle);
+    expect(await screen.findByLabelText('Renderfenster Start')).toHaveValue('23:00');
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0]![0]).toMatchObject({ renderFensterAktiv: true });
+
+    // Eine getippte, nicht gespeicherte Zeit bleibt nach dem Ausschalten nicht als versteckter Entwurf zurück.
+    fireEvent.change(screen.getByLabelText('Renderfenster Ende'), { target: { value: '09:00' } });
+    await user.click(toggle);
+    await waitFor(() => expect(screen.queryByLabelText('Renderfenster Ende')).toBeNull());
+    expect(saved).toMatchObject({ renderFensterAktiv: false, renderFensterEnde: '05:00' });
+    await user.click(bottomTab('Live'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Live' })).toBeInTheDocument();
+  });
+
+  it('Beiträge: trennt „Aktiv“ und „Inaktiv“, erklärt jeden Zustand und zeigt den Render-Fortschritt', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.removeFromQueue).mockResolvedValue({});
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...EMPTY_EINGANG,
+      einstellungen: { ...SAMPLE_DASHBOARD.einstellungen, renderFensterAktiv: false },
+      renderListe: [
+        queueBeitrag1,
+        queueBeitrag2,
+        makeBeitrag({ id: 'r-run', titel: 'Laufender', renderStatus: 'laeuft', renderFortschritt: 41.6 }),
+        makeBeitrag({ id: 'r-plan', titel: 'Geplanter', renderStatus: 'geplant' }),
+        makeBeitrag({ id: 'r-bad', titel: 'Defekter', renderStatus: 'fehler', renderFehler: 'ffmpeg exit 1' }),
+        makeBeitrag({ id: 'r-ok', titel: 'Fertiger', renderStatus: 'fertig' }),
+      ],
+    });
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
+
+    const aktiv = screen.getByRole('region', { name: /^Aktiv\s*2$/ });
+    const inaktiv = screen.getByRole('region', { name: /^Inaktiv\s*4$/ });
+    expect(within(aktiv).getAllByRole('listitem')).toHaveLength(2);
+    const row = (titel: string) => within(within(inaktiv).getByText(titel).closest('li')!);
+    const bar = row('Laufender').getByRole('progressbar', { name: 'Render-Fortschritt von Laufender' });
+    expect(bar).toHaveAttribute('aria-valuenow', '42');
+    expect(bar.parentElement).toHaveClass('w-full');
+    expect(row('Laufender').getByText('42 %')).toBeInTheDocument();
+    expect(row('Geplanter').getByText('Render: Wartet auf Rendern')).toBeInTheDocument();
+    expect(row('Geplanter').getByText('Wird nach dem Rendern automatisch aktiv.')).toBeInTheDocument();
+    expect(row('Geplanter').queryByRole('button', { name: /Sofort rendern|Vorziehen|aktivieren/ })).toBeNull();
+    expect(row('Defekter').getByText('ffmpeg exit 1')).toBeInTheDocument();
+    expect(row('Defekter').getByRole('button', { name: 'Erneut versuchen' })).toBeEnabled();
+    expect(screen.queryByText(/Warteschlange/)).toBeNull();
+
+    await user.click(row('Fertiger').getByRole('button', { name: 'Fertiger aktivieren' }));
+    await waitFor(() => expect(api.putQueue).toHaveBeenCalledWith(['b-q1', 'b-q2', 'r-ok']));
+    await user.click(await screen.findByRole('button', { name: 'Aktionen für Queue-Eins' }));
+    await user.click(await screen.findByRole('button', { name: 'Deaktivieren' }));
+    await waitFor(() => expect(api.removeFromQueue).toHaveBeenCalledWith('b-q1'));
+
+    await user.click(within(inaktiv).getByRole('button', { name: /^Inaktiv/ }));
+    expect(screen.queryByText('Fertiger')).toBeNull();
+  });
+
+  it('Beiträge: aufgeschobene Änderungen zeigen ein Banner, das von Hand aktualisiert', async () => {
     FakeEventSource.instances = [];
     vi.stubGlobal('EventSource', FakeEventSource);
     try {
       const user = userEvent.setup();
       renderAdmin();
-      await user.click(await screen.findByRole('button', { name: 'Queue' }));
+      await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
       await user.click(await screen.findByRole('button', { name: 'Sortieren' }));
       vi.mocked(api.getDashboard).mockClear();
       expect(screen.queryByRole('status', { name: 'Neue Änderungen verfügbar' })).toBeNull();
@@ -751,7 +825,7 @@ describe('AdminDashboardPage (mobile)', () => {
     await waitFor(() => expect(saved.bezelPx).toBe(80));
   });
 
-  it('Queue: inaktive Beiträge haben Badge, keine ETA und kein „Jetzt abspielen“', async () => {
+  it('Beiträge: inaktive Beiträge haben Badge, keine ETA und kein „Jetzt abspielen“', async () => {
     const user = userEvent.setup();
     vi.mocked(api.getDashboard).mockResolvedValue({
       ...SAMPLE_DASHBOARD,
@@ -766,19 +840,19 @@ describe('AdminDashboardPage (mobile)', () => {
     });
     renderAdmin();
 
-    await user.click(await screen.findByRole('button', { name: 'Queue' }));
-    const list = await screen.findByRole('list', { name: 'Wiedergabe-Reihenfolge' });
+    await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
+    const list = await screen.findByRole('list', { name: 'Aktive Beiträge in Wiedergabe-Reihenfolge' });
     const row = within(list).getByText('Queue-Zwei').closest('li')!;
     expect(row).toHaveTextContent('Startet am 01.03.2099');
     expect(row).not.toHaveTextContent('frühestens');
     expect(within(row).getByRole('button', { name: 'Jetzt abspielen' })).toBeDisabled();
   });
 
-  it('Queue: play-now is confirmed and sort mode commits a single putQueue', async () => {
+  it('Beiträge: play-now is confirmed and sort mode commits a single putQueue', async () => {
     const user = userEvent.setup();
     renderAdmin();
 
-    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+    await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
     const playButtons = await screen.findAllByRole('button', { name: 'Jetzt abspielen' });
     await user.click(playButtons[0]);
     expect(api.playNow).not.toHaveBeenCalled();
@@ -795,11 +869,11 @@ describe('AdminDashboardPage (mobile)', () => {
     expect(api.putQueue).toHaveBeenCalledWith(['b-q2', 'b-q1'], ['b-q1', 'b-q2']);
   });
 
-  it('Queue: Archivieren fragt nach, Abbrechen ändert nichts', async () => {
+  it('Beiträge: Archivieren fragt nach, Abbrechen ändert nichts', async () => {
     const user = userEvent.setup();
     vi.mocked(api.archivieren).mockResolvedValue({} as Awaited<ReturnType<typeof api.archivieren>>);
     renderAdmin();
-    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+    await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
 
     const openConfirm = async () => {
       await user.click(await screen.findByRole('button', { name: 'Aktionen für Queue-Eins' }));
@@ -826,11 +900,11 @@ describe('AdminDashboardPage (mobile)', () => {
     { kind: 'play', title: 'Jetzt abspielen', confirm: 'Jetzt abspielen', call: () => vi.mocked(api.playNow) },
     { kind: 'archive', title: 'Beitrag archivieren?', confirm: 'Archivieren', call: () => vi.mocked(api.archivieren) },
     { kind: 'delete', title: 'Beitrag löschen', confirm: 'Löschen', call: () => vi.mocked(api.adminDeleteBeitrag) },
-  ])('Queue: Fehler bei $confirm steht im Bestätigungs-Sheet und ist beim nächsten Öffnen weg', async (action) => {
+  ])('Beiträge: Fehler bei $confirm steht im Bestätigungs-Sheet und ist beim nächsten Öffnen weg', async (action) => {
     const user = userEvent.setup();
     action.call().mockReset().mockRejectedValueOnce(new api.ApiError(500, 'Aktion ging schief.'));
     renderAdmin();
-    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+    await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
 
     const openConfirm = async () => {
       if (action.kind === 'play') {
@@ -855,14 +929,14 @@ describe('AdminDashboardPage (mobile)', () => {
     expect(within(sheet).queryByRole('alert')).toBeNull();
   });
 
-  it('Queue: server events during sort mode are flushed exactly once afterwards', async () => {
+  it('Beiträge: server events during sort mode are flushed exactly once afterwards', async () => {
     FakeEventSource.instances = [];
     vi.stubGlobal('EventSource', FakeEventSource);
     const pause = () => act(() => new Promise<void>((r) => setTimeout(r, 200)));
     try {
       const user = userEvent.setup();
       renderAdmin();
-      await user.click(await screen.findByRole('button', { name: 'Queue' }));
+      await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
       await user.click(await screen.findByRole('button', { name: 'Sortieren' }));
       vi.mocked(api.getDashboard).mockClear();
       act(() => FakeEventSource.for('/api/admin/events').update({ scope: 'dashboard' }));
@@ -876,12 +950,12 @@ describe('AdminDashboardPage (mobile)', () => {
     }
   });
 
-  it('Queue: dragging the grip reorders the draft, saved on „Fertig“ and rolled back on error', async () => {
+  it('Beiträge: dragging the grip reorders the draft, saved on „Fertig“ and rolled back on error', async () => {
     const user = userEvent.setup();
     vi.mocked(api.putQueue).mockRejectedValue(new api.ApiError(500, 'Speichern ging schief.'));
     renderAdmin();
 
-    await user.click(await screen.findByRole('button', { name: 'Queue' }));
+    await user.click(await screen.findByRole('button', { name: 'Beiträge' }));
     await user.click(await screen.findByRole('button', { name: 'Sortieren' }));
     const grips = screen.getAllByRole('button', { name: / verschieben$/ });
     const before = grips.map((g) => g.getAttribute('aria-label'));
@@ -906,7 +980,7 @@ describe('AdminDashboardPage (mobile)', () => {
     const banner = await screen.findByRole('status', { name: 'Testbild aktiv' });
     expect(banner).toHaveTextContent('Testbild aktiv');
 
-    await user.click(bottomTab('Queue'));
+    await user.click(bottomTab('Beiträge'));
     expect(screen.getByRole('status', { name: 'Testbild aktiv' })).toBeInTheDocument();
     await user.click(bottomTab('Mehr'));
     const bannerOnMehr = screen.getByRole('status', { name: 'Testbild aktiv' });
@@ -1006,9 +1080,9 @@ describe('AdminDashboardPage (mobile)', () => {
 
     // Zurück zu Mehr: Entwurf wurde verworfen, kein erneuter Hinweis.
     await user.click(bottomTab('Mehr'));
-    await user.click(bottomTab('Queue'));
+    await user.click(bottomTab('Beiträge'));
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('heading', { level: 1, name: 'Queue' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Beiträge' })).toBeInTheDocument();
   });
 });
 

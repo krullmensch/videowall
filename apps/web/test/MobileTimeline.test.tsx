@@ -330,6 +330,197 @@ describe('MobileTimeline', () => {
     vi.useRealTimers();
   });
 
+  describe('Play after a touch scrub', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const playButton = () => screen.getByRole('button', { name: 'Abspielen' });
+
+    function scrubSetup(overrides: Partial<MobileTimelineProps> = {}) {
+      const utils = setup(overrides);
+      Object.defineProperty(utils.scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+      const scrollTo = (x: number) => {
+        utils.scroller.scrollLeft = x;
+        fireEvent.scroll(utils.scroller);
+      };
+      /** Played to 1 s and stopped there, then flicked to 2 s; the finger is up again. */
+      const flick = () => {
+        act(() => clock.seek(1));
+        fireEvent.touchStart(utils.scroller);
+        scrollTo(60);
+        fireEvent.touchEnd(utils.scroller, { touches: [] });
+        scrollTo(80);
+      };
+      return { ...utils, scrollTo, flick };
+    }
+
+    it('follows momentum that goes on after a gap longer than the settle time', () => {
+      const { scroller, scrollTo, flick } = scrubSetup();
+      flick();
+      act(() => vi.advanceTimersByTime(300)); // main thread was busy: no scroll event for 300 ms
+      scrollTo(240);
+      scrollTo(320);
+      act(() => vi.advanceTimersByTime(300));
+      expect(clock.getTime()).toBe(8);
+
+      fireEvent.click(playButton());
+      expect(clock.getTime()).toBe(8);
+      act(() => vi.advanceTimersByTime(500));
+      expect(clock.getTime()).toBeGreaterThan(8.3);
+      expect(clock.getTime()).toBeLessThan(8.7);
+      expect(scroller.scrollLeft).toBeCloseTo(clock.getTime() * 40, 0);
+    });
+
+    it.each([
+      ['the play button', () => fireEvent.click(playButton())],
+      ['the wall stage', () => act(() => clock.togglePlay())],
+    ])('starts at the time under the playhead when %s is tapped before the scroll was handled', (_name, tapPlay) => {
+      const primedAt: number[] = [];
+      clock.setOnBeforePlay(() => primedAt.push(clock.getTime()));
+      const { scroller, flick } = scrubSetup();
+      flick();
+      scroller.scrollLeft = 200; // already on screen, scroll event still pending
+      tapPlay();
+      expect(clock.getPlaying()).toBe(true);
+      expect(primedAt).toEqual([5]);
+      expect(clock.getTime()).toBe(5);
+    });
+
+    it('momentum left over after Play neither moves nor pauses the clock', () => {
+      const { scroller, scrollTo, flick } = scrubSetup();
+      flick();
+      fireEvent.click(playButton());
+      expect(scroller.style.overflowX).toBe('hidden'); // stops the native deceleration
+      for (const x of [120, 200, 320]) {
+        scrollTo(x);
+        act(() => vi.advanceTimersByTime(20));
+      }
+      act(() => vi.advanceTimersByTime(400));
+      expect(scroller.style.overflowX).toBe('');
+      expect(clock.getPlaying()).toBe(true);
+      expect(clock.getTime()).toBeGreaterThan(2.2);
+      expect(clock.getTime()).toBeLessThan(2.6);
+      expect(scroller.scrollLeft).toBeCloseTo(clock.getTime() * 40, 0);
+    });
+
+    it('a seek from elsewhere during momentum wins over the scroll position', () => {
+      const { scroller, scrollTo, flick } = scrubSetup();
+      flick();
+      act(() => clock.seek(10.01));
+      expect(scroller.scrollLeft).toBeCloseTo(400.4);
+      scrollTo(500);
+      act(() => vi.advanceTimersByTime(300));
+      scroller.scrollLeft = 400; // browsers may round the position
+      fireEvent.click(playButton());
+      expect(clock.getTime()).toBe(10.01);
+    });
+
+    it('follows a seek from elsewhere within the settle time of a mere tap', () => {
+      const { scroller } = scrubSetup();
+      fireEvent.touchStart(scroller);
+      fireEvent.touchEnd(scroller, { touches: [] });
+      act(() => clock.seek(10));
+      expect(scroller.scrollLeft).toBe(400);
+      fireEvent.click(playButton());
+      expect(clock.getTime()).toBe(10);
+    });
+
+    it('readOnly: Play leaves the clock alone', () => {
+      const { scroller } = scrubSetup({ readOnly: true });
+      fireEvent.touchStart(scroller);
+      scroller.scrollLeft = 200;
+      act(() => clock.togglePlay());
+      expect(clock.getTime()).toBe(0);
+    });
+  });
+
+  it('scrolls to a seek beyond the old end once the longer timeline is rendered', () => {
+    const { scroller, props, rerender } = setup();
+    let left = 0;
+    Object.defineProperty(scroller, 'scrollLeft', {
+      configurable: true,
+      get: () => left,
+      set: (x: number) => (left = Math.min(x, parseFloat((scroller.firstElementChild as HTMLElement).style.width))),
+    });
+    act(() => {
+      clock.setTotal(20);
+      clock.seek(16);
+    });
+    expect(scroller.scrollLeft).toBe(520);
+    const added: Clip = { ...clipA, id: 'd', start: 16, dauer: 4 };
+    rerender(<MobileTimeline {...props} timeline={{ version: 1, clips: [...timeline.clips, added] }} />);
+    expect(scroller.scrollLeft).toBe(640);
+  });
+
+  describe('loop markers', () => {
+    const markers = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('[data-testid="clip-loop-marker"]'));
+    const badges = (el: HTMLElement) =>
+      Array.from(el.querySelectorAll<HTMLElement>('[data-testid="clip-loop-badge"]')).map((b) => b.textContent);
+    const withVideo = (dauer: number, asset: Asset = video) => ({
+      timeline: { version: 1, clips: [{ ...clipB, dauer }] } as Timeline,
+      assets: [image, asset],
+    });
+
+    it('marks every loop start of a stretched video, none on other clips', () => {
+      const plain = setup();
+      expect(screen.queryAllByTestId('clip-loop-marker')).toHaveLength(0);
+      plain.unmount();
+
+      const { clipEl } = setup(withVideo(12));
+      expect(markers(clipEl('b')).map((m) => m.style.left)).toEqual(['200px', '400px']);
+      expect(badges(clipEl('b'))).toEqual(['×2', '×3']);
+    });
+
+    it('appears and moves live while the clip is being trimmed', () => {
+      function Harness() {
+        const [current, setCurrent] = useState<Timeline>({ version: 1, clips: [clipB] });
+        return (
+          <MobileTimeline
+            timeline={current}
+            assets={[video]}
+            clock={clock}
+            selectedClipId="b"
+            onSelectClip={vi.fn()}
+            onMoveClip={vi.fn()}
+            onDeleteClip={vi.fn()}
+            onTrimImage={(id, edge, t) => setCurrent((tl) => trimClipsTogether(tl, [id], video, edge, t))}
+          />
+        );
+      }
+      const { container } = render(<Harness />);
+      const el = container.querySelector('[data-clip-id="b"]') as HTMLElement;
+      fire(screen.getByRole('button', { name: 'Ende trimmen' }), 'pointerDown', { clientX: 200, clientY: 100 });
+      expect(markers(el)).toHaveLength(0);
+      // 0.4 s into the loop there is no room after the line: the badge sits before it.
+      fire(window, 'pointerMove', { clientX: 216, clientY: 100 });
+      expect(markers(el)).toHaveLength(1);
+      expect(badges(el)).toEqual(['×2']);
+      expect(screen.getByTestId('clip-loop-badge').className).toContain('right-full');
+      fire(window, 'pointerMove', { clientX: 420, clientY: 100 });
+      expect(markers(el)).toHaveLength(2);
+      fire(window, 'pointerMove', { clientX: 190, clientY: 100 });
+      expect(markers(el)).toHaveLength(0);
+      fire(window, 'pointerUp', { clientX: 190, clientY: 100 });
+    });
+
+    it('stays readable at low zoom: fewer badges, thinned-out lines, first loop start always marked', () => {
+      const short = { ...video, dauer: 0.5 } as Asset;
+      const { clipEl } = setup(withVideo(6, short));
+      fireEvent.click(screen.getByRole('button', { name: 'Herauszoomen' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Herauszoomen' }));
+      // 5 px per loop at 10 px/s: every second line is left out.
+      const lefts = markers(clipEl('b')).map((m) => parseFloat(m.style.left));
+      expect(lefts.slice(0, 3)).toEqual([5, 15, 25]);
+      expect(badges(clipEl('b'))).toEqual([]);
+    });
+  });
+
   it('dropping a clip back where it was does not report a move', () => {
     const { props } = setup({ selectedClipId: 'a' });
     fire(grip(), 'pointerDown', { clientX: 100, clientY: 100 });

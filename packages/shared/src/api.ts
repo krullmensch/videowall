@@ -126,6 +126,7 @@ export interface UpdateEinstellungenRequest {
   bezelPx?: number;
   fps?: number;
   notfallBeitragId?: string | null;
+  renderFensterAktiv?: boolean;
   renderFensterStart?: string;
   renderFensterEnde?: string;
   archivZiel?: string;
@@ -187,6 +188,8 @@ export interface DeviceRenderJobSummaryItem {
 }
 
 export interface DeviceRenderJobsSummaryResponse {
+  /** Missing on older servers, which always apply the window; treat as enabled. */
+  renderFensterAktiv?: boolean;
   renderFensterStart: string;
   renderFensterEnde: string;
   queued: DeviceRenderJobSummaryItem[];

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Asset } from '@videowand/shared';
 import { MediaStorage } from '../src/media/storage.js';
-import { parseProgressSeconds, progressPercent, VideoPreviewService } from '../src/media/videoPreview.js';
+import { isDirectBrowserSafe, isFastRemuxable, parseProgressSeconds, progressPercent, VideoPreviewService } from '../src/media/videoPreview.js';
 
 describe('ffmpeg progress parsing', () => {
   it('reads the latest out_time_us / out_time_ms value in seconds', () => {
@@ -19,6 +19,18 @@ describe('ffmpeg progress parsing', () => {
     expect(progressPercent(20, 10)).toBe(99);
     expect(progressPercent(1, undefined)).toBeUndefined();
     expect(progressPercent(1, 0)).toBeUndefined();
+  });
+});
+
+describe('bitrate limit for originals', () => {
+  const meta = { codecName: 'h264', pixFmt: 'yuv420p', rotation: 0, ext: '.mp4' };
+
+  it('streams or remuxes originals only up to 12 Mbit/s, unknown bitrates included', () => {
+    for (const check of [isDirectBrowserSafe, isFastRemuxable]) {
+      expect(check(meta)).toBe(true);
+      expect(check({ ...meta, bitrate: 12_000_000 })).toBe(true);
+      expect(check({ ...meta, bitrate: 17_000_000 })).toBe(false);
+    }
   });
 });
 
@@ -92,6 +104,7 @@ describe('VideoPreviewService progress', () => {
     for (let i = 0; i < 100 && seen === undefined; i++) {
       const info = await service.resolveStatus(asset);
       expect(info.status).toBe('processing');
+      expect(info.phase).toBe('converting');
       if (info.progress !== undefined && info.progress > 0) seen = info.progress;
       else await new Promise((r) => setTimeout(r, 25));
     }

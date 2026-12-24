@@ -152,7 +152,7 @@ describe('instagram device routes', () => {
   });
 
   it('prioritizes story render jobs over regular sofortRendern and night-window jobs', async () => {
-    t.app.ctx.einstellungen.update({ renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    t.app.ctx.einstellungen.update({ renderFensterAktiv: true, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
     const urgent = freigegebenerBeitrag(true);
     const story = seedStory();
     const c = channel();
@@ -186,8 +186,16 @@ describe('instagram device routes', () => {
     expect(next.json().job).toMatchObject({ jobType: 'beitrag', beitragId: urgent });
   });
 
+  it('keeps stories first while the render window is off', async () => {
+    const planned = freigegebenerBeitrag();
+    const story = seedStory();
+    expect((await dev('GET', '/api/device/render-jobs/next')).json().job).toMatchObject({ jobType: 'instagram_story', storyId: story.id });
+    ig().promoteRenderedStory(story.id, { outputId: buildStoryRenderId(story.id, HASH_A), configHash: HASH_A, dauer: 20, vorschauBild: '/x' });
+    expect((await dev('GET', '/api/device/render-jobs/next')).json().job).toMatchObject({ jobType: 'beitrag', beitragId: planned });
+  });
+
   it('hands out story jobs outside the night window and returns 204 without any job', async () => {
-    t.app.ctx.einstellungen.update({ renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    t.app.ctx.einstellungen.update({ renderFensterAktiv: true, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
     expect((await dev('GET', '/api/device/render-jobs/next')).statusCode).toBe(204);
     seedStory({ withMedia: false }); // no local media → not renderable
     expect((await dev('GET', '/api/device/render-jobs/next')).statusCode).toBe(204);

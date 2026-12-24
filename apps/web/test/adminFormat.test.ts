@@ -1,6 +1,6 @@
 import type { AdminDashboardResponse, Asset, Beitrag, Clip } from '@videowand/shared';
 import { describe, expect, it } from 'vitest';
-import { abspielStatus, deriveDashboardView, firstPreviewAsset, kontaktHref } from '../src/lib/adminFormat';
+import { abspielStatus, deriveDashboardView, firstPreviewAsset, kontaktHref, renderAction, renderPlanText } from '../src/lib/adminFormat';
 
 const NOW = new Date(2026, 11, 23, 0, 30).getTime();
 
@@ -81,5 +81,32 @@ describe('deriveDashboardView: ETA und Abspielzeitraum', () => {
     const v = view('a', [entry('a', { abspielBis: '2026-12-22' }), entry('b')]);
     expect(v.etaById.get('b')).toBe(NOW + 30_000);
     expect(v.abspielStatusById.get('a')).toBe('abgelaufen');
+  });
+});
+
+describe('Renderfenster', () => {
+  const an = { aktiv: true, start: '01:00', ende: '06:00' };
+  const aus = { ...an, aktiv: false };
+  const job = (id: string, extra: Partial<Beitrag> = {}) =>
+    ({ id, renderStatus: 'geplant', sofortRendern: false, erstelltAm: `2026-12-0${id}`, ...extra }) as Beitrag;
+
+  it('nennt Uhrzeiten nur, wenn das Fenster an ist', () => {
+    expect(renderPlanText(job('1'), an)).toBe('Geplant im Renderfenster 01:00–06:00 Uhr');
+    expect(renderPlanText(job('1', { sofortRendern: true }), an)).toBe('Sofort geplant');
+    expect(renderPlanText(job('1'), aus)).toBe('Wartet auf Rendern');
+    expect(renderPlanText(job('1', { sofortRendern: true }), aus)).toBe('Wartet auf Rendern (vorgezogen)');
+    expect(renderPlanText(job('1', { renderStatus: 'fertig' }), aus)).toBeNull();
+  });
+
+  it('bietet Vorziehen ohne Fenster nur an, wenn es die Reihenfolge ändert', () => {
+    const jobs = [job('1'), job('2')];
+    expect(renderAction(jobs[0]!, aus, jobs)).toBeNull();
+    expect(renderAction(jobs[1]!, aus, jobs)).toEqual({ label: 'Vorziehen', disabled: false });
+    expect(renderAction(jobs[0]!, aus, [jobs[0]!, job('2', { sofortRendern: true })])?.label).toBe('Vorziehen');
+    expect(renderAction(jobs[1]!, aus, [job('1', { sofortRendern: true }), jobs[1]!])).toBeNull();
+    expect(renderAction(jobs[0]!, an, jobs)).toEqual({ label: 'Sofort rendern', disabled: false });
+    expect(renderAction(job('1', { sofortRendern: true }), an, jobs)?.disabled).toBe(true);
+    expect(renderAction(job('1', { renderStatus: 'fehler' }), aus, [])?.label).toBe('Erneut versuchen');
+    expect(renderAction(job('1', { renderStatus: 'laeuft' }), an, jobs)).toBeNull();
   });
 });

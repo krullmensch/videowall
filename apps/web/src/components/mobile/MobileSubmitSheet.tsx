@@ -123,6 +123,8 @@ export function MobileSubmitSheet({
         id="mobile-submit-form"
         onSubmit={(e) => {
           e.preventDefault();
+          // Closes the keyboard, so that progress and errors in the footer are visible.
+          if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
           onSubmit();
         }}
         noValidate

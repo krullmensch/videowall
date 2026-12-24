@@ -4,7 +4,7 @@ const MAX_TICK_DT = 0.25;
 
 export interface PlaybackClockOptions {
   /** Runs synchronously inside the user gesture, right before playback starts (iOS unlock). */
-  onBeforePlay?: () => void;
+  onBeforePlay?: (startTime: number) => void;
   /** Wrap back to 0 at the end instead of stopping. Default: true. */
   loop?: boolean;
 }
@@ -22,7 +22,9 @@ export interface PlaybackClock {
   togglePlay(): void;
   rewind(): void;
   setTotal(t: number): void;
-  setOnBeforePlay(fn?: () => void): void;
+  setOnBeforePlay(fn?: (startTime: number) => void): void;
+  /** Runs right before playback starts, ahead of `onBeforePlay`; may still seek (e.g. to a scrub in flight). */
+  subscribeBeforePlay(fn: () => void): () => void;
   /** Stops the rAF loop and drops all subscribers. */
   destroy(): void;
 }
@@ -41,6 +43,7 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
   let last: number | null = null;
   const timeSubs = new Set<() => void>();
   const playingSubs = new Set<() => void>();
+  const beforePlaySubs = new Set<() => void>();
 
   const emit = (subs: Set<() => void>) => {
     Array.from(subs).forEach((fn) => fn());
@@ -90,8 +93,9 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
   const startPlaying = () => {
     if (playing) return;
     if (total <= 0) return;
+    emit(beforePlaySubs);
     // Must run synchronously inside the user gesture (iOS Low Power Mode blocks later play()).
-    onBeforePlay?.();
+    onBeforePlay?.(time >= total ? 0 : time);
     if (time >= total) setTime(0);
     last = null;
     playing = true;
@@ -144,6 +148,10 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
     setOnBeforePlay(fn) {
       onBeforePlay = fn;
     },
+    subscribeBeforePlay(fn) {
+      beforePlaySubs.add(fn);
+      return () => void beforePlaySubs.delete(fn);
+    },
     setLoop(next) {
       loop = next;
     },
@@ -153,6 +161,7 @@ export function createPlaybackClock(initialTotal = 0, options: PlaybackClockOpti
       playing = false;
       timeSubs.clear();
       playingSubs.clear();
+      beforePlaySubs.clear();
     },
   };
   return clock;

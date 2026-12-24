@@ -21,14 +21,14 @@ export interface AdminMobileShellProps {
 const TAB_TITLES: Record<AdminMobileTab, string> = {
   live: 'Live',
   eingang: 'Eingang',
-  queue: 'Queue',
+  queue: 'Beiträge',
   stories: 'Stories',
   mehr: 'Mehr',
 };
 
 /**
  * Maps the mobile tab onto the shared controller tab:
- * - Live/Eingang/Queue → `uebersicht` (5 s polling stays active, paused by preview/sort state)
+ * - Live/Eingang/Beiträge → `uebersicht` (5 s polling stays active, paused by preview/sort state)
  * - Stories → `instagram` (no polling; refresh also reloads Instagram)
  * - Mehr → `einstellungen` (no polling)
  */

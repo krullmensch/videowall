@@ -103,6 +103,8 @@ export interface Einstellungen {
   bezelPx: number;
   fps: number;
   notfallBeitragId: string | null;
+  /** Off (default): planned jobs render at once. On: only between `renderFensterStart` and `renderFensterEnde`. */
+  renderFensterAktiv: boolean;
   renderFensterStart: string;
   renderFensterEnde: string;
   archivZiel: string;

@@ -71,6 +71,8 @@ export class WorkerLoop {
   private summaryBusy = false;
   /** A refresh was requested while one was in flight (its answer may predate a finished job). */
   private summaryAgain = false;
+  /** Last known switch of the server; `undefined` before the first summary and on older servers. */
+  private renderFensterAktiv: boolean | undefined;
   private readonly liveVideos?: WorkerLoopOptions['liveVideos'];
   private rendering = false;
   /** Set while a live copy is being made; aborting it hands the CPU to a render job. */
@@ -101,6 +103,7 @@ export class WorkerLoop {
       if (job.jobType === 'instagram_story') {
         if (
           this.config.storyRenderMode === 'window_only' &&
+          this.renderFensterAktiv !== false &&
           !isWithinRenderWindow(this.now(), this.config.renderFensterStart, this.config.renderFensterEnde)
         ) {
           return;
@@ -148,9 +151,9 @@ export class WorkerLoop {
     await this.refreshJobSummary();
   }
 
-  /** Mirrors the server's open and failed jobs into the status file; never blocks rendering on errors. */
+  /** Reads the server's render window switch and mirrors its open and failed jobs into the status file; never blocks rendering on errors. */
   private async refreshJobSummary(): Promise<void> {
-    if (!this.client.getRenderJobsSummary || !this.statusStore?.recordJobSummary) return;
+    if (!this.client.getRenderJobsSummary) return;
     if (this.summaryBusy) {
       this.summaryAgain = true;
       return;
@@ -159,10 +162,15 @@ export class WorkerLoop {
     try {
       do {
         this.summaryAgain = false;
-        this.statusStore.recordJobSummary(await this.client.getRenderJobsSummary());
+        const summary = await this.client.getRenderJobsSummary();
+        this.renderFensterAktiv = summary.renderFensterAktiv;
+        this.statusStore?.recordJobSummary?.(summary);
       } while (this.summaryAgain);
     } catch (error) {
-      if (error instanceof DeviceApiError && error.status === 404) return; // older server
+      if (error instanceof DeviceApiError && error.status === 404) { // older server
+        this.renderFensterAktiv = undefined;
+        return;
+      }
       this.log.warn(`Job-Übersicht nicht abrufbar: ${errorMessage(error)}`);
     } finally {
       this.summaryBusy = false;

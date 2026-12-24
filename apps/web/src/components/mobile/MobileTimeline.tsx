@@ -9,8 +9,16 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
-import { Menu, Minus, Pause, Play, Plus, Xmark } from 'iconoir-react';
-import { computeTimelineDuration, type Asset, type Clip, type ClipBereich, type Timeline } from '@videowand/shared';
+import { Menu, Minus, Pause, Play, Plus, Repeat, Xmark } from 'iconoir-react';
+import {
+  computeTimelineDuration,
+  computeVideoLoopSegments,
+  type Asset,
+  type Clip,
+  type ClipBereich,
+  type Timeline,
+  type VideoLoopSegment,
+} from '@videowand/shared';
 import { ClipFilmstrip } from '../ClipFilmstrip';
 import { useClockPlaying, useClockTime, type PlaybackClock } from '../../hooks/usePlaybackClock';
 import { collectSnapPoints, lengthEditClipIds, resolveDrop, snapTime } from '../../lib/timelineOps';
@@ -41,7 +49,10 @@ const SNAP_PX = 10;
 /** Same distance the studio uses when resolving the drop; drives the red preview outline. */
 const DROP_MAX_DISTANCE = 2;
 const DRAG_THRESHOLD_PX = 4;
-/** Scroll events keep coming after touchend (iOS momentum); the scrub ends after this quiet time. */
+/**
+ * Scroll events keep coming after touchend (iOS momentum); the scrub ends after this quiet time.
+ * A busy main thread can leave a longer gap, so momentum may still go on afterwards.
+ */
 const SCROLL_SETTLE_MS = 150;
 const SELECTION_COLOR = '#facc15';
 const GRIP_WIDTH = 32;
@@ -184,6 +195,57 @@ const TimelineRuler = memo(function TimelineRuler({ duration, pxPerSec }: { dura
 });
 
 const LABEL_BAR_HEIGHT = 14;
+/** Loop markers closer together than this are thinned out (short videos at low zoom). */
+const LOOP_MARKER_MIN_GAP_PX = 8;
+/** Room the marker badge needs: icon only / icon plus loop number. */
+const LOOP_BADGE_ICON_PX = 18;
+const LOOP_BADGE_FULL_PX = 34;
+
+/** Marks where a stretched video starts over: a line per loop start, the repeated part is dimmed. */
+function ClipLoopMarkers({ loops, pxPerSec }: { loops: readonly VideoLoopSegment[]; pxPerSec: number }) {
+  const first = loops[0];
+  if (!first) return null;
+  // All loops but the last are one full cycle long, which is also the offset of the first one.
+  const cyclePx = first.offsetSec * pxPerSec;
+  const stride = Math.max(1, Math.ceil(LOOP_MARKER_MIN_GAP_PX / cyclePx));
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+      <div className="absolute inset-y-0 right-0 bg-black/35" style={{ left: cyclePx }} />
+      {loops
+        .filter((_seg, i) => i % stride === 0)
+        .map((seg) => {
+          const roomPx = seg.durationSec * pxPerSec;
+          // A loop that has only just begun has no room yet: its badge sits before the line instead.
+          const before = seg === first && roomPx < LOOP_BADGE_ICON_PX && cyclePx >= LOOP_BADGE_ICON_PX;
+          const badgePx = before ? cyclePx : roomPx;
+          return (
+            <div
+              key={seg.index}
+              data-testid="clip-loop-marker"
+              data-loop-index={String(seg.index)}
+              className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.8)]"
+              style={{ left: seg.offsetSec * pxPerSec }}
+            >
+              {badgePx >= LOOP_BADGE_ICON_PX && (
+                <span
+                  data-testid="clip-loop-badge"
+                  className={cn(
+                    // In the label bar: the grip and the delete button cover the filmstrip of a selected clip.
+                    'absolute bottom-0 flex items-center gap-0.5 bg-white px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-black',
+                    before ? 'right-full rounded-tl' : 'left-full rounded-tr',
+                  )}
+                  style={{ height: LABEL_BAR_HEIGHT }}
+                >
+                  <Repeat className="size-2.5 shrink-0" strokeWidth={2.5} />
+                  {badgePx >= LOOP_BADGE_FULL_PX && `×${seg.index + 1}`}
+                </span>
+              )}
+            </div>
+          );
+        })}
+    </div>
+  );
+}
 
 interface ClipBlockProps {
   clip: Clip;
@@ -221,6 +283,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
   const leftPx = clip.start * pxPerSec;
   const widthPx = clip.dauer * pxPerSec;
   const isImage = asset?.typ === 'bild' && clip.inPunkt === undefined;
+  const loops = computeVideoLoopSegments(clip, asset).filter((seg) => seg.isLoop);
   const editable = selected && !readOnly;
   const isTrimmable = editable && (isImage || asset?.typ === 'video');
 
@@ -333,7 +396,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
         transform: drag ? `translate(${offsetX}px, ${offsetY}px)` : undefined,
       }}
     >
-      <div className="flex h-full flex-col overflow-hidden rounded-lg border border-black/40">
+      <div className="relative flex h-full flex-col overflow-hidden rounded-lg border border-black/40">
         <div className="min-h-0 flex-1 overflow-hidden">
           <ClipFilmstrip
             asset={asset}
@@ -347,10 +410,15 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
           className="flex shrink-0 items-center border-t border-white/15 bg-[#16161a] px-1"
           style={{ height: LABEL_BAR_HEIGHT }}
         >
-          <span className="min-w-0 truncate text-[10px] font-medium leading-none text-zinc-200">
+          <span
+            className="min-w-0 truncate text-[10px] font-medium leading-none text-zinc-200"
+            // The name ends before the first loop marker.
+            style={{ maxWidth: loops[0] ? Math.max(0, loops[0].offsetSec * pxPerSec - 6) : undefined }}
+          >
             {asset?.originalName ?? ''}
           </span>
         </div>
+        <ClipLoopMarkers loops={loops} pxPerSec={pxPerSec} />
       </div>
       {(selected || drag) && (
         <div
@@ -456,6 +524,7 @@ function useScrollClockSync(
   scrollerRef: RefObject<HTMLDivElement | null>,
   clock: PlaybackClock,
   pxPerSec: number,
+  duration: number,
   latest: RefObject<MobileTimelineProps>,
   pinchAnchorRef: RefObject<{ time: number; offset: number } | null>,
 ) {
@@ -468,6 +537,12 @@ function useScrollClockSync(
   const rafRef = useRef<number | null>(null);
   /** scrollLeft read back after our last programmatic write; its (late) scroll event is an echo. */
   const programmaticLeftRef = useRef<number | null>(null);
+  /**
+   * The user touched the timeline last. While paused, every scroll then is theirs, however late it comes
+   * (momentum outliving the settle time); playback or an external seek takes the scroll position back.
+   */
+  const userOwnsScrollRef = useRef(false);
+  const ownSeekRef = useRef(false);
 
   const userActive = () => fingerDownRef.current || settleTimerRef.current !== null;
 
@@ -484,12 +559,22 @@ function useScrollClockSync(
     [scrollerRef],
   );
 
+  /** Seek from the scroll position: must not scroll back. */
+  const seekFromScroll = useCallback(
+    (t: number) => {
+      ownSeekRef.current = true;
+      clock.seek(t);
+      ownSeekRef.current = false;
+    },
+    [clock],
+  );
+
   const flushSeek = useCallback(() => {
     rafRef.current = null;
     const pending = pendingSeekRef.current;
     pendingSeekRef.current = null;
-    if (pending !== null) clock.seek(pending);
-  }, [clock]);
+    if (pending !== null) seekFromScroll(pending);
+  }, [seekFromScroll]);
 
   const endScrub = useCallback(() => {
     if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafRef.current);
@@ -506,13 +591,49 @@ function useScrollClockSync(
     }, SCROLL_SETTLE_MS);
   }, [endScrub]);
 
-  // Clock → scroll (playback, external seeks). Skipped while the user is touching/scrolling.
+  /** The clock takes the scroll position back: drops what is left of the scrub and stops its momentum. */
+  const releaseScroll = useCallback(() => {
+    if (settleTimerRef.current !== null) clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = null;
+    if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
+    pendingSeekRef.current = null;
+    scrubbingRef.current = false;
+    if (!userOwnsScrollRef.current) return;
+    userOwnsScrollRef.current = false;
+    const el = scrollerRef.current;
+    if (!el || typeof requestAnimationFrame !== 'function') return;
+    // iOS keeps decelerating through scrollLeft writes; a scroller that cannot scroll for a moment stops.
+    el.style.overflowX = 'hidden';
+    requestAnimationFrame(() => requestAnimationFrame(() => (el.style.overflowX = '')));
+  }, [scrollerRef]);
+
+  // Clock → scroll (playback, external seeks). Skipped while the user is touching/scrolling, except that
+  // a seek from elsewhere while paused ends the momentum of an earlier scrub.
   useEffect(
     () =>
       clock.subscribeTime(() => {
-        if (!userActive()) scrollToTime(clock.getTime());
+        if (ownSeekRef.current || fingerDownRef.current) return;
+        if (settleTimerRef.current !== null && clock.getPlaying()) return;
+        releaseScroll();
+        scrollToTime(clock.getTime());
       }),
-    [clock, scrollToTime],
+    [clock, releaseScroll, scrollToTime],
+  );
+
+  // Play starts at the time under the centre line at that moment, even in the middle of a scrub.
+  useEffect(
+    () =>
+      clock.subscribeBeforePlay(() => {
+        const el = scrollerRef.current;
+        if (!el || latest.current.readOnly) return;
+        const userOwnsScroll = userOwnsScrollRef.current;
+        releaseScroll();
+        // Only a scroll the clock has not followed yet: the position is rounded, the clock is exact.
+        if (!userOwnsScroll || Math.abs(el.scrollLeft - clock.getTime() * pxRef.current) <= 0.5) return;
+        seekFromScroll(Math.max(0, el.scrollLeft / pxRef.current));
+      }),
+    [clock, latest, releaseScroll, scrollerRef, seekFromScroll],
   );
 
   // Zoom change: buttons keep the playhead time under the centre line; a pinch keeps the time under
@@ -530,6 +651,11 @@ function useScrollClockSync(
     programmaticLeftRef.current = el.scrollLeft;
   }, [clock, pxPerSec, scrollerRef, pinchAnchorRef]);
 
+  // A seek to a clip that was only just added got cut off at the old timeline end: catch up.
+  useLayoutEffect(() => {
+    if (!userActive() && !userOwnsScrollRef.current) scrollToTime(clock.getTime());
+  }, [clock, duration, scrollToTime]);
+
   useEffect(
     () => () => {
       if (settleTimerRef.current !== null) clearTimeout(settleTimerRef.current);
@@ -540,11 +666,14 @@ function useScrollClockSync(
 
   const onScroll = useCallback(() => {
     const el = scrollerRef.current;
-    if (!el || latest.current.readOnly || !userActive()) return;
+    if (!el || latest.current.readOnly) return;
+    if (!userActive() && (!userOwnsScrollRef.current || clock.getPlaying())) return;
     if (!scrubbingRef.current) {
       const echo = programmaticLeftRef.current;
       if (echo !== null && Math.abs(el.scrollLeft - echo) <= 1) return;
+      programmaticLeftRef.current = null;
       scrubbingRef.current = true;
+      userOwnsScrollRef.current = true;
       if (clock.getPlaying()) clock.pause();
       latest.current.onUserScrub?.();
     }
@@ -558,6 +687,7 @@ function useScrollClockSync(
 
   const fingerDown = useCallback(() => {
     fingerDownRef.current = true;
+    userOwnsScrollRef.current = true;
   }, []);
 
   const fingerUp = useCallback(() => {
@@ -566,7 +696,12 @@ function useScrollClockSync(
     restartSettle();
   }, [restartSettle]);
 
-  return { onScroll, fingerDown, fingerUp, restartSettle };
+  const wheel = useCallback(() => {
+    userOwnsScrollRef.current = true;
+    restartSettle();
+  }, [restartSettle]);
+
+  return { onScroll, fingerDown, fingerUp, wheel };
 }
 
 /**
@@ -613,10 +748,11 @@ export function MobileTimeline(props: MobileTimelineProps) {
     [],
   );
 
-  const { onScroll, fingerDown, fingerUp, restartSettle } = useScrollClockSync(
+  const { onScroll, fingerDown, fingerUp, wheel } = useScrollClockSync(
     scrollerRef,
     clock,
     pxPerSec,
+    duration,
     latest,
     pinchAnchorRef,
   );
@@ -736,7 +872,7 @@ export function MobileTimeline(props: MobileTimelineProps) {
             onTouchCancel={(e) => {
               if (e.touches.length === 0) fingerUp();
             }}
-            onWheel={restartSettle}
+            onWheel={wheel}
             onPointerDown={onScrollerPointerDown}
           >
             <div

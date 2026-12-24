@@ -144,6 +144,28 @@ it('enables the runtime progress bar on new databases and on ones without the co
   }
 });
 
+  it('turns the render window off on new databases and on ones without the column', () => {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'videowand-db-test-'));
+    try {
+      const path = join(dir, 'wall.sqlite');
+      db = openDatabase(path, 'secret');
+      expect(new EinstellungenRepo(db).get().renderFensterAktiv).toBe(false);
+      new EinstellungenRepo(db).update({ renderFensterStart: '22:00', renderFensterEnde: '04:00' });
+      db.exec('ALTER TABLE einstellungen DROP COLUMN render_fenster_aktiv');
+      db.close();
+      db = openDatabase(path, 'secret');
+      expect(new EinstellungenRepo(db).get()).toMatchObject({ renderFensterAktiv: false, renderFensterStart: '22:00', renderFensterEnde: '04:00' });
+      expect(new EinstellungenRepo(db).update({ renderFensterAktiv: true }).renderFensterAktiv).toBe(true);
+      db.close();
+      // The migration must not reset a later choice of the admin.
+      db = openDatabase(path, 'secret');
+      expect(new EinstellungenRepo(db).get().renderFensterAktiv).toBe(true);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('initializes schema, enables foreign keys, and seeds singleton settings once', () => {
     db = openDatabase(':memory:', 'first-secret');
     const settings = new EinstellungenRepo(db);
@@ -153,6 +175,7 @@ it('enables the runtime progress bar on new databases and on ones without the co
       bezelPx: 99,
       fps: 30,
       notfallBeitragId: null,
+      renderFensterAktiv: false,
       renderFensterStart: '01:00',
       renderFensterEnde: '06:00',
       archivZiel: '',

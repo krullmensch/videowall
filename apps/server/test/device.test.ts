@@ -66,7 +66,7 @@ describe('device routes', () => {
   });
 
   it('only hands out jobs inside the render window, or immediately for sofortRendern', async () => {
-    t.app.ctx.einstellungen.update({ renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    t.app.ctx.einstellungen.update({ renderFensterAktiv: true, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
     const normal = planned();
     expect((await dev('GET', '/api/device/render-jobs/next')).statusCode).toBe(204);
     const urgent = planned(true);
@@ -80,13 +80,39 @@ describe('device routes', () => {
   });
 
   it('handles an overnight render window', async () => {
-    t.app.ctx.einstellungen.update({ renderFensterStart: '23:00', renderFensterEnde: '05:00' });
+    t.app.ctx.einstellungen.update({ renderFensterAktiv: true, renderFensterStart: '23:00', renderFensterEnde: '05:00' });
     const id = planned();
     for (const [h, m, code] of [[12, 0, 204], [22, 59, 204], [5, 0, 204], [23, 0, 200], [2, 30, 200], [4, 59, 200]] as const) {
       current = new Date(2026, 0, 1, h, m);
       expect((await dev('GET', '/api/device/render-jobs/next')).statusCode, `${h}:${m}`).toBe(code);
     }
     expect(id).toBeTruthy();
+  });
+
+  it('hands out planned jobs at any time while the render window is off (default), urgent ones first', async () => {
+    t.app.ctx.einstellungen.update({ renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    const next = async () => (await dev('GET', '/api/device/render-jobs/next')).json().job.beitragId;
+    const normal = planned();
+    expect(await next()).toBe(normal);
+    current = new Date(2026, 0, 1, 12, 1);
+    const urgent = planned(true);
+    expect(await next()).toBe(urgent);
+    // One job at a time: the next one follows once the worker reported the previous one.
+    await dev('POST', `/api/device/render-jobs/${urgent}/status`, { status: 'fertig', dauer: 1 });
+    expect(await next()).toBe(normal);
+  });
+
+  it('releases waiting jobs on the next poll once an admin turns the render window off', async () => {
+    t.app.ctx.einstellungen.update({ renderFensterAktiv: true, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    const id = planned();
+    expect((await dev('GET', '/api/device/render-jobs/next')).statusCode).toBe(204);
+    const cookie = await t.loginAdmin();
+    const scopes: string[] = [];
+    t.app.ctx.events.subscribeAdmin((scope) => scopes.push(scope), () => {});
+    const off = await t.app.inject({ method: 'PATCH', url: '/api/admin/einstellungen', headers: { cookie }, payload: { renderFensterAktiv: false } });
+    expect(off.json()).toMatchObject({ renderFensterAktiv: false, renderFensterStart: '02:00', renderFensterEnde: '05:00' });
+    expect(scopes).toEqual(['dashboard']);
+    expect((await dev('GET', '/api/device/render-jobs/next')).json().job.beitragId).toBe(id);
   });
 
   it('updates render status through laeuft, fehler and fertig', async () => {

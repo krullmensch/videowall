@@ -118,7 +118,7 @@ Weitere Hintergründe zum Stories-Endpunkt: [tools/instagram/README.md](../tools
 
 ### 2.5 Updates
 
-> **Wichtig – Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet alle Beiträge der Warteschlange, die heute nicht laufen (Von-Datum in der Zukunft oder Bis-Datum abgelaufen), getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht und löscht ihre fertigen Videos, sobald die Dateien älter als die Schonfrist von 10 Minuten sind.
+> **Wichtig – Reihenfolge:** Den Worker auf dem Mac mini **vor** dem Server oder zusammen mit ihm aktualisieren. Der Server meldet alle aktiven Beiträge, die heute nicht laufen (Von-Datum in der Zukunft oder Bis-Datum abgelaufen), getrennt als `keepMediaIds`. Ein älterer Worker kennt dieses Feld nicht und löscht ihre fertigen Videos, sobald die Dateien älter als die Schonfrist von 10 Minuten sind.
 
 Den Worker aktualisiert `Videowand.app` unter *Installation / Update* (mit aktivem „git pull“) oder von Hand `deploy/mac/install-worker.sh`. Danach der Server:
 
@@ -304,6 +304,7 @@ Schritt 7 des Installers und die Statusseite der App prüfen die `pmset`-Werte u
   ```
 
   Eine Änderung von `bezelPx` oder der Bildrate plant alle freigegebenen Beiträge neu und rendert sie neu.
+- **Renderfenster:** Standardmäßig ist es **aus**, freigegebene Beiträge werden sofort nacheinander gerendert. In `/admin` unter den Einstellungen lässt es sich einschalten (API-Feld `renderFensterAktiv`, `true`/`false`). Dann rendert der Mac Beiträge nur zwischen `renderFensterStart` und `renderFensterEnde` (Standard 01:00–06:00, Zeitzone des Servers); „Sofort rendern“ und Instagram-Stories warten nicht darauf. Die Zeiten bleiben gespeichert, solange das Fenster aus ist. Nach einem Update steht der Schalter auch bei bestehenden Installationen auf aus. `WALL_RENDER_WINDOW_START`/`_END` in der `worker.env` gelten nur für Stories mit `WALL_STORY_RENDER_MODE=window_only` und nur bei eingeschaltetem Renderfenster.
 
 ### 4.4 Alltag mit `Videowand.app`
 

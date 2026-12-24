@@ -14,7 +14,7 @@ export interface AdminMobileTabBarProps {
 const TABS: Array<{ id: AdminMobileTab; label: string; Icon: typeof Tv }> = [
   { id: 'live', label: 'Live', Icon: Tv },
   { id: 'eingang', label: 'Eingang', Icon: MailIn },
-  { id: 'queue', label: 'Queue', Icon: PlaylistPlay },
+  { id: 'queue', label: 'Beiträge', Icon: PlaylistPlay },
   { id: 'stories', label: 'Stories', Icon: Instagram },
   { id: 'mehr', label: 'Mehr', Icon: Settings },
 ];
@@ -53,7 +53,7 @@ export function AdminMobileTabBar({
             onClick={() => onSelectTab(id)}
             className={cn(
               'relative flex min-h-[52px] flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors',
-              isActive ? 'text-white' : 'text-zinc-500 active:bg-white/[0.06] active:text-zinc-300',
+              isActive ? 'text-white' : 'text-zinc-400 active:bg-white/[0.06] active:text-zinc-300',
             )}
           >
             <span className="relative">

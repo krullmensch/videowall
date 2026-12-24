@@ -55,6 +55,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
     updateAdminEinstellungen: vi.fn(),
     getInstagramOverview: vi.fn(),
     getAdminPlayerStatus: vi.fn(),
+    getAssetPreviewStatus: vi.fn(),
   };
 });
 
@@ -136,6 +137,7 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
     bezelPx: 99,
     fps: 30,
     notfallBeitragId: null,
+    renderFensterAktiv: true,
     renderFensterStart: '23:00',
     renderFensterEnde: '05:00',
     archivZiel: '/Volumes/Archiv',
@@ -179,6 +181,7 @@ describe('AdminDashboardPage', () => {
     vi.mocked(api.getDashboard).mockReset().mockResolvedValue(SAMPLE_DASHBOARD);
     vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
     vi.mocked(api.getAdminPlayerStatus).mockRejectedValue(new Error('kein Player'));
+    vi.mocked(api.getAssetPreviewStatus).mockResolvedValue({ status: 'ready' });
     vi.mocked(api.freigeben).mockResolvedValue({});
     vi.mocked(api.playNow).mockResolvedValue({});
     vi.mocked(api.ablehnen).mockResolvedValue({});
@@ -234,7 +237,7 @@ describe('AdminDashboardPage', () => {
     expect(await screen.findByRole('heading', { name: 'Videowand-Verwaltung' })).toBeInTheDocument();
   });
 
-  it('displays einreicherName across Jetzt läuft, Eingang, and Warteschlange, and triggers actions', async () => {
+  it('displays einreicherName across Jetzt läuft, Eingang, and Beiträge, and triggers actions', async () => {
     const user = userEvent.setup();
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
 
@@ -247,13 +250,13 @@ describe('AdminDashboardPage', () => {
     // Jetzt läuft
     expect(await screen.findByText('Anna Live')).toBeInTheDocument();
 
-    // Übersicht: Eingang oben, darunter Jetzt läuft und Warteschlange
+    // Übersicht: Eingang oben, darunter Jetzt läuft und Beiträge
     // Nur die Sektionen der Übersicht; die offene Vorschau bringt eigene Regionen mit.
     const regions = screen
       .getAllByRole('region')
       .map((r) => r.getAttribute('aria-labelledby'))
       .filter((id) => id?.startsWith('sec-'));
-    expect(regions).toEqual(['sec-eingang', 'sec-jetzt', 'sec-warteschlange']);
+    expect(regions).toEqual(['sec-eingang', 'sec-jetzt', 'sec-beitraege']);
 
     // Eingang -> Freigeben
     const eingang = screen.getByRole('region', { name: /Eingang/ });
@@ -261,8 +264,8 @@ describe('AdminDashboardPage', () => {
     await user.click(screen.getByRole('button', { name: 'Freigeben' }));
     await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in', '2026-12-09T10:00:00.000Z'));
 
-    // Warteschlange -> Jetzt abspielen
-    const queue = screen.getByRole('region', { name: /Warteschlange/ });
+    // Aktiv -> Jetzt abspielen
+    const queue = screen.getByRole('region', { name: 'Beiträge' });
     expect(within(queue).getByText(/Clara Queue/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Jetzt abspielen' }));
     expect(api.playNow).not.toHaveBeenCalled();
@@ -400,9 +403,9 @@ describe('AdminDashboardPage', () => {
 
     // Einstellungen öffnen und Testbild aktivieren
     await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
-    expect(screen.getByLabelText(/Render-Fenster Start/i)).toHaveAttribute('type', 'time');
-    expect(screen.getByLabelText(/Render-Fenster Ende/i)).toHaveAttribute('type', 'time');
-    expect(screen.getByText('Wird auf der Wand gezeigt, wenn die Warteschlange leer ist.')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Renderfenster Start/i)).toHaveAttribute('type', 'time');
+    expect(screen.getByLabelText(/Renderfenster Ende/i)).toHaveAttribute('type', 'time');
+    expect(screen.getByText('Wird auf der Wand gezeigt, wenn kein Beitrag aktiv ist.')).toBeInTheDocument();
     expect(screen.getByText(/Upload-Limit: 4 GB/)).toBeInTheDocument();
     expect(screen.getByText(/Entwürfe 7 Tage, Abgelehnte 14 Tage/)).toBeInTheDocument();
     expect(screen.getByText(/Kein ARCHIVE_ROOT konfiguriert/)).toBeInTheDocument();
@@ -431,7 +434,7 @@ describe('AdminDashboardPage', () => {
       ),
     );
 
-    // Batch-Re-Render in der Warteschlange der Übersicht
+    // Batch-Re-Render unter „Beiträge“ in der Übersicht
     await user.click(screen.getByRole('button', { name: 'Übersicht' }));
     await user.click(screen.getByRole('button', { name: 'Alle neu rendern' }));
     expect(api.neuRendernAlle).not.toHaveBeenCalled();
@@ -489,7 +492,7 @@ describe('AdminDashboardPage', () => {
     expect(screen.getByLabelText(/Bildrate/i)).toHaveValue(25);
   });
 
-  it('zeigt Queue-Badges, bereite Beiträge außerhalb der Warteschlange und fügt sie hinzu', async () => {
+  it('zeigt Queue-Badges, führt bereite Beiträge unter „Inaktiv“ und aktiviert sie', async () => {
     const user = userEvent.setup();
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
     vi.mocked(api.getDashboard).mockResolvedValue({
@@ -516,17 +519,152 @@ describe('AdminDashboardPage', () => {
     });
 
     renderAdmin();
-    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+    const queue = await screen.findByRole('region', { name: 'Beiträge' });
 
     expect(within(queue).getByText('Läuft gerade')).toBeInTheDocument();
     expect(within(queue).getByText('Notfall')).toBeInTheDocument();
-    expect(within(queue).getByRole('heading', { name: 'Noch nicht in der Wiedergabe' })).toBeInTheDocument();
+    expect(within(queue).getByRole('heading', { name: /^Inaktiv\s*1$/ })).toBeInTheDocument();
     const readyRow = within(queue).getByText('Bereiter Zusatz').closest('li')!;
     expect(within(readyRow).getByText('Bereit')).toBeInTheDocument();
-    expect(within(readyRow).getByText('Noch nicht für die Wiedergabe eingeplant')).toBeInTheDocument();
+    expect(within(readyRow).getByText('Fertig gerendert, läuft aber nicht auf der Wand.')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'In Warteschlange' }));
+    await user.click(screen.getByRole('button', { name: 'Bereiter Zusatz aktivieren' }));
     await waitFor(() => expect(api.putQueue).toHaveBeenCalledWith(['b-q1', 'b-ready-2']));
+  });
+
+  it('trennt „Aktiv“ und „Inaktiv“ und nimmt Beiträge heraus', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.removeFromQueue).mockResolvedValue({});
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      queue: [
+        ...SAMPLE_DASHBOARD.queue,
+        { position: 1, beitrag: makeBeitrag({ id: 'b-q2', titel: 'Wird neu gerendert', status: 'freigegeben', renderStatus: 'laeuft' }) },
+      ],
+      renderListe: [
+        ...SAMPLE_DASHBOARD.renderListe,
+        makeBeitrag({ id: 'r-ok', titel: 'Fertiger', renderStatus: 'fertig' }),
+        makeBeitrag({ id: 'r-bad', titel: 'Defekter', renderStatus: 'fehler' }),
+      ],
+    });
+
+    renderAdmin();
+    const aktiv = await screen.findByRole('group', { name: /^Aktiv\s*2$/ });
+    const inaktiv = screen.getByRole('group', { name: /^Inaktiv\s*2$/ });
+    expect(within(aktiv).getByText('Queue-Beitrag')).toBeInTheDocument();
+    expect(within(aktiv).queryByText('Fertiger')).toBeNull();
+    expect(within(inaktiv).getByText('Fertiger')).toBeInTheDocument();
+    expect(within(inaktiv).getByText('Kann erst nach erfolgreichem Rendern aktiv werden.')).toBeInTheDocument();
+    // Nur fertig Gerendertes lässt sich aktivieren.
+    expect(within(inaktiv).getAllByRole('button', { name: /aktivieren$/ })).toHaveLength(1);
+    expect(screen.queryByText(/Warteschlange/)).toBeNull();
+
+    await user.click(within(aktiv).getByRole('button', { name: 'Weitere Aktionen für Queue-Beitrag' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Deaktivieren' }));
+    await waitFor(() => expect(api.removeFromQueue).toHaveBeenCalledWith('b-q1'));
+    expect(await screen.findByText('„Queue-Beitrag“ deaktiviert.')).toBeInTheDocument();
+
+    await user.click(within(aktiv).getByRole('button', { name: 'Weitere Aktionen für Wird neu gerendert' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Deaktivieren' }));
+    expect(
+      await screen.findByText('„Wird neu gerendert“ deaktiviert. Nach dem Rendern wird er automatisch wieder aktiv.'),
+    ).toBeInTheDocument();
+  });
+
+  it('schaltet das Renderfenster sofort um, blendet die Zeiten aus und verwirft ungespeicherte Zeiten', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    let saved = { ...SAMPLE_DASHBOARD.einstellungen, renderFensterAktiv: false };
+    vi.mocked(api.getDashboard).mockImplementation(async () => ({ ...SAMPLE_DASHBOARD, einstellungen: saved }));
+    vi.mocked(api.updateAdminEinstellungen).mockImplementation(async (payload) => {
+      saved = { ...saved, ...payload };
+      return saved;
+    });
+
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+    const toggle = screen.getByRole('switch', { name: 'Renderfenster' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(toggle).toHaveAccessibleDescription(/Aus: .*sofort gerendert\. An: nur zwischen Start und Ende/);
+    expect(screen.queryByLabelText(/Renderfenster Start/)).toBeNull();
+    expect(screen.queryByLabelText(/Renderfenster Ende/)).toBeNull();
+    const fpsInput = screen.getByLabelText(/Bildrate/i);
+    await user.clear(fpsInput);
+    await user.type(fpsInput, '25');
+
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[0]![0]).toMatchObject({
+      renderFensterAktiv: true,
+      renderFensterStart: '23:00',
+      renderFensterEnde: '05:00',
+      fps: 30,
+    });
+    expect(screen.getByLabelText(/Bildrate/i)).toHaveValue(25);
+    expect(screen.getByLabelText(/Renderfenster Start/)).toHaveValue('23:00');
+
+    fireEvent.change(screen.getByLabelText(/Renderfenster Start/), { target: { value: '20:00' } });
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+    expect(vi.mocked(api.updateAdminEinstellungen).mock.calls[1]![0]).toMatchObject({
+      renderFensterAktiv: false,
+      renderFensterStart: '23:00',
+    });
+    expect(screen.queryByLabelText(/Renderfenster Start/)).toBeNull();
+    await user.click(toggle);
+    expect(await screen.findByLabelText(/Renderfenster Start/)).toHaveValue('23:00');
+  });
+
+  it('nennt ohne Renderfenster keine Uhrzeiten und bietet „Vorziehen“ nur an, wenn ein Job davor steht', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      einstellungen: { ...SAMPLE_DASHBOARD.einstellungen, renderFensterAktiv: false },
+      renderListe: [
+        makeBeitrag({ id: 'r-1', titel: 'Älterer', renderStatus: 'geplant', erstelltAm: '2026-12-01T10:00:00.000Z' }),
+        makeBeitrag({ id: 'r-2', titel: 'Jüngerer', renderStatus: 'geplant', erstelltAm: '2026-12-02T10:00:00.000Z' }),
+      ],
+    });
+    renderAdmin();
+    const older = (await screen.findByText('Älterer')).closest('li')!;
+    const younger = screen.getByText('Jüngerer').closest('li')!;
+    expect(within(older).getByText('Render: Wartet auf Rendern')).toBeInTheDocument();
+    expect(screen.queryByText(/23:00/)).toBeNull();
+    expect(within(older).queryByRole('button', { name: /Vorziehen|Sofort rendern/ })).toBeNull();
+    expect(within(younger).getByRole('button', { name: 'Vorziehen' })).toBeEnabled();
+  });
+
+  it('zeigt den Vorschau-Status nur für die geöffnete Einreichung und nur für Medien der Timeline', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    const video = (id: string, beitragId: string) => ({
+      id, beitragId, typ: 'video' as const, originalName: `${id}.mov`, mimeType: 'video/quicktime',
+      breite: 1920, hoehe: 1080, dauer: 10, groesse: 1000, erstelltAm: '2026-12-09T10:00:00.000Z',
+    });
+    const entry = (id: string, titel: string) => ({
+      beitrag: makeBeitrag({
+        id,
+        titel,
+        timeline: {
+          version: 1 as const,
+          clips: [{ id: 'c', assetId: `v-${id}`, bereich: 1 as const, start: 0, dauer: 10, einpassung: 'füllen' as const }],
+        },
+      }),
+      assets: [video(`v-${id}`, id), video(`ungenutzt-${id}`, id)] as never[],
+    });
+    vi.mocked(api.getDashboard).mockResolvedValue({ ...SAMPLE_DASHBOARD, eingang: [entry('e1', 'Eins'), entry('e2', 'Zwei')] });
+    vi.mocked(api.getAssetPreviewStatus).mockResolvedValue({ status: 'processing', progress: 40 });
+
+    renderAdmin();
+    const box = await screen.findByTestId('preview-processing-status');
+    await waitFor(() => expect(box).toHaveAttribute('data-state', 'converting'));
+    expect(box).toHaveTextContent('40 %');
+    const asked = () => new Set(vi.mocked(api.getAssetPreviewStatus).mock.calls.map(([id]) => id));
+    expect(asked()).toEqual(new Set(['v-e1']));
+
+    await user.click(screen.getByRole('button', { name: 'Vorschau schließen' }));
+    expect(screen.queryByTestId('preview-processing-status')).toBeNull();
   });
 
   it('zeigt deutsche Render-Status, deaktiviert doppeltes Sofort-Rendern und zeigt Archiv-Status/Aktionen', async () => {
@@ -566,11 +704,11 @@ describe('AdminDashboardPage', () => {
     });
 
     renderAdmin();
-    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+    const queue = await screen.findByRole('region', { name: 'Beiträge' });
 
     const rowNacht = within(queue).getByText('Nacht-Job').closest('li')!;
     expect(within(rowNacht).getByText('Muss gerendert werden')).toBeInTheDocument();
-    expect(within(rowNacht).getByText(/Geplant im Nachtfenster 23:00–05:00 Uhr/)).toBeInTheDocument();
+    expect(within(rowNacht).getByText(/Geplant im Renderfenster 23:00–05:00 Uhr/)).toBeInTheDocument();
     expect(within(rowNacht).getByRole('button', { name: 'Sofort rendern' })).toBeEnabled();
 
     const rowSofort = within(queue).getByText('Sofort-Job').closest('li')!;
@@ -581,6 +719,13 @@ describe('AdminDashboardPage', () => {
     const rowLaufend = within(queue).getByText('Laufend-Job').closest('li')!;
     expect(within(rowLaufend).getByText('Wird gerendert')).toBeInTheDocument();
     expect(within(rowLaufend).getByText('42 %')).toBeInTheDocument();
+    expect(within(rowLaufend).getByText('Wird nach dem Rendern automatisch aktiv.')).toBeInTheDocument();
+    // Der Balken ist eine eigene Zeile der Kachel, nicht Teil der Textspalte.
+    const bar = within(rowLaufend).getByRole('progressbar', { name: 'Render-Fortschritt von Laufend-Job' });
+    expect(bar).toHaveAttribute('aria-valuenow', '42');
+    expect(bar.parentElement!.parentElement).toBe(rowLaufend);
+    expect(bar.parentElement).toHaveClass('w-full');
+    expect(within(queue).getAllByRole('progressbar')).toHaveLength(1);
 
     const rowFehler = within(queue).getByText('Fehler-Job').closest('li')!;
     expect(within(rowFehler).getByText('Render-Fehler')).toBeInTheDocument();
@@ -781,7 +926,7 @@ describe('AdminDashboardPage', () => {
     });
   });
 
-  describe('Warteschlange sortieren', () => {
+  describe('Aktive Beiträge sortieren', () => {
     const entry = (id: string, titel: string, position: number) => ({
       position,
       beitrag: makeBeitrag({ id, titel, status: 'freigegeben', renderStatus: 'fertig' }),
@@ -849,7 +994,7 @@ describe('AdminDashboardPage', () => {
     });
   });
 
-  it('zeigt geschätzte Abspielzeiten und "Als Nächstes" für die Warteschlange', async () => {
+  it('zeigt geschätzte Abspielzeiten und "Als Nächstes" für die aktiven Beiträge', async () => {
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
     const q1 = makeBeitrag({ id: 'b-q1', titel: 'Erster', status: 'freigegeben', renderStatus: 'fertig', dauer: 30 });
     const q2 = makeBeitrag({ id: 'b-q2', titel: 'Zweiter', status: 'freigegeben', renderStatus: 'fertig', dauer: 20 });
@@ -869,7 +1014,7 @@ describe('AdminDashboardPage', () => {
     });
 
     renderAdmin();
-    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+    const queue = await screen.findByRole('region', { name: 'Beiträge' });
 
     const rowErster = within(queue).getByText('Erster').closest('li')!;
     expect(within(rowErster).getByText('Läuft gerade')).toBeInTheDocument();
@@ -952,12 +1097,12 @@ describe('AdminDashboardPage', () => {
         entry('q-now', 'Läuft', {}),
         entry('q-future', 'Zukunft', { abspielVon: '2099-03-01' }),
         entry('q-past', 'Vergangen', { abspielBis: '2000-01-01' }),
-        entry('q-ok', 'Aktiv', {}),
+        entry('q-ok', 'Heute dran', {}),
       ],
     });
     renderAdmin();
 
-    const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+    const queue = await screen.findByRole('region', { name: 'Beiträge' });
     const row = (titel: string) => within(queue).getByText(titel).closest('li')!;
     expect(row('Zukunft')).toHaveTextContent('Startet am 01.03.2099');
     expect(row('Vergangen')).toHaveTextContent('Zeitraum abgelaufen');
@@ -967,8 +1112,8 @@ describe('AdminDashboardPage', () => {
       expect(play).toBeDisabled();
       expect(play).toHaveAttribute('title', 'Beitrag liegt außerhalb seines Abspielzeitraums.');
     }
-    expect(row('Aktiv')).toHaveTextContent('frühestens');
-    expect(within(row('Aktiv')).getByRole('button', { name: 'Jetzt abspielen' })).toBeEnabled();
+    expect(row('Heute dran')).toHaveTextContent('frühestens');
+    expect(within(row('Heute dran')).getByRole('button', { name: 'Jetzt abspielen' })).toBeEnabled();
   });
 
   it('aktualisiert Instagram Stories bei manuellem Klick auf Aktualisieren und zeichnet Calibration-Canvas mit 2D-Kontext', async () => {
@@ -1136,13 +1281,13 @@ describe('AdminDashboardPage', () => {
       expect(screen.getByRole('button', { name: 'Zeitraum speichern' })).toBeEnabled();
     });
 
-    it('zeigt den Abspielzeitraum in der Warteschlange und bearbeitet ihn inline', async () => {
+    it('zeigt den Abspielzeitraum unter „Aktiv“ und bearbeitet ihn inline', async () => {
       const user = userEvent.setup();
       vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
       vi.mocked(api.getDashboard).mockResolvedValue(withDates());
 
       renderAdmin();
-      const queue = await screen.findByRole('region', { name: /Warteschlange/ });
+      const queue = await screen.findByRole('region', { name: 'Beiträge' });
       const row = within(queue).getByText('Queue-Beitrag').closest('li')!;
       expect(within(row).getByText('Abspielzeitraum: 01.02.2027 – 10.02.2027')).toBeInTheDocument();
 
@@ -1170,7 +1315,7 @@ describe('AdminDashboardPage', () => {
       );
       await waitFor(() => expect(within(row).queryByLabelText('Anfangsdatum')).not.toBeInTheDocument());
 
-      // Auch Beiträge unter „Noch nicht in der Wiedergabe“ lassen sich bearbeiten
+      // Auch Beiträge unter „Inaktiv“ lassen sich bearbeiten
       await user.click(within(readyRow).getByRole('button', { name: 'Abspielzeitraum für Bereiter Zusatz bearbeiten' }));
       expect(within(readyRow).getByLabelText('Anfangsdatum')).toHaveValue('');
       expect(within(readyRow).getByLabelText('Enddatum')).toHaveValue('31.03.2027');
@@ -1487,7 +1632,7 @@ describe('AdminDashboardPage', () => {
       await waitFor(() => expect(api.wiederherstellen).toHaveBeenCalledWith('x-1'));
     });
 
-    it('archiviert aus der Warteschlange erst nach Bestätigung', async () => {
+    it('archiviert einen aktiven Beitrag erst nach Bestätigung', async () => {
       const user = userEvent.setup();
       renderAdmin();
       await user.click(await screen.findByRole('button', { name: 'Weitere Aktionen für Queue-Beitrag' }));
@@ -1562,7 +1707,7 @@ describe('AdminDashboardPage', () => {
       const user = userEvent.setup();
       renderAdmin();
       await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
-      fireEvent.change(screen.getByLabelText(/Render-Fenster Start/i), { target: { value: '22:00' } });
+      fireEvent.change(screen.getByLabelText(/Renderfenster Start/i), { target: { value: '22:00' } });
 
       const data = moderation();
       vi.mocked(api.getDashboard).mockClear();

@@ -174,6 +174,31 @@ describe('WorkerLoop', () => {
     expect(immediate.renderer.renderJob).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['off', { renderFensterAktiv: false }, true],
+    ['on', { renderFensterAktiv: true }, false],
+    ['missing (older server)', {}, false],
+  ])('window_only follows the render window of the server: %s', async (_name, field, renders) => {
+    vi.useFakeTimers();
+    try {
+      const { loop, client, renderer } = makeLoop({
+        jobs: [{ job: storyJob() }],
+        renderJob: async () => {},
+        config: { storyRenderMode: 'window_only', jobPollMs: 1000 },
+        now: new Date(2026, 11, 9, 14, 30),
+      });
+      const getRenderJobsSummary = vi.fn(async () => ({ renderFensterStart: '02:00', renderFensterEnde: '05:00', queued: [], failed: [], ...field }));
+      Object.assign(client, { getRenderJobsSummary });
+      loop.start();
+      await vi.advanceTimersByTimeAsync(1100);
+      loop.stop();
+      expect(getRenderJobsSummary).toHaveBeenCalled();
+      expect(renderer.renderJob.mock.calls.length > 0).toBe(renders);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps running when the renderer throws and frees the slot for the next job', async () => {
     const { loop, renderer } = makeLoop({
       jobs: [{ job: storyJob() }],

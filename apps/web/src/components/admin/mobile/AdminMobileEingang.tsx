@@ -4,9 +4,10 @@ import type { Beitrag, BeitragDetailResponse } from '@videowand/shared';
 import { Calendar, Check, MailIn, MediaImage, Xmark } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl } from '../../../api/client';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
-import { REJECTION_REASON_PRESETS, firstPreviewAsset, kontaktHref } from '../../../lib/adminFormat';
+import { REJECTION_REASON_PRESETS, firstPreviewAsset, kontaktHref, timelineAssets } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
+import { PreviewProcessingStatus } from '../../PreviewProcessingStatus';
 import { adminMobileUi } from './adminMobileUi';
 import { AdminConfirmSheet, AdminDateRangeSheet } from './AdminMobileSheets';
 import { AdminMobileWallPreview } from './AdminMobileWallPreview';
@@ -248,6 +249,10 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
               bezelPx={dashboard.einstellungen.bezelPx}
               timeline={openEntry.beitrag.timeline}
               assets={openEntry.assets}
+            />
+            <PreviewProcessingStatus
+              key={`status-${openEntry.beitrag.id}`}
+              videos={timelineAssets(openEntry.assets, openEntry.beitrag.timeline)}
             />
 
             <div className={cn(adminMobileUi.cardInner, 'flex flex-col gap-2')}>

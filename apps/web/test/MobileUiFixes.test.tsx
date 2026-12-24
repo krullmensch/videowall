@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { localIsoDate, type Asset } from '@videowand/shared';
+import { MobileBottomSheet } from '../src/components/mobile/MobileBottomSheet';
 import { MobileMediaSheet } from '../src/components/mobile/MobileMediaSheet';
 import { MobileSubmitSheet } from '../src/components/mobile/MobileSubmitSheet';
 import { Toaster, clearToasts, showToast } from '../src/components/ui/Toaster';
@@ -427,5 +428,213 @@ describe('MobileSubmitSheet optional fields', () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/Enddatum muss/)).toBeNull();
     expect(screen.queryByText(/Ungültiges Datum/)).toBeNull();
+  });
+});
+
+describe('MobileBottomSheet mit Bildschirmtastatur', () => {
+  /** jsdom has neither a visual viewport nor a layout: both are simulated here. */
+  class FakeViewport extends EventTarget {
+    height = 812;
+    offsetTop = 0;
+    scale = 1;
+  }
+  let vv: FakeViewport;
+  let scrollTo: ReturnType<typeof vi.fn>;
+
+  function setWindow(props: Record<string, unknown>) {
+    for (const [key, value] of Object.entries(props)) {
+      Object.defineProperty(window, key, { value, configurable: true, writable: true });
+    }
+  }
+
+  function rect(top: number, bottom: number): DOMRect {
+    return { top, bottom, left: 0, right: 402, x: 0, y: top, width: 402, height: bottom - top, toJSON: () => ({}) };
+  }
+
+  /** Places an element at a fixed position inside the scrolling sheet body. */
+  function place(el: Element, scroller: Element, top: number, height: number) {
+    el.getBoundingClientRect = () => rect(top - scroller.scrollTop, top - scroller.scrollTop + height);
+  }
+
+  const original = { innerWidth: window.innerWidth, innerHeight: window.innerHeight, scrollTo: window.scrollTo };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vv = new FakeViewport();
+    scrollTo = vi.fn(() => setWindow({ scrollY: 0 }));
+    setWindow({ visualViewport: vv, innerWidth: 402, innerHeight: 812, scrollY: 0, scrollTo });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setWindow({ visualViewport: undefined, scrollY: 0, ...original });
+  });
+
+  function setup() {
+    render(
+      <MobileBottomSheet open onOpenChange={vi.fn()} title="Test" footer={<button type="button">Senden</button>}>
+        <label htmlFor="a">A</label>
+        <input id="a" />
+        <label htmlFor="b">B</label>
+        <textarea id="b" />
+        <input type="checkbox" aria-label="C" />
+      </MobileBottomSheet>,
+    );
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    const popup = screen.getByRole('dialog');
+    const footer = screen.getByRole('button', { name: 'Senden' }).parentElement!;
+    const scroller = footer.parentElement!;
+    // Body from 80 px down to the lower edge of the visible area.
+    scroller.getBoundingClientRect = () => rect(80, vv.height + vv.offsetTop);
+    footer.getBoundingClientRect = () => rect(vv.height - 95, vv.height);
+    place(screen.getByText('A'), scroller, 340, 20);
+    place(screen.getByLabelText('A'), scroller, 366, 44);
+    place(screen.getByText('B'), scroller, 600, 20);
+    place(screen.getByLabelText('B'), scroller, 626, 60);
+    return { popup, footer, scroller };
+  }
+
+  function viewport(props: Partial<Pick<FakeViewport, 'height' | 'offsetTop' | 'scale'>>, type = 'resize') {
+    act(() => {
+      Object.assign(vv, props);
+      vv.dispatchEvent(new Event(type));
+    });
+  }
+
+  function focus(label: string) {
+    act(() => screen.getByLabelText(label).focus());
+  }
+
+  function settle() {
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+  }
+
+  /** Field and label lie inside the visible band, clear of the accessory bar. */
+  function expectVisible(label: string, reserve = 60) {
+    expect(screen.getByText(label).getBoundingClientRect().top).toBeGreaterThanOrEqual(80);
+    expect(screen.getByLabelText(label).getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      vv.offsetTop + vv.height - reserve,
+    );
+  }
+
+  it('iOS: hebt das Sheet über die Tastatur, zeigt Feld samt Label und löst den Footer', () => {
+    const { popup, footer, scroller } = setup();
+    expect(popup.style.maxHeight).toBe(`${812 * 0.85}px`);
+    expect(footer).toHaveClass('sticky');
+
+    focus('A');
+    expect(scroller.scrollTop).toBe(0);
+    viewport({ height: 416 });
+
+    expect(popup.style.bottom).toBe('396px');
+    expect(popup.style.maxHeight).toBe('408px');
+    expect(footer).not.toHaveClass('sticky');
+    expectVisible('A');
+
+    act(() => (document.activeElement as HTMLElement).blur());
+    // The layout must not change under a tap that takes the focus away.
+    expect(footer).not.toHaveClass('sticky');
+    viewport({ height: 812 });
+    expect(popup.style.bottom).toBe('0px');
+    expect(popup.style.maxHeight).toBe(`${812 * 0.85}px`);
+    expect(footer).toHaveClass('sticky');
+  });
+
+  it('iOS: macht das Verschieben der Seite rückgängig', () => {
+    const { popup } = setup();
+    focus('A');
+    setWindow({ scrollY: 161 });
+    viewport({ height: 416, offsetTop: 161 });
+    expect(scrollTo).toHaveBeenCalledWith({ left: 0, top: 0, behavior: 'instant' });
+
+    viewport({ offsetTop: 0 }, 'scroll');
+    expect(popup.style.bottom).toBe('396px');
+    expectVisible('A');
+  });
+
+  it('iOS: liest Werte nach, die sich ohne Ereignis noch ändern', () => {
+    const { popup } = setup();
+    focus('A');
+    viewport({ height: 416, offsetTop: 161 });
+    expect(popup.style.bottom).toBe('235px');
+    vv.offsetTop = 0;
+    settle();
+    expect(popup.style.bottom).toBe('396px');
+    expectVisible('A');
+  });
+
+  it('hält das Feld beim Wechsel über die Pfeiltasten sichtbar', () => {
+    const { scroller } = setup();
+    focus('A');
+    viewport({ height: 416 });
+    settle();
+    focus('B');
+    expectVisible('B');
+    focus('A');
+    expectVisible('A');
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+  });
+
+  it('überlässt nach einer Berührung dem Nutzer die Scrollposition', () => {
+    const { scroller } = setup();
+    focus('B');
+    viewport({ height: 416 });
+    fireEvent.pointerDown(scroller);
+    scroller.scrollTop = 0;
+    settle();
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it('Android: gleicht einen verkleinerten Layout-Viewport nicht doppelt aus', () => {
+    const { popup, footer } = setup();
+    focus('A');
+    setWindow({ innerHeight: 450 });
+    viewport({ height: 450 });
+    expect(popup.style.bottom).toBe('0px');
+    expect(popup.style.maxHeight).toBe('442px');
+    expect(footer).not.toHaveClass('sticky');
+    expectVisible('A');
+  });
+
+  it('Querformat: verkleinert den Kopf und hält das Feld sichtbar', () => {
+    const { popup } = setup();
+    setWindow({ innerWidth: 874, innerHeight: 402 });
+    viewport({ height: 402 });
+    focus('B');
+    viewport({ height: 200 });
+    expect(popup.style.bottom).toBe('202px');
+    expect(popup.querySelector('[role="presentation"]')).not.toHaveClass('pt-2');
+    expectVisible('B', 25);
+  });
+
+  it('wechselt ohne Textfeld, durch Browserleisten oder Zoom nicht in den Tastaturmodus', () => {
+    const { footer } = setup();
+    viewport({ height: 416 });
+    expect(footer).toHaveClass('sticky');
+    viewport({ height: 812 });
+    focus('C');
+    viewport({ height: 416 });
+    expect(footer).toHaveClass('sticky');
+    viewport({ height: 812 });
+    focus('A');
+    viewport({ height: 740 });
+    expect(footer).toHaveClass('sticky');
+    viewport({ height: 406, scale: 2 });
+    expect(footer).toHaveClass('sticky');
+  });
+});
+
+describe('MobileSubmitSheet Absenden über die Tastatur', () => {
+  it('nimmt den Fokus aus dem Feld, damit Status und Fehler im Footer sichtbar werden', () => {
+    const { onSubmit } = renderSubmitSheet();
+    const titel = screen.getByLabelText('Titel *');
+    act(() => titel.focus());
+    fireEvent.submit(document.getElementById('mobile-submit-form')!);
+    expect(titel).not.toHaveFocus();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });

@@ -173,6 +173,7 @@ describe('admin routes', () => {
       { bezelPx: -5 }, { bezelPx: 1.5 }, { fps: 10 }, { fps: 61 }, { drehungProMonitor: ['cw', 'cw'] },
       { drehungProMonitor: ['cw', 'cw', 'x'] }, { renderFensterStart: '25:00' }, { renderFensterEnde: '7:00' },
       { notfallBeitragId: unrendered }, { notfallBeitragId: 'nope' }, { archivZiel: 5 },
+      { renderFensterAktiv: 1 }, { renderFensterAktiv: 'true' }, { renderFensterAktiv: null },
     ];
     for (const payload of bad) expect((await call('PATCH', '/api/admin/einstellungen', payload)).statusCode, JSON.stringify(payload)).toBe(400);
     expect(t.app.ctx.einstellungen.get()).toEqual(before);
@@ -180,6 +181,17 @@ describe('admin routes', () => {
     const good = rendered();
     expect((await call('PATCH', '/api/admin/einstellungen', { notfallBeitragId: good })).json().notfallBeitragId).toBe(good);
     expect((await call('PATCH', '/api/admin/einstellungen', { notfallBeitragId: null })).json().notfallBeitragId).toBeNull();
+  });
+
+  it('switches the render window and keeps its times', async () => {
+    const url = '/api/admin/einstellungen';
+    expect((await call('GET', url)).json()).toMatchObject({ renderFensterAktiv: false, renderFensterStart: '01:00', renderFensterEnde: '06:00' });
+    expect((await call('PATCH', url, { renderFensterAktiv: true, renderFensterStart: '22:30' })).json())
+      .toMatchObject({ renderFensterAktiv: true, renderFensterStart: '22:30' });
+    expect((await call('PATCH', url, { fps: 25 })).json().renderFensterAktiv).toBe(true);
+    expect((await call('GET', '/api/admin/dashboard')).json().einstellungen.renderFensterAktiv).toBe(true);
+    await call('PATCH', url, { renderFensterAktiv: false });
+    expect((await call('GET', url)).json()).toMatchObject({ renderFensterAktiv: false, renderFensterStart: '22:30', renderFensterEnde: '06:00' });
   });
 
   it('stores laufzeitbalken and forwards it to the device playlist', async () => {

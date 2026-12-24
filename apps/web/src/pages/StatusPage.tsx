@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   computeTimelineDuration,
   formatAbspielzeitraum,
+  type Beitrag,
   type BeitragStatus,
   type Clip,
   type RenderStatus,
@@ -20,6 +21,7 @@ import {
   ShareIos,
   SkipPrev,
   Trash,
+  Xmark,
 } from 'iconoir-react';
 import { ApiError, beitragPreviewUrl, zurueckziehen } from '../api/client';
 import { AutosaveStatus } from '../components/AutosaveStatus';
@@ -27,6 +29,8 @@ import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
 import { MobileStudio } from '../components/mobile/MobileStudio';
+import { PreviewProcessingStatus } from '../components/PreviewProcessingStatus';
+import { PreviewProgressBar } from '../components/PreviewProgressBar';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
@@ -39,7 +43,7 @@ import {
 import { ActionMenu } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { showToast } from '../components/ui/Toaster';
-import { WallPreviewCanvas, formatTime } from '../components/WallPreviewCanvas';
+import { WallPreviewCanvas, formatTime, type WallPreviewCanvasHandle } from '../components/WallPreviewCanvas';
 import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
 import { useDesktopUploadPlacement } from '../hooks/useDesktopUploadPlacement';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -83,6 +87,87 @@ function renderStatusText(status: RenderStatus, fortschritt?: number, fehler?: s
       return `Renderfehler: ${fehler || 'Unbekannter Fehler'}`;
   }
 }
+
+type SchrittZustand = 'fertig' | 'aktuell' | 'fehler' | 'offen';
+
+/** Weg eines eingereichten Beitrags bis zur Videowand; nur Schritte, die der Server wirklich kennt. */
+function einreichungsSchritte({
+  status,
+  renderStatus,
+}: Pick<Beitrag, 'status' | 'renderStatus'>): Array<{ label: string; zustand: SchrittZustand }> | null {
+  if (status === 'entwurf' || status === 'archiviert') return null;
+  const freigegeben = status === 'freigegeben';
+  const gerendert = freigegeben && renderStatus === 'fertig';
+  return [
+    { label: 'Eingereicht', zustand: 'fertig' },
+    { label: 'Prüfung', zustand: freigegeben ? 'fertig' : status === 'abgelehnt' ? 'fehler' : 'aktuell' },
+    {
+      label: 'Rendern',
+      zustand: gerendert ? 'fertig' : !freigegeben ? 'offen' : renderStatus === 'fehler' ? 'fehler' : 'aktuell',
+    },
+    { label: 'Bereit', zustand: gerendert ? 'fertig' : 'offen' },
+  ];
+}
+
+const SCHRITT_TEXT: Record<SchrittZustand, string> = {
+  fertig: 'erledigt',
+  aktuell: 'aktueller Schritt',
+  fehler: 'nicht erfolgreich',
+  offen: 'steht noch aus',
+};
+
+const SCHRITT_PUNKT: Record<SchrittZustand, string> = {
+  fertig: 'border-emerald-400 bg-emerald-400 text-black',
+  aktuell: 'border-sky-400 bg-sky-400/15',
+  fehler: 'border-red-400 bg-red-400 text-black',
+  offen: 'border-white/25',
+};
+
+function EinreichungsSchritte({ beitrag }: { beitrag: Beitrag }) {
+  const schritte = einreichungsSchritte(beitrag);
+  if (!schritte) return null;
+  return (
+    <ol data-testid="submission-steps" aria-label="Stand der Einreichung" className="mt-4 grid grid-cols-4">
+      {schritte.map(({ label, zustand }, i) => (
+        <li
+          key={label}
+          data-state={zustand}
+          aria-current={zustand === 'aktuell' ? 'step' : undefined}
+          className="relative flex flex-col items-center gap-1.5"
+        >
+          {i > 0 && (
+            <span
+              className={cn(
+                'absolute top-3 right-1/2 mr-4 h-px w-[calc(100%-2rem)]',
+                zustand === 'offen' ? 'bg-white/15' : 'bg-white/45',
+              )}
+              aria-hidden="true"
+            />
+          )}
+          <span
+            className={cn('flex size-6 items-center justify-center rounded-full border', SCHRITT_PUNKT[zustand])}
+            aria-hidden="true"
+          >
+            {zustand === 'fertig' && <Check className="size-4" />}
+            {zustand === 'fehler' && <Xmark className="size-4" />}
+            {zustand === 'aktuell' && <span className="size-2 animate-pulse rounded-full bg-sky-400" />}
+          </span>
+          <span className={cn('text-[12px]', zustand === 'offen' ? 'text-zinc-400' : 'font-medium text-zinc-100')}>
+            {label}
+          </span>
+          <span className="sr-only">{SCHRITT_TEXT[zustand]}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+const RENDER_HINWEIS: Partial<Record<RenderStatus, string>> = {
+  ausstehend: 'Der Beitrag ist freigegeben. Das Rendern ist noch nicht geplant.',
+  geplant: 'Der Beitrag ist freigegeben. Das Rendern für die Videowand startet automatisch.',
+  laeuft: 'Der Beitrag wird für die Videowand gerendert.',
+  fertig: 'Fertig gerendert. Der Beitrag steht für die Videowand bereit.',
+};
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -258,6 +343,21 @@ export function StatusPage() {
     isDraft ? 0 : computeTimelineDuration(beitrag?.timeline ?? EMPTY_TIMELINE),
     { loop: true },
   );
+
+  const submittedCanvasRef = useRef<WallPreviewCanvasHandle | null>(null);
+  const pauseSubmitted = submittedPlayback.pause;
+  const handlePlaybackBlocked = useCallback(() => {
+    pauseSubmitted();
+    showToast({
+      id: 'status-playback-blocked',
+      title: 'Der Browser hat die Wiedergabe blockiert. Tippe noch einmal auf Abspielen oder schalte den Stromsparmodus aus.',
+    });
+  }, [pauseSubmitted]);
+  const submittedTimeline = beitrag?.timeline;
+  const timelineVideos = useMemo(() => {
+    const used = new Set(submittedTimeline?.clips.map((c) => c.assetId));
+    return assets.filter((a) => a.typ === 'video' && used.has(a.id));
+  }, [assets, submittedTimeline]);
 
   if (!id) {
     return (
@@ -701,12 +801,25 @@ export function StatusPage() {
             {abspielzeitraumText && (
               <p className="mt-0.5 text-[12px] text-zinc-400">Abspielzeitraum: {abspielzeitraumText}</p>
             )}
-            <div className="mt-4 flex flex-col gap-1.5 text-[13px] text-zinc-300 text-pretty">
+            <EinreichungsSchritte beitrag={beitrag} />
+            <div
+              className="mt-4 flex flex-col gap-1.5 text-[13px] text-zinc-300 text-pretty"
+              role="status"
+              aria-live="polite"
+            >
               {beitrag.status === 'eingereicht' && (
                 <p>Dein Beitrag wurde eingereicht und wartet auf Freigabe.</p>
               )}
-              {beitrag.status === 'freigegeben' && (
-                <p>{renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}</p>
+              {beitrag.status === 'freigegeben' && beitrag.renderStatus !== 'fehler' && (
+                <p>{RENDER_HINWEIS[beitrag.renderStatus]}</p>
+              )}
+              {beitrag.status === 'freigegeben' && beitrag.renderStatus === 'fehler' && (
+                <>
+                  <p className="break-words text-red-300">
+                    {renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}
+                  </p>
+                  <p>Das Team kann das Rendern erneut starten. Du musst nichts neu hochladen.</p>
+                </>
               )}
               {beitrag.status === 'abgelehnt' && <p>Dieser Beitrag wurde abgelehnt.</p>}
               {beitrag.status === 'abgelehnt' && beitrag.ablehnungsgrund && (
@@ -717,10 +830,25 @@ export function StatusPage() {
               {beitrag.status === 'archiviert' && <p>Dieser Beitrag wurde archiviert.</p>}
               {beitrag.status !== 'eingereicht' && <p className="text-zinc-400">{LOCKED_TEXT}</p>}
             </div>
+            {beitrag.status === 'freigegeben' && beitrag.renderStatus === 'laeuft' && (
+              <div data-testid="render-progress" className="mt-3 flex items-center gap-3">
+                <PreviewProgressBar
+                  progress={beitrag.renderFortschritt ?? undefined}
+                  label="Fortschritt beim Rendern"
+                  className="flex-1"
+                />
+                {typeof beitrag.renderFortschritt === 'number' && (
+                  <span className="font-mono text-[12px] text-zinc-200 tabular-nums">
+                    {Math.round(beitrag.renderFortschritt)} %
+                  </span>
+                )}
+              </div>
+            )}
           </section>
           <div className="flex w-full max-w-4xl flex-col items-center gap-3 mb-auto">
             {assets.length > 0 && beitrag.timeline.clips.length > 0 ? (
               <>
+                <PreviewProcessingStatus videos={timelineVideos} />
                 {/* Ab md misst sich die Leinwand an ihrer Höhe (wall-stage). */}
                 <div className="flex w-full flex-col md:h-[44dvh] md:shrink-0">
                   <WallPreviewCanvas
@@ -730,6 +858,8 @@ export function StatusPage() {
                     currentTime={submittedPlayback.currentTime}
                     playing={submittedPlayback.playing}
                     readOnly
+                    canvasHandleRef={submittedCanvasRef}
+                    onPlaybackBlocked={handlePlaybackBlocked}
                   />
                 </div>
                 <div className="flex w-full items-center gap-2" aria-label="Wiedergabe">
@@ -746,7 +876,11 @@ export function StatusPage() {
                     className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40 sm:size-9"
                     aria-label={submittedPlayback.playing ? 'Pause' : 'Abspielen'}
                     disabled={submittedDuration <= 0}
-                    onClick={() => submittedPlayback.togglePlay()}
+                    onClick={() => {
+                      // Muss in der Nutzergeste laufen, sonst blockiert iOS im Stromsparmodus.
+                      if (!submittedPlayback.playing) void submittedCanvasRef.current?.unlockPlayback();
+                      submittedPlayback.togglePlay();
+                    }}
                   >
                     {submittedPlayback.playing ? (
                       <PauseSolid className="size-4" aria-hidden="true" />

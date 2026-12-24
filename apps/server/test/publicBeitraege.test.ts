@@ -31,6 +31,22 @@ describe('public beitraege routes', () => {
     });
   }
 
+  it('tells clients when a preview could not be converted and serves the original instead', async () => {
+    const id = await draft();
+    const pfad = t.app.ctx.storage.assetPath('kaputt.mov');
+    writeFileSync(pfad, 'kein Video');
+    const asset = t.app.ctx.beitraege.addAsset(id, {
+      originalName: 'kaputt.mov', typ: 'video', mimeType: 'video/quicktime',
+      breite: 10, hoehe: 10, dauer: 5, groesseBytes: 10, pfad,
+    });
+    expect((await t.app.inject({ url: `/api/assets/${asset.id}/preview/status` })).json()).toEqual({ status: 'failed' });
+    const res = await t.app.inject({ url: `/api/assets/${asset.id}/preview` });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['x-preview-status']).toBe('failed');
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toBe('kein Video');
+  });
+
   it('returns public settings', async () => {
     t.app.ctx.einstellungen.update({ bezelPx: 99, fps: 30 });
     const res = await t.app.inject({ url: '/api/einstellungen/public' });

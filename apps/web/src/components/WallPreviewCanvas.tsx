@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -12,6 +13,7 @@ import {
 } from 'react';
 import {
   canvasSize,
+  computeTimelineDuration,
   isVideoClipLooped,
   monitorRects,
   normalizeDrehung,
@@ -29,7 +31,7 @@ import { assetFileUrl, assetVideoPosterUrl, assetVideoPreviewUrl } from '../api/
 import { isTutorialDemoAsset } from '../tutorial/demoIds';
 import { cn, ui } from '../lib/ui';
 import { computePositionSnap, computeRotationSnap, type SnapGuide } from '../lib/canvasSnapping';
-import { useVideoPreviewStatus } from '../hooks/useVideoPreviewStatus';
+import { useVideoPreviewStatuses } from '../hooks/useVideoPreviewStatus';
 import { PreviewProgressBar } from './PreviewProgressBar';
 
 export interface WallPreviewCanvasProps {
@@ -66,8 +68,8 @@ export interface WallPreviewCanvasProps {
 }
 
 export interface WallPreviewCanvasHandle {
-  /** Primes every cached video via `play()` → `pause()`; resolves `false` when the browser blocks playback. */
-  unlockPlayback: () => Promise<boolean>;
+  /** Primes the videos active at `atTime` (default: last rendered time) via `play()` → `pause()`; resolves `false` when the browser blocks playback. */
+  unlockPlayback: (atTime?: number) => Promise<boolean>;
 }
 
 const INTERNAL_WIDTH = 1920;
@@ -75,6 +77,23 @@ const FOCUS_WIDTH = 720;
 const FOCUS_HEIGHT = 1280;
 const MAX_PREVIEW_POLL_ATTEMPTS = 800;
 const MAX_CACHED_VIDEOS = 4;
+/** HEAD-Fehler in Folge, bevor ein Video als nicht ladbar gilt. */
+const MAX_POLL_ERRORS = 4;
+/** Ohne Daten nach dieser Zeit wird der Serverstatus auch ohne `error`-Event abgefragt (iOS meldet eine 202 nicht immer). */
+const LOAD_WATCHDOG_MS = 3000;
+/** Kurze Sprünge laufen ohne Ladehinweis; erst danach erscheint er. */
+const WAITING_SHOW_MS = 300;
+const WAITING_HIDE_MS = 200;
+const PAUSED_DRIFT = 0.03;
+const PLAYING_DRIFT = 0.4;
+const PLAY_START_DRIFT = 0.1;
+/** Bis zu diesem Rückstand spielt ein Video weiter, statt der Uhr mit immer neuen Sprüngen hinterherzulaufen. */
+const MAX_FOLLOW_SECONDS = 5;
+const STALE_SEEK_MS = 1000;
+/** So viele Sekunden vor Clip-Beginn wird das nächste Medium geladen. */
+const PRELOAD_AHEAD_SECONDS = 4;
+const FRAME_SNAPSHOT_MAX = 960;
+const FRAME_SNAPSHOT_INTERVAL_MS = 1000;
 
 function isNotAllowedError(err: unknown): boolean {
   return Boolean(err) && (err as { name?: string }).name === 'NotAllowedError';
@@ -146,48 +165,151 @@ interface CanvasEdit {
 type Media = HTMLImageElement | HTMLVideoElement;
 type VideoPreviewStatus = 'loading' | 'processing' | 'ready' | 'error';
 
+interface FrameSnapshot {
+  canvas: HTMLCanvasElement;
+  takenAt: number;
+}
+
 /**
- * Großes Overlay über dem Bereich eines Clips, dessen Browser-Vorschau noch erstellt wird. Aktive Clips nutzen den
- * HEAD-Polling-Status der Leinwand; Clips außerhalb des Playheads fragen `/preview/status` selbst ab.
+ * Element-Spur pro Clip: Überlappende Clips desselben Videos mit verschiedener Position brauchen eigene
+ * `<video>`-Elemente, sonst springen sie sich gegenseitig weg. Gleichlaufende Clips teilen sich eines.
  */
-function ProcessingOverlay({
+export function videoLanes(clips: Clip[]): Map<string, number> {
+  const lanes = new Map<string, number>();
+  const byAsset = new Map<string, Clip[][]>();
+  for (const clip of [...clips].sort((a, b) => a.start - b.start)) {
+    const assetLanes = byAsset.get(clip.assetId) ?? [];
+    byAsset.set(clip.assetId, assetLanes);
+    const fits = (other: Clip) =>
+      (other.start === clip.start && (other.inPunkt ?? 0) === (clip.inPunkt ?? 0)) ||
+      other.start + other.dauer <= clip.start + 0.001;
+    let lane = assetLanes.findIndex((members) => members.every(fits));
+    if (lane < 0) lane = assetLanes.push([]) - 1;
+    assetLanes[lane]!.push(clip);
+    lanes.set(clip.id, lane);
+  }
+  return lanes;
+}
+
+const assetIdOfKey = (key: string): string => key.split('#')[0]!;
+
+/** Letztes gültiges Bild sichern: `currentTime` zu setzen kann `readyState` unter HAVE_CURRENT_DATA drücken. */
+function captureFrame(cache: Map<string, FrameSnapshot>, key: string, video: HTMLVideoElement, force: boolean) {
+  if (video.readyState < 2 || video.seeking || !video.videoWidth || !video.videoHeight) return;
+  const previous = cache.get(key);
+  const now = performance.now();
+  if (!force && previous && now - previous.takenAt < FRAME_SNAPSHOT_INTERVAL_MS) return;
+  const canvas = previous?.canvas ?? document.createElement('canvas');
+  const factor = Math.min(1, FRAME_SNAPSHOT_MAX / Math.max(video.videoWidth, video.videoHeight));
+  const width = Math.max(1, Math.round(video.videoWidth * factor));
+  const height = Math.max(1, Math.round(video.videoHeight * factor));
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  try {
+    ctx.drawImage(video, 0, 0, width, height);
+    cache.set(key, { canvas, takenAt: now });
+  } catch {
+    /* Medium noch nicht bereit */
+  }
+}
+
+/** Wird die Zielstelle gerade lückenlos nachgeladen, sodass Weiterspielen schneller ist als ein neuer Sprung? */
+function canFollow(video: HTMLVideoElement, target: number): boolean {
+  const gap = target - video.currentTime;
+  if (gap <= 0 || gap > MAX_FOLLOW_SECONDS) return false;
+  const ranges = video.buffered;
+  const wanted = Number.isFinite(video.duration) ? Math.min(target + 1, video.duration - 0.1) : target + 1;
+  for (let i = 0; i < (ranges?.length ?? 0); i++) {
+    if (video.currentTime >= ranges.start(i) - 0.25 && video.currentTime <= ranges.end(i) + 0.25) {
+      return ranges.end(i) < wanted;
+    }
+  }
+  return false;
+}
+
+type OverlayState =
+  | { kind: 'processing'; progress?: number; queued: boolean }
+  | { kind: 'loading'; text: string }
+  | { kind: 'error'; text: string };
+
+/** Zustand eines Mediums über dem Bereich seines Clips; `@container` hält ihn auch auf schmalen Monitoren lesbar. */
+function MediaStateOverlay({
   asset,
   rect,
-  active,
-  canvasProcessing,
-  canvasProgress,
+  state,
+  onRetry,
 }: {
   asset: Asset;
   rect: CSSProperties;
-  active: boolean;
-  canvasProcessing: boolean;
-  canvasProgress?: number;
+  state: OverlayState;
+  onRetry: () => void;
 }) {
-  const polled = useVideoPreviewStatus(asset.id, { enabled: !active });
-  const processing =
-    active ? canvasProcessing : polled.status === 'processing';
-  if (!processing) return null;
-  const progress = active ? canvasProgress : polled.progress;
+  const card =
+    'flex w-full max-w-[17rem] flex-col items-center gap-2 rounded-lg border border-white/15 bg-black/80 px-2 py-2.5 text-center shadow-2xl shadow-black/60 backdrop-blur-sm @min-[12rem]:px-4 @min-[12rem]:py-3';
+  const spinner = (
+    <span
+      className="size-5 shrink-0 animate-spin rounded-full border-2 border-white/15 border-t-sky-400 @min-[12rem]:size-6"
+      aria-hidden="true"
+    />
+  );
+  const name = (
+    <p className="hidden w-full truncate text-[11px] text-zinc-300 @min-[12rem]:block" title={asset.originalName}>
+      {asset.originalName}
+    </p>
+  );
   return (
     <div
-      data-testid="video-preview-processing-overlay"
-      className="pointer-events-none absolute z-10 flex items-center justify-center p-2"
+      data-testid={`video-preview-${state.kind}-overlay`}
+      className="@container pointer-events-none absolute z-10 flex items-center justify-center p-1 @min-[12rem]:p-2"
       style={rect}
     >
-      <div className="flex w-full max-w-[17rem] flex-col items-center gap-2 rounded-lg border border-white/15 bg-black/80 px-4 py-3 text-center shadow-2xl shadow-black/60 backdrop-blur-sm">
-        <span className="size-6 animate-spin rounded-full border-2 border-white/15 border-t-sky-400" aria-hidden="true" />
-        <p className="text-[11px] font-medium text-emerald-300">Upload fertig</p>
-        <p className="-mt-1.5 text-[13px] font-semibold text-zinc-50">
-          {typeof progress === 'number' ? 'Vorschau wird konvertiert…' : 'Wartet auf Konvertierung…'}
-        </p>
-        <p className="w-full truncate text-[11px] text-zinc-400" title={asset.originalName}>
-          {asset.originalName}
-        </p>
-        <PreviewProgressBar progress={progress} label={`Vorschau für ${asset.originalName} wird erstellt`} className="w-full" />
-        {typeof progress === 'number' && (
-          <span className="font-mono text-[12px] text-zinc-300 tabular-nums">{Math.round(progress)} %</span>
-        )}
-      </div>
+      {state.kind === 'processing' && (
+        <div className={card}>
+          {spinner}
+          <p className="text-[11px] font-medium text-emerald-300">Upload fertig</p>
+          <p className="-mt-1.5 text-[11px] font-semibold text-zinc-50 @min-[12rem]:text-[13px]">
+            {state.queued ? 'Wartet auf Konvertierung…' : 'Vorschau wird konvertiert…'}
+          </p>
+          {name}
+          <PreviewProgressBar
+            progress={state.progress}
+            label={`Vorschau für ${asset.originalName} wird erstellt`}
+            className="w-full"
+          />
+          {typeof state.progress === 'number' && (
+            <span className="font-mono text-[12px] text-zinc-300 tabular-nums">{Math.round(state.progress)} %</span>
+          )}
+        </div>
+      )}
+      {state.kind === 'loading' && (
+        <div className="flex max-w-full items-center gap-2 rounded-2xl border border-white/15 bg-black/80 px-3 py-1.5 text-[12px] font-medium text-zinc-50 shadow-lg shadow-black/50">
+          <span
+            className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-white/20 border-t-sky-400"
+            aria-hidden="true"
+          />
+          <span>{state.text}</span>
+        </div>
+      )}
+      {state.kind === 'error' && (
+        <div className={card}>
+          <p className="text-[12px] font-semibold text-amber-200 @min-[12rem]:text-[13px]">{state.text}</p>
+          {name}
+          <button
+            type="button"
+            aria-label={`${asset.originalName} erneut laden`}
+            className={cn(ui.secondary, 'pointer-events-auto px-2 text-[12px]')}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRetry();
+            }}
+          >
+            Erneut laden
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -203,7 +325,7 @@ export function WallPreviewCanvas({
   bezelPx,
   timeline,
   assets,
-  currentTime,
+  currentTime: clockTime,
   playing,
   selectedClipId = null,
   readOnly = false,
@@ -220,6 +342,11 @@ export function WallPreviewCanvas({
   onPlaybackBlocked,
   canvasHandleRef,
 }: WallPreviewCanvasProps) {
+  // Ganz am Ende ist kein Clip mehr aktiv; statt Schwarz bleibt dort das letzte Bild stehen.
+  const totalDuration = computeTimelineDuration(timeline);
+  const atEnd = totalDuration > 0 && Math.abs(clockTime - totalDuration) < 0.001;
+  const currentTime = atEnd ? totalDuration - 0.001 : clockTime;
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoHostRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<Map<string, Media>>(new Map());
@@ -228,10 +355,24 @@ export function WallPreviewCanvas({
   const pollingActiveRef = useRef<Set<string>>(new Set());
   const pollVisibilityCleanupRef = useRef<Map<string, () => void>>(new Map());
   const reloadCountRef = useRef<Map<string, number>>(new Map());
+  const lastReloadRef = useRef<Map<string, number>>(new Map());
+  const loadWatchdogRef = useRef<Map<string, number>>(new Map());
+  const snapshotRef = useRef<Map<string, FrameSnapshot>>(new Map());
+  const seekStartedRef = useRef<Map<string, number>>(new Map());
+  /** Elemente, die seit dem letzten Start der Wiedergabe schon an die Uhr angeglichen wurden. */
+  const syncedRef = useRef<Set<string>>(new Set());
+  const waitingRef = useRef('');
+  const waitingTimerRef = useRef<number | undefined>(undefined);
   const unmountedRef = useRef(false);
   const [mediaTick, setMediaTick] = useState(0);
   const [videoStatuses, setVideoStatuses] = useState<Record<string, VideoPreviewStatus>>({});
   const [videoProgress, setVideoProgress] = useState<Record<string, number | undefined>>({});
+  /** Videos, deren Konvertierung der Server als begonnen meldet, auch wenn der Prozentwert fehlt. */
+  const [videoConverting, setVideoConverting] = useState<Record<string, boolean>>({});
+  /** Videos, deren Konvertierung laut Server fehlgeschlagen ist. */
+  const [conversionFailed, setConversionFailed] = useState<Record<string, boolean>>({});
+  /** Aktive Clips ohne Bild an der aktuellen Position, mit `|` verbunden: `n:<id>` noch ganz ohne, `s:<id>` nach einem Sprung. */
+  const [waitingClipIds, setWaitingClipIds] = useState('');
   const [dropZone, setDropZone] = useState<ClipBereich | null>(null);
   const [canvasEdit, setCanvasEdit] = useState<CanvasEdit | null>(null);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
@@ -242,6 +383,18 @@ export function WallPreviewCanvas({
   timelineRef.current = timeline;
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
+  const lanes = useMemo(() => videoLanes(timeline.clips), [timeline]);
+  const lanesRef = useRef(lanes);
+  lanesRef.current = lanes;
+  /** Cache-Schlüssel des Mediums: Asset-ID, ab der zweiten Spur mit `#n`. */
+  const mediaKeyOf = (clip: Clip): string => {
+    const lane = lanesRef.current.get(clip.id) ?? 0;
+    return lane === 0 ? clip.assetId : `${clip.assetId}#${lane}`;
+  };
 
   const onPlaybackBlockedRef = useRef(onPlaybackBlocked);
   onPlaybackBlockedRef.current = onPlaybackBlocked;
@@ -264,11 +417,12 @@ export function WallPreviewCanvas({
     setVideoStatuses((prev) => (prev[assetId] === status ? prev : { ...prev, [assetId]: status }));
   }, []);
 
-  const clearPollTimer = useCallback((assetId: string) => {
-    const id = pollTimersRef.current.get(assetId);
-    if (id !== undefined) {
+  const clearPollTimer = useCallback((key: string) => {
+    for (const timers of [pollTimersRef.current, loadWatchdogRef.current]) {
+      const id = timers.get(key);
+      if (id === undefined) continue;
       window.clearTimeout(id);
-      pollTimersRef.current.delete(assetId);
+      timers.delete(key);
     }
   }, []);
 
@@ -284,60 +438,71 @@ export function WallPreviewCanvas({
   }, []);
 
   const pollPreviewReady = useCallback(
-    async (assetId: string, video: HTMLVideoElement, attempt: number) => {
-      pollTimersRef.current.delete(assetId);
-      if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
-      if (pollingActiveRef.current.has(assetId)) return;
+    async (key: string, video: HTMLVideoElement, attempt: number, { errors = 0, probe = false } = {}) => {
+      const assetId = assetIdOfKey(key);
+      pollTimersRef.current.delete(key);
+      if (unmountedRef.current || mediaRef.current.get(key) !== video) return;
+      if (pollingActiveRef.current.has(key)) return;
       if (typeof document !== 'undefined' && document.hidden === true) {
         // Backgrounded tab: don't burn attempts; re-check once the tab is visible again.
-        pollVisibilityCleanupRef.current.get(assetId)?.();
+        pollVisibilityCleanupRef.current.get(key)?.();
         const onVisible = () => {
           if (document.hidden) return;
-          pollVisibilityCleanupRef.current.get(assetId)?.();
-          void pollPreviewReady(assetId, video, attempt);
+          pollVisibilityCleanupRef.current.get(key)?.();
+          void pollPreviewReady(key, video, attempt, { errors, probe });
         };
         document.addEventListener('visibilitychange', onVisible);
-        pollVisibilityCleanupRef.current.set(assetId, () => {
+        pollVisibilityCleanupRef.current.set(key, () => {
           document.removeEventListener('visibilitychange', onVisible);
-          pollVisibilityCleanupRef.current.delete(assetId);
+          pollVisibilityCleanupRef.current.delete(key);
         });
         return;
       }
       if (isTutorialDemoAsset(assetId)) {
         // Static bundled file: never "processing", so no HEAD polling.
-        setVideoStatus(assetId, 'error');
+        if (!probe) setVideoStatus(assetId, 'error');
         ensurePoster(assetId);
         return;
       }
-      pollingActiveRef.current.add(assetId);
+      const again = (nextErrors: number) => {
+        const timerId = window.setTimeout(() => {
+          void pollPreviewReady(key, video, attempt + 1, { errors: nextErrors, probe });
+        }, 1500);
+        pollTimersRef.current.set(key, timerId);
+      };
+      pollingActiveRef.current.add(key);
       try {
         const res = await fetch(assetVideoPreviewUrl(assetId), { method: 'HEAD', cache: 'no-store' });
-        if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
+        if (unmountedRef.current || mediaRef.current.get(key) !== video) return;
 
         if (res.status === 202) {
           const rawProgress = Number(res.headers?.get?.('X-Preview-Progress') ?? Number.NaN);
           const progress = Number.isFinite(rawProgress) ? Math.max(0, Math.min(100, rawProgress)) : undefined;
+          const converting = progress !== undefined || res.headers?.get?.('X-Preview-Phase') === 'converting';
           setVideoProgress((prev) => (prev[assetId] === progress ? prev : { ...prev, [assetId]: progress }));
+          setVideoConverting((prev) => (prev[assetId] === converting ? prev : { ...prev, [assetId]: converting }));
           setVideoStatus(assetId, 'processing');
           ensurePoster(assetId);
-          if (attempt < MAX_PREVIEW_POLL_ATTEMPTS) {
-            const timerId = window.setTimeout(() => {
-              void pollPreviewReady(assetId, video, attempt + 1);
-            }, 1500);
-            pollTimersRef.current.set(assetId, timerId);
-          } else {
-            setVideoStatus(assetId, 'error');
-          }
+          // Ab hier muss die Quelle neu gesetzt werden, sobald die Vorschau fertig ist.
+          probe = false;
+          if (attempt < MAX_PREVIEW_POLL_ATTEMPTS) again(0);
+          else setVideoStatus(assetId, 'error');
           return;
         }
 
         if (res.ok) {
-          clearPollTimer(assetId);
-          const reloads = reloadCountRef.current.get(assetId) ?? 0;
+          clearPollTimer(key);
+          const failed = res.headers?.get?.('X-Preview-Status') === 'failed';
+          setConversionFailed((prev) => ((prev[assetId] ?? false) === failed ? prev : { ...prev, [assetId]: failed }));
+          if (probe) return;
+          const now = Date.now();
+          if (now - (lastReloadRef.current.get(key) ?? 0) > 60_000) reloadCountRef.current.delete(key);
+          const reloads = reloadCountRef.current.get(key) ?? 0;
           if (reloads < 2) {
-            reloadCountRef.current.set(assetId, reloads + 1);
+            reloadCountRef.current.set(key, reloads + 1);
+            lastReloadRef.current.set(key, now);
             setVideoStatus(assetId, 'loading');
-            video.src = `${assetVideoPreviewUrl(assetId)}?v=${Date.now()}`;
+            video.src = `${assetVideoPreviewUrl(assetId)}?v=${now}`;
           } else {
             setVideoStatus(assetId, 'error');
             ensurePoster(assetId);
@@ -345,23 +510,31 @@ export function WallPreviewCanvas({
           return;
         }
 
+        if (res.status >= 500 && errors < MAX_POLL_ERRORS) {
+          again(errors + 1);
+          return;
+        }
         setVideoStatus(assetId, 'error');
         ensurePoster(assetId);
       } catch {
-        if (unmountedRef.current || mediaRef.current.get(assetId) !== video) return;
+        if (unmountedRef.current || mediaRef.current.get(key) !== video) return;
+        if (errors < MAX_POLL_ERRORS) {
+          again(errors + 1);
+          return;
+        }
         setVideoStatus(assetId, 'error');
         ensurePoster(assetId);
       } finally {
-        pollingActiveRef.current.delete(assetId);
+        pollingActiveRef.current.delete(key);
       }
     },
     [clearPollTimer, ensurePoster, setVideoStatus],
   );
 
   const getMedia = useCallback(
-    (asset: Asset): Media | null => {
+    (asset: Asset, key: string): Media | null => {
       const cache = mediaRef.current;
-      let el = cache.get(asset.id);
+      let el = cache.get(key);
       if (!el) {
         if (asset.typ === 'video') {
           const v = document.createElement('video');
@@ -372,7 +545,7 @@ export function WallPreviewCanvas({
           videoHostRef.current?.appendChild(v);
 
           const markReady = () => {
-            clearPollTimer(asset.id);
+            clearPollTimer(key);
             setVideoStatus(asset.id, 'ready');
             setMediaTick((n) => n + 1);
           };
@@ -387,29 +560,87 @@ export function WallPreviewCanvas({
           });
           v.addEventListener('error', () => {
             ensurePoster(asset.id);
-            if (!pollTimersRef.current.has(asset.id)) {
-              void pollPreviewReady(asset.id, v, 0);
+            if (!pollTimersRef.current.has(key)) {
+              void pollPreviewReady(key, v, 0);
             }
           });
 
           setVideoStatus(asset.id, 'loading');
+          ensurePoster(asset.id);
           v.src = assetVideoPreviewUrl(asset.id);
+          loadWatchdogRef.current.set(
+            key,
+            window.setTimeout(() => {
+              loadWatchdogRef.current.delete(key);
+              if (v.readyState === 0 && !pollTimersRef.current.has(key)) void pollPreviewReady(key, v, 0, { probe: true });
+            }, LOAD_WATCHDOG_MS),
+          );
           el = v;
         } else {
           const img = new Image();
           img.crossOrigin = 'anonymous';
           img.addEventListener('load', () => {
-            if (!unmountedRef.current) setMediaTick((n) => n + 1);
+            if (unmountedRef.current) return;
+            setVideoStatus(asset.id, 'ready');
+            setMediaTick((n) => n + 1);
           });
+          img.addEventListener('error', () => setVideoStatus(asset.id, 'error'));
           img.src = assetFileUrl(asset.id);
           el = img;
         }
-        cache.set(asset.id, el);
+        cache.set(key, el);
       }
       return el;
     },
     [clearPollTimer, ensurePoster, pollPreviewReady, setVideoStatus],
   );
+
+  const retryMedia = (assetId: string) => {
+    setVideoStatus(assetId, 'loading');
+    mediaRef.current.forEach((el, key) => {
+      if (assetIdOfKey(key) !== assetId) return;
+      if (el instanceof HTMLVideoElement) {
+        reloadCountRef.current.delete(key);
+        clearPollTimer(key);
+        void pollPreviewReady(key, el, 0);
+      } else {
+        el.src = `${assetFileUrl(assetId)}?v=${Date.now()}`;
+      }
+    });
+    setMediaTick((n) => n + 1);
+  };
+
+  const seekVideo = (key: string, video: HTMLVideoElement, target: number) => {
+    captureFrame(snapshotRef.current, key, video, true);
+    seekStartedRef.current.set(key, performance.now());
+    video.currentTime = target;
+  };
+
+  /** Bringt ein Video auf die Quellzeit der Uhr und in den passenden Wiedergabezustand. */
+  const syncVideo = (key: string, video: HTMLVideoElement, target: number) => {
+    if (video.readyState < 1) return;
+    const drift = Math.abs(video.currentTime - target);
+    if (playing && !syncedRef.current.has(key)) {
+      // Erster Abgleich nach Play: auch ein noch laufender Sprung auf eine alte Stelle wird ersetzt.
+      syncedRef.current.add(key);
+      if (drift > PLAY_START_DRIFT) seekVideo(key, video, target);
+    } else if (video.seeking) {
+      const stale = performance.now() - (seekStartedRef.current.get(key) ?? 0) > STALE_SEEK_MS;
+      if (stale && drift > (playing ? MAX_FOLLOW_SECONDS : PLAYING_DRIFT)) seekVideo(key, video, target);
+    } else if (!playing) {
+      if (drift > PAUSED_DRIFT) seekVideo(key, video, target);
+    } else if (drift > (video.ended ? PLAY_START_DRIFT : PLAYING_DRIFT) && !canFollow(video, target)) {
+      seekVideo(key, video, target);
+    }
+
+    if (!playing) {
+      if (!video.paused) video.pause();
+    } else if (video.paused && !video.error && !video.ended) {
+      void Promise.resolve(video.play()).catch((err: unknown) => {
+        if (isNotAllowedError(err)) onPlaybackBlockedRef.current?.();
+      });
+    }
+  };
 
   // Cleanup beim Unmount
   useEffect(() => {
@@ -419,12 +650,19 @@ export function WallPreviewCanvas({
     const timers = pollTimersRef.current;
     const polling = pollingActiveRef.current;
     const visibilityCleanups = pollVisibilityCleanupRef.current;
+    const watchdogs = loadWatchdogRef.current;
+    const snapshots = snapshotRef.current;
     return () => {
       unmountedRef.current = true;
       timers.forEach((id) => window.clearTimeout(id));
       timers.clear();
       Array.from(visibilityCleanups.values()).forEach((fn) => fn());
       visibilityCleanups.clear();
+      watchdogs.forEach((id) => window.clearTimeout(id));
+      watchdogs.clear();
+      window.clearTimeout(waitingTimerRef.current);
+      waitingRef.current = '';
+      snapshots.clear();
       polling.clear();
       cache.forEach((el) => {
         if (el instanceof HTMLVideoElement) {
@@ -469,16 +707,19 @@ export function WallPreviewCanvas({
     ctx.fillRect(0, 0, wall.width, wall.height);
 
     const assetMap = new Map(assets.map((a) => [a.id, a]));
-    const activeAssetIds = new Set<string>();
+    const activeKeys = new Set<string>();
     for (const clip of timeline.clips) {
       if (currentTime < clip.start || currentTime >= clip.start + clip.dauer) continue;
       if (!clipVisibleInFocus(clip)) continue;
-      if (assetMap.has(clip.assetId)) activeAssetIds.add(clip.assetId);
+      if (assetMap.has(clip.assetId)) activeKeys.add(mediaKeyOf(clip));
     }
+    syncedRef.current.forEach((key) => {
+      if (!playing || !activeKeys.has(key)) syncedRef.current.delete(key);
+    });
 
     // Videos pausieren, deren Asset zum aktuellen Zeitpunkt in keinem aktiven Clip liegt.
-    mediaRef.current.forEach((el, assetId) => {
-      if (el instanceof HTMLVideoElement && !activeAssetIds.has(assetId) && !el.paused) {
+    mediaRef.current.forEach((el, key) => {
+      if (el instanceof HTMLVideoElement && !activeKeys.has(key) && !el.paused) {
         try {
           el.pause();
         } catch {
@@ -487,43 +728,53 @@ export function WallPreviewCanvas({
       }
     });
 
+    // Medien des nächsten Clips vorab laden, damit an der Clip-Grenze schon ein Bild da ist.
+    for (const clip of timeline.clips) {
+      if (clip.start <= currentTime || clip.start - currentTime > PRELOAD_AHEAD_SECONDS) continue;
+      const asset = assetMap.get(clip.assetId);
+      const key = mediaKeyOf(clip);
+      if (!asset || !clipVisibleInFocus(clip) || activeKeys.has(key)) continue;
+      const el = getMedia(asset, key);
+      if (!(el instanceof HTMLVideoElement) || el.readyState < 1 || el.seeking) continue;
+      const startTime = resolveVideoSourceTime(clip, asset, 0);
+      if (Math.abs(el.currentTime - startTime) > PLAY_START_DRIFT) seekVideo(key, el, startTime);
+    }
+
+    const waiting: string[] = [];
     for (const clip of timeline.clips) {
       if (currentTime < clip.start || currentTime >= clip.start + clip.dauer) continue;
       if (!clipVisibleInFocus(clip)) continue;
       const asset = assetMap.get(clip.assetId);
       if (!asset) continue;
-      const el = getMedia(asset);
+      const key = mediaKeyOf(clip);
+      const el = getMedia(asset, key);
       if (!el) continue;
 
-      let drawSource: Media = el;
+      let drawSource: Media | HTMLCanvasElement = el;
       if (el instanceof HTMLVideoElement) {
-        const target = resolveVideoSourceTime(clip, asset, currentTime - clip.start);
+        const wanted = resolveVideoSourceTime(clip, asset, currentTime - clip.start);
+        // Die Vorschau kann einige Millisekunden kürzer sein als das Original.
+        const target = Number.isFinite(el.duration) && el.duration > 0.1 ? Math.min(wanted, el.duration - 0.05) : wanted;
         el.loop = isVideoClipLooped(clip, asset) && (clip.inPunkt ?? 0) <= 0.001;
-        if (el.readyState >= 2) {
-          if (playing) {
-            if (!el.seeking && (el.ended || Math.abs(el.currentTime - target) > 0.4)) el.currentTime = target;
-            if (el.paused) {
-              void el.play().catch((err: unknown) => {
-                if (isNotAllowedError(err)) onPlaybackBlockedRef.current?.();
-              });
-            }
-          } else {
-            if (!el.paused) el.pause();
-            if (!el.seeking && Math.abs(el.currentTime - target) > 0.03) el.currentTime = target;
-          }
-          drawSource = el;
+        syncVideo(key, el, target);
+        const frameReady = el.readyState >= 2 && !el.seeking;
+        if (!frameReady || (playing && Math.abs(el.currentTime - target) > PLAYING_DRIFT)) {
+          waiting.push(`${snapshotRef.current.has(key) ? 's' : 'n'}:${clip.id}`);
+        }
+        if (frameReady) {
+          captureFrame(snapshotRef.current, key, el, false);
         } else {
-          if (el.readyState === 1 && !playing && !el.seeking && Math.abs(el.currentTime - target) > 0.03) {
-            el.currentTime = target;
-          }
+          // Beim Springen und Nachladen bleibt das letzte Bild stehen (Safari liefert dann auch bei readyState 2 nichts).
+          const snapshot = snapshotRef.current.get(key);
           const poster = posterRef.current.get(asset.id);
-          if (poster && poster.complete && poster.naturalWidth > 0) {
+          if (snapshot) drawSource = snapshot.canvas;
+          else if (el.readyState < 2) {
+            if (!poster || !poster.complete || poster.naturalWidth === 0) continue;
             drawSource = poster;
-          } else {
-            continue;
           }
         }
       } else if (!el.complete || el.naturalWidth === 0) {
+        waiting.push(`n:${clip.id}`);
         continue;
       }
 
@@ -579,6 +830,16 @@ export function WallPreviewCanvas({
     ctx.lineWidth = 4;
     for (const r of rects) ctx.strokeRect(r.x, r.y, r.width, r.height);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    const waitingIds = waiting.join('|');
+    if (waitingIds !== waitingRef.current) {
+      waitingRef.current = waitingIds;
+      window.clearTimeout(waitingTimerRef.current);
+      waitingTimerRef.current = window.setTimeout(
+        () => setWaitingClipIds(waitingIds),
+        waitingIds ? WAITING_SHOW_MS : WAITING_HIDE_MS,
+      );
+    }
   }, [
     bezelPx,
     timeline,
@@ -598,6 +859,21 @@ export function WallPreviewCanvas({
     readOnly,
   ]);
 
+  // Während ein Hinweis steht, regelmäßig nachsehen: Ein hängender Sprung meldet sonst kein Ereignis mehr.
+  useEffect(() => {
+    if (!waitingClipIds) return;
+    const timer = window.setInterval(() => {
+      mediaRef.current.forEach((el, key) => {
+        // iOS lädt pausiert oft nur Metadaten; ein Sprung auf die aktuelle Stelle holt das erste Bild.
+        if (!(el instanceof HTMLVideoElement) || el.readyState !== 1 || el.seeking || seekStartedRef.current.has(key)) return;
+        seekStartedRef.current.set(key, performance.now());
+        el.currentTime = el.currentTime || 0.001;
+      });
+      setMediaTick((n) => n + 1);
+    }, STALE_SEEK_MS);
+    return () => window.clearInterval(timer);
+  }, [waitingClipIds]);
+
   // Pausieren, wenn nicht abgespielt wird
   useEffect(() => {
     if (playing) return;
@@ -609,27 +885,32 @@ export function WallPreviewCanvas({
   useImperativeHandle(
     canvasHandleRef,
     () => ({
-      unlockPlayback: async () => {
+      unlockPlayback: async (atTime) => {
         // Only prime videos that matter right now: active clips at the playhead (on the focused monitor).
-        const assetIds = new Set<string>();
+        const targets = new Map<string, number>();
+        const t = atTime ?? currentTimeRef.current;
         for (const clip of timelineRef.current.clips) {
-          const t = currentTimeRef.current;
           if (t < clip.start || t >= clip.start + clip.dauer) continue;
           if (!clipVisibleInFocus(clip)) continue;
-          assetIds.add(clip.assetId);
+          const asset = assetsRef.current.find((a) => a.id === clip.assetId);
+          targets.set(mediaKeyOf(clip), resolveVideoSourceTime(clip, asset, t - clip.start));
         }
         // Start every play() synchronously so all calls stay inside the user gesture.
         const attempts: Promise<void>[] = [];
-        mediaRef.current.forEach((el, assetId) => {
+        mediaRef.current.forEach((el, key) => {
           if (!(el instanceof HTMLVideoElement) || typeof el.play !== 'function') return;
-          if (!assetIds.has(assetId)) return;
+          const target = targets.get(key);
+          if (target === undefined) return;
           el.muted = true;
           el.playsInline = true;
           const wasPaused = el.paused;
+          // Ein Sprung kann noch auf eine alte Stelle laufen; ohne Korrektur startet iOS dort.
+          if (el.readyState >= 1 && Math.abs(el.currentTime - target) > PLAY_START_DRIFT) seekVideo(key, el, target);
           try {
             attempts.push(
               Promise.resolve(el.play()).then(() => {
-                if (wasPaused) el.pause();
+                // Läuft die Uhr inzwischen, gehört das Element schon der Wiedergabe.
+                if (wasPaused && !playingRef.current) el.pause();
               }),
             );
           } catch (err) {
@@ -656,7 +937,8 @@ export function WallPreviewCanvas({
     const videos = Array.from(cache.entries()).filter(([, el]) => el instanceof HTMLVideoElement);
     if (videos.length <= MAX_CACHED_VIDEOS) return;
     const used = new Set(timeline.clips.map((c) => c.assetId));
-    for (const [assetId, el] of videos) {
+    for (const [key, el] of videos) {
+      const assetId = assetIdOfKey(key);
       if (used.has(assetId)) continue;
       const video = el as HTMLVideoElement;
       try {
@@ -671,11 +953,13 @@ export function WallPreviewCanvas({
         /* jsdom: not implemented */
       }
       video.remove();
-      cache.delete(assetId);
-      clearPollTimer(assetId);
-      pollVisibilityCleanupRef.current.get(assetId)?.();
-      pollingActiveRef.current.delete(assetId);
-      reloadCountRef.current.delete(assetId);
+      cache.delete(key);
+      clearPollTimer(key);
+      pollVisibilityCleanupRef.current.get(key)?.();
+      pollingActiveRef.current.delete(key);
+      reloadCountRef.current.delete(key);
+      snapshotRef.current.delete(key);
+      posterRef.current.delete(assetId);
     }
   }, [evictUnusedVideos, timeline, mediaTick, clearPollTimer]);
 
@@ -837,18 +1121,64 @@ export function WallPreviewCanvas({
   const hasProcessingVideo = timelineVideoIds.some((id) => videoStatuses[id] === 'processing');
   const hasErrorVideo = !hasProcessingVideo && timelineVideoIds.some((id) => videoStatuses[id] === 'error');
 
-  // Ein Overlay pro Video der Timeline über dem Bereich seines (bevorzugt aktiven) Clips; sichtbar nur während der Proxy-Erstellung.
+  // Aktive Clips kennen ihren Status aus dem Ladevorgang der Leinwand; die übrigen fragen `/preview/status` ab.
   const overlayRects = monitorRects(bezelPx);
   const isActiveClip = (c: { start: number; dauer: number }) => currentTime >= c.start && currentTime < c.start + c.dauer;
-  const processingOverlays = timelineVideoIds.map((assetId) => {
-    const clips = timeline.clips.filter((c) => c.assetId === assetId && clipVisibleInFocus(c));
-    const clip = clips.find(isActiveClip) ?? clips[0]!;
+  const visibleClips = timeline.clips.filter((c) => clipVisibleInFocus(c) && assetById.has(c.assetId));
+  const activeVisible = visibleClips.filter(isActiveClip);
+  const { states: polledStates } = useVideoPreviewStatuses(
+    timelineVideoIds.filter((id) => !activeVisible.some((c) => c.assetId === id)),
+  );
+  const waitingSet = new Set(waitingClipIds.split('|'));
+  const activeOverlayState = (clip: Clip, asset: Asset): OverlayState | null => {
+    const status = videoStatuses[asset.id];
+    const isVideo = asset.typ === 'video';
+    if (status === 'processing') {
+      const progress = videoProgress[asset.id];
+      return { kind: 'processing', progress, queued: progress === undefined && !videoConverting[asset.id] };
+    }
+    if (status === 'error') {
+      if (!isVideo) return { kind: 'error', text: 'Bild konnte nicht geladen werden.' };
+      return {
+        kind: 'error',
+        text: conversionFailed[asset.id]
+          ? 'Vorschau konnte nicht erstellt werden. Das Original ist gespeichert.'
+          : 'Vorschau konnte nicht geladen werden.',
+      };
+    }
+    if (waitingSet.has(`n:${clip.id}`)) return { kind: 'loading', text: isVideo ? 'Video lädt…' : 'Bild lädt…' };
+    if (waitingSet.has(`s:${clip.id}`)) return { kind: 'loading', text: playing ? 'Video puffert…' : 'Stelle lädt…' };
+    return null;
+  };
+  // Höchstens ein Overlay pro Bereich; das eines späteren Clips nur, wenn dort gerade nichts läuft.
+  const overlays = new Map<string, { asset: Asset; rect: CSSProperties; state: OverlayState }>();
+  for (const clip of [...activeVisible, ...visibleClips.filter((c) => !isActiveClip(c))]) {
+    const area = focused ? 'alle' : String(clip.bereich);
+    if (overlays.has(area)) continue;
+    const asset = assetById.get(clip.assetId)!;
+    let state: OverlayState | null;
+    if (isActiveClip(clip)) {
+      state = activeOverlayState(clip, asset);
+    } else {
+      const polled = polledStates[asset.id];
+      if (polled?.status !== 'processing') continue;
+      if (activeVisible.some((c) => focused || c.bereich === 'alle' || clip.bereich === 'alle' || c.bereich === clip.bereich)) continue;
+      state = {
+        kind: 'processing',
+        progress: polled.progress,
+        queued: polled.progress === undefined && polled.phase !== 'converting',
+      };
+    }
+    if (!state) continue;
     const r = clip.bereich === 'alle' || focused ? null : overlayRects[clip.bereich - 1];
     const rect: CSSProperties = r
       ? { left: pct(r.x, wall.width), top: pct(r.y, wall.height), width: pct(r.width, wall.width), height: pct(r.height, wall.height) }
       : { inset: 0 };
-    return { key: assetId, asset: assetById.get(assetId)!, rect, active: isActiveClip(clip) };
-  });
+    overlays.set(area, { asset, rect, state });
+  }
+  const overlayList = Array.from(overlays.entries());
+  // Prozentwerte und Konvertierung bleiben außen vor; die meldet PreviewProcessingStatus.
+  const liveText = overlayList.map(([, o]) => (o.state.kind === 'processing' ? '' : o.state.text)).filter(Boolean)[0] ?? '';
 
   const statusPill = hasProcessingVideo ? (
     <span data-testid="video-preview-processing" className={cn(ui.badge, 'border-white/15 text-zinc-200')}>
@@ -936,20 +1266,9 @@ export function WallPreviewCanvas({
               aria-label={focused ? `Vorschau von Monitor ${focusMonitor}` : 'Vorschau der Videowand mit drei Monitoren'}
             />
 
-            {readOnly && statusPill && (
+            {readOnly && statusPill && overlayList.length === 0 && (
               <div className="pointer-events-none absolute bottom-3 left-3 z-10">{statusPill}</div>
             )}
-
-            {processingOverlays.map(({ key, rect, asset, active }) => (
-              <ProcessingOverlay
-                key={key}
-                asset={asset}
-                rect={rect}
-                active={active}
-                canvasProcessing={videoStatuses[asset.id] === 'processing'}
-                canvasProgress={videoProgress[asset.id]}
-              />
-            ))}
 
             {interactive && (
               <div
@@ -1040,6 +1359,13 @@ export function WallPreviewCanvas({
                 </div>
               </div>
             )}
+
+            {overlayList.map(([area, { asset, rect, state }]) => (
+              <MediaStateOverlay key={area} asset={asset} rect={rect} state={state} onRetry={() => retryMedia(asset.id)} />
+            ))}
+            <span className="sr-only" aria-live="polite">
+              {liveText}
+            </span>
 
             {dropZone !== null && (
               <div

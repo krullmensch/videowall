@@ -48,6 +48,12 @@ export function firstPreviewAsset(assets: readonly Asset[], timeline: Timeline):
   return assets.find((a) => a.id === first?.assetId) ?? assets[0] ?? null;
 }
 
+/** Nur die Medien, die in der Timeline vorkommen: Für die übrigen braucht es keine Vorschau. */
+export function timelineAssets(assets: readonly Asset[], timeline: Timeline): Asset[] {
+  const used = new Set(timeline.clips.map((clip) => clip.assetId));
+  return assets.filter((a) => used.has(a.id));
+}
+
 /** Link für die frei eingegebene Kontaktangabe: E-Mail oder Telefonnummer, sonst `null`. */
 export function kontaktHref(kontakt: string): string | null {
   // Vor jeder Regex: Deren Laufzeit wächst bei langen Eingaben quadratisch.
@@ -84,7 +90,7 @@ export function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-/** Zusammengefasster Status eines Beitrags in der Warteschlange (Render-Pipeline + Bereitschaft). */
+/** Zusammengefasster Status eines freigegebenen Beitrags (Render-Pipeline + Bereitschaft). */
 export function pipelineStatus(b: Beitrag): { label: string; dot: string } {
   switch (b.renderStatus) {
     case 'laeuft':
@@ -98,16 +104,58 @@ export function pipelineStatus(b: Beitrag): { label: string; dot: string } {
   }
 }
 
+/** Renderfenster aus den Einstellungen; ist es aus, wird jeder Job gerendert, sobald er an der Reihe ist. */
+export interface RenderFenster {
+  aktiv: boolean;
+  start: string;
+  ende: string;
+}
+
 /** Wann der Render-Job läuft (nur für noch nicht fertig gerenderte Beiträge). */
-export function renderPlanText(b: Beitrag, start: string, ende: string): string | null {
+export function renderPlanText(b: Beitrag, fenster: RenderFenster): string | null {
   switch (b.renderStatus) {
     case 'geplant':
-      return b.sofortRendern ? 'Sofort geplant' : `Geplant im Nachtfenster ${start}–${ende} Uhr`;
+      if (!fenster.aktiv) return b.sofortRendern ? 'Wartet auf Rendern (vorgezogen)' : 'Wartet auf Rendern';
+      return b.sofortRendern ? 'Sofort geplant' : `Geplant im Renderfenster ${fenster.start}–${fenster.ende} Uhr`;
     case 'ausstehend':
       return 'Wartet auf Einplanung';
     default:
       return null;
   }
+}
+
+/** Warum ein Beitrag unter „Inaktiv“ steht und wie er aktiv wird. */
+export function inaktivHinweis(b: Beitrag): string {
+  switch (b.renderStatus) {
+    case 'fertig':
+      return 'Fertig gerendert, läuft aber nicht auf der Wand.';
+    case 'fehler':
+      return 'Kann erst nach erfolgreichem Rendern aktiv werden.';
+    default:
+      return 'Wird nach dem Rendern automatisch aktiv.';
+  }
+}
+
+/**
+ * Knopf, der einen Render-Job wiederholt oder vorzieht; `null`, wenn er nichts bewirken würde.
+ * Ohne Renderfenster läuft der Job ohnehin von selbst: Vorziehen lohnt sich nur, wenn ein anderer davor steht.
+ */
+export function renderAction(
+  b: Beitrag,
+  fenster: RenderFenster,
+  alle: readonly Beitrag[],
+): { label: string; disabled: boolean } | null {
+  if (b.renderStatus === 'fehler') return { label: 'Erneut versuchen', disabled: false };
+  if (b.renderStatus !== 'geplant') return null;
+  if (fenster.aktiv) return { label: 'Sofort rendern', disabled: b.sofortRendern };
+  // Der Worker nimmt zuerst vorgezogene Jobs, sonst jeweils den ältesten.
+  const ueberholtJemanden = alle.some(
+    (o) =>
+      o.id !== b.id &&
+      o.renderStatus === 'geplant' &&
+      (o.sofortRendern ? o.erstelltAm > b.erstelltAm : o.erstelltAm < b.erstelltAm),
+  );
+  return !b.sofortRendern && ueberholtJemanden ? { label: 'Vorziehen', disabled: false } : null;
 }
 
 export function formatClock(ms: number): string {
@@ -149,10 +197,10 @@ export function abspielBadgeText(b: Pick<Beitrag, 'abspielVon'>, status: Abspiel
 }
 
 /**
- * Schätzt den frühesten nächsten Abspielzeitpunkt jedes Warteschlangen-Eintrags.
- * Reguläre Beiträge laufen in Warteschlangen-Reihenfolge in Schleife; Instagram-Stories
+ * Schätzt den frühesten nächsten Abspielzeitpunkt jedes aktiven Beitrags.
+ * Aktive Beiträge laufen in ihrer Reihenfolge in Schleife; Instagram-Stories
  * werden dazwischen eingefügt und verschieben die Zeiten nur nach hinten — daher „frühestens“.
- * Ohne laufenden Warteschlangen-Beitrag als Anker (z. B. während einer Story) gibt es keine Schätzung.
+ * Ohne laufenden aktiven Beitrag als Anker (z. B. während einer Story) gibt es keine Schätzung.
  */
 export function estimateQueueStarts(
   queue: { beitrag: Beitrag }[],
@@ -185,7 +233,7 @@ export function formatCleanupSummary(res: AdminCleanupResult): string {
   return `Aufgeräumt: ${res.deletedDrafts} Entwürfe, ${res.cleanedRejectedAssets} abgelehnte Medien, ${res.deletedStaleUploads} veraltete Uploads (${formatBytes(res.freedBytes)} freigegeben).`;
 }
 
-/** Sortierreihenfolge für noch nicht fertig gerenderte Beiträge außerhalb der Warteschlange. */
+/** Sortierreihenfolge für noch nicht fertig gerenderte inaktive Beiträge. */
 export const PENDING_ORDER: Record<string, number> = { laeuft: 0, geplant: 1, ausstehend: 2, fehler: 3 };
 
 /** Gemeinsam genutzte abgeleitete Listen/Kennzahlen für Desktop- und Mobile-Ansicht. */
@@ -202,7 +250,7 @@ export function deriveDashboardView(dashboard: AdminDashboardResponse, nowMs: nu
   const unqueuedPending = dashboard.renderListe
     .filter((b) => b.renderStatus !== 'fertig' && !queueIdSet.has(b.id))
     .sort((a, b) => (PENDING_ORDER[a.renderStatus] ?? 9) - (PENDING_ORDER[b.renderStatus] ?? 9));
-  /** „Noch nicht in der Wiedergabe“: erst offene Render-Jobs, dann fertige Beiträge. */
+  /** „Inaktiv“: erst offene Render-Jobs, dann fertige Beiträge. */
   const notInQueue: Beitrag[] = [...unqueuedPending, ...unqueuedFinished];
 
   const { playerStatus, aktuellerBeitrag, aktuelleStory, online } = dashboard.jetztLaeuft;
@@ -262,8 +310,12 @@ export function deriveDashboardView(dashboard: AdminDashboardResponse, nowMs: nu
     abspielStatusById,
     etaById,
     alsNaechstes,
-    fensterStart: dashboard.einstellungen.renderFensterStart,
-    fensterEnde: dashboard.einstellungen.renderFensterEnde,
+    allBeitraege,
+    fenster: {
+      aktiv: dashboard.einstellungen.renderFensterAktiv,
+      start: dashboard.einstellungen.renderFensterStart,
+      ende: dashboard.einstellungen.renderFensterEnde,
+    } satisfies RenderFenster,
     mussRendernCount: countBy((b) => b.renderStatus === 'ausstehend' || b.renderStatus === 'geplant'),
     wirdGerendertCount: countBy((b) => b.renderStatus === 'laeuft'),
     bereitCount: countBy((b) => b.renderStatus === 'fertig'),

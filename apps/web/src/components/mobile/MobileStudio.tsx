@@ -171,8 +171,8 @@ export function MobileStudio({
 
   // --- playback clock ----------------------------------------------------------------------------
   const canvasHandleRef = useRef<WallPreviewCanvasHandle | null>(null);
-  const onBeforePlay = useCallback(() => {
-    void canvasHandleRef.current?.unlockPlayback();
+  const onBeforePlay = useCallback((startTime: number) => {
+    void canvasHandleRef.current?.unlockPlayback(startTime);
   }, []);
   const clock = usePlaybackClock(totalDuration, { onBeforePlay });
 

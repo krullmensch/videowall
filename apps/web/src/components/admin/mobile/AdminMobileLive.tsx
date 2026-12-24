@@ -165,8 +165,8 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
           <p className={cn('mt-2 truncate text-[14px] font-medium', notfallTitel ? 'text-zinc-100' : 'text-zinc-500')}>
             {notfallTitel ?? 'Keiner gesetzt'}
           </p>
-          <p className="mt-1 text-[12px] leading-snug text-zinc-500">
-            Wird auf der Wand gezeigt, wenn die Warteschlange leer ist.
+          <p className="mt-1 text-[12px] leading-snug text-zinc-400">
+            Wird auf der Wand gezeigt, wenn kein Beitrag aktiv ist.
           </p>
           <button type="button" onClick={onOpenMehr} className={cn('mt-3 w-full', adminMobileUi.btnSecondary)}>
             Einstellen

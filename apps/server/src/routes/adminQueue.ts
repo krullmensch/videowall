@@ -32,7 +32,7 @@ export function registerAdminQueue(app: FastifyInstance, ctx: AppContext): void 
   app.post('/api/admin/queue/play-now', { preHandler }, async (request, reply) => {
     const id = ((request.body ?? {}) as { beitragId?: unknown }).beitragId;
     if (typeof id !== 'string' || !ctx.queue.list().includes(id)) {
-      return reply.code(400).send({ error: 'Beitrag ist nicht in der Warteschlange.' });
+      return reply.code(400).send({ error: 'Beitrag ist nicht aktiv.' });
     }
     const b = ctx.beitraege.findById(id);
     if (b && !isWithinAbspielzeitraum(b.abspielVon, b.abspielBis, localIsoDate(ctx.now()))) {

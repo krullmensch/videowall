@@ -1,13 +1,16 @@
-import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Asset, Clip, Timeline } from '@videowand/shared';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRef } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TimelineEditor } from '../src/components/TimelineEditor';
 import {
   WallPreviewCanvas,
+  type WallPreviewCanvasHandle,
   angleAround,
   clientToWall,
   dropZoneAt,
   rotationFromDrag,
+  videoLanes,
 } from '../src/components/WallPreviewCanvas';
 
 function asset(id: string, breite = 1080, hoehe = 1920): Asset {
@@ -386,4 +389,228 @@ describe('WallPreviewCanvas interactions', () => {
     }
   });
 
+});
+
+describe('WallPreviewCanvas video loading and seeking', () => {
+  interface FakeVideo {
+    el: HTMLVideoElement;
+    readyState: number;
+    seeking: boolean;
+    paused: boolean;
+    time: number;
+    seeks: number[];
+    buffered: Array<[number, number]>;
+    play: ReturnType<typeof vi.fn>;
+    pause: ReturnType<typeof vi.fn>;
+  }
+  let videos: FakeVideo[];
+  let drawn: unknown[];
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    videos = [];
+    drawn = [];
+    // Each canvas remembers what was drawn; only draws onto the visible stage are recorded.
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (this: HTMLCanvasElement) {
+      const isStage = this.getAttribute('role') === 'img';
+      return new Proxy({} as Record<string | symbol, unknown>, {
+        get: (target, key) => {
+          if (key === 'clearRect') return () => { if (isStage) drawn = []; };
+          if (key === 'drawImage') return (src: unknown) => { if (isStage) drawn.push(src); };
+          return key in target ? target[key] : () => undefined;
+        },
+      });
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const createElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+      const el = createElement(tag, options);
+      if (tag !== 'video') return el;
+      const v: FakeVideo = {
+        el: el as HTMLVideoElement, readyState: 0, seeking: false, paused: true, time: 0, seeks: [], buffered: [],
+        play: vi.fn(() => { v.paused = false; return Promise.resolve(); }),
+        pause: vi.fn(() => { v.paused = true; }),
+      };
+      Object.defineProperties(el, {
+        readyState: { get: () => v.readyState },
+        seeking: { get: () => v.seeking },
+        paused: { get: () => v.paused },
+        duration: { get: () => 90 },
+        videoWidth: { get: () => 720 },
+        videoHeight: { get: () => 1280 },
+        buffered: { get: () => ({ length: v.buffered.length, start: (i: number) => v.buffered[i]![0], end: (i: number) => v.buffered[i]![1] }) },
+        currentTime: {
+          get: () => v.time,
+          // Like a jump to a part that is not buffered: the browser drops to HAVE_METADATA until data arrives.
+          set: (t: number) => { v.time = t; v.seeks.push(t); v.seeking = true; v.readyState = 1; },
+        },
+        play: { value: v.play },
+        pause: { value: v.pause },
+      });
+      videos.push(v);
+      return el;
+    }) as typeof document.createElement);
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = origGetContext;
+    vi.useRealTimers();
+  });
+
+  const vid: Asset = { ...asset('v1'), typ: 'video', mimeType: 'video/mp4', dauer: 90 };
+  const clip: Clip = { id: 'c1', assetId: 'v1', bereich: 2, projektion: 'monitor', start: 0, dauer: 90, einpassung: 'füllen' };
+  const timeline: Timeline = { version: 1, clips: [clip] };
+  const handle = createRef<WallPreviewCanvasHandle>();
+  const assets = [vid];
+  const ui = (currentTime: number, playing = false) => (
+    <WallPreviewCanvas bezelPx={99} timeline={timeline} assets={assets} currentTime={currentTime} playing={playing} readOnly canvasHandleRef={handle} />
+  );
+  const finishSeek = (v: FakeVideo) => act(() => {
+    v.seeking = false;
+    v.readyState = 4;
+    fireEvent(v.el, new Event('seeked'));
+  });
+  const load = (v: FakeVideo) => act(() => {
+    v.readyState = 4;
+    fireEvent(v.el, new Event('loadeddata'));
+  });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const loadingText = () => screen.queryByTestId('video-preview-loading-overlay')?.textContent ?? null;
+
+  it('names the first load', async () => {
+    render(ui(0));
+    expect(loadingText()).toBeNull();
+    await advance(350);
+    expect(loadingText()).toBe('Video lädt…');
+    load(videos[0]!);
+    await advance(250);
+    expect(loadingText()).toBeNull();
+    expect(drawn).toEqual([videos[0]!.el]);
+  });
+
+  it('asks once for the first frame when the browser stops at the metadata (iOS)', async () => {
+    render(ui(0));
+    const v = videos[0]!;
+    v.readyState = 1;
+    await advance(350);
+    expect(v.seeks).toEqual([]);
+    await advance(1000);
+    expect(v.seeks).toEqual([0.001]);
+    v.seeking = false;
+    await advance(3000);
+    expect(v.seeks).toEqual([0.001]);
+  });
+
+  it('keeps the last frame while scrubbing into parts that are not loaded, with a hint only for long seeks', async () => {
+    const { rerender } = render(ui(0));
+    const v = videos[0]!;
+    load(v);
+    await advance(250);
+
+    rerender(ui(30));
+    rerender(ui(40));
+    expect(v.readyState).toBe(1);
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]).toBeInstanceOf(HTMLCanvasElement);
+    await advance(200);
+    expect(loadingText()).toBeNull();
+    await advance(150);
+    expect(loadingText()).toBe('Stelle lädt…');
+
+    // The seek to 30 lands first, then the video is taken to the current position.
+    finishSeek(v);
+    expect(v.seeks).toEqual([30, 40]);
+    finishSeek(v);
+    await advance(250);
+    expect(loadingText()).toBeNull();
+    expect(drawn).toEqual([v.el]);
+  });
+
+  it('replaces a seek in flight on play and does not pause again after priming', async () => {
+    const { rerender } = render(ui(0));
+    const v = videos[0]!;
+    load(v);
+    rerender(ui(30));
+    rerender(ui(75));
+    expect(v.seeks).toEqual([30]);
+
+    let unlocked: Promise<boolean> | undefined;
+    act(() => { unlocked = handle.current!.unlockPlayback(); });
+    expect(v.seeks).toEqual([30, 75]);
+    rerender(ui(75, true));
+    await act(async () => { await unlocked; });
+    expect(v.time).toBe(75);
+    expect(v.play).toHaveBeenCalled();
+    expect(v.paused).toBe(false);
+  });
+
+  it('starts at the clock position on play without priming, even before any frame is loaded', () => {
+    const { rerender } = render(ui(0));
+    const v = videos[0]!;
+    load(v);
+    rerender(ui(30));
+    rerender(ui(75));
+    rerender(ui(75.02, true));
+    expect(v.seeks).toEqual([30, 75.02]);
+    expect(v.readyState).toBe(1);
+    expect(v.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps playing through a short lag that is being buffered instead of chasing the clock', async () => {
+    const { rerender } = render(ui(10));
+    const v = videos[0]!;
+    load(v);
+    finishSeek(v);
+    rerender(ui(10, true));
+    v.seeks = [];
+    v.buffered = [[0, 11]];
+    rerender(ui(12, true));
+    expect(v.seeks).toEqual([]);
+    await advance(350);
+    expect(loadingText()).toBe('Video puffert…');
+
+    v.buffered = [[0, 20]];
+    rerender(ui(12.5, true));
+    expect(v.seeks).toEqual([12.5]);
+    finishSeek(v);
+    v.buffered = [[0, 13]];
+    rerender(ui(19, true));
+    expect(v.seeks).toEqual([12.5, 19]);
+  });
+
+  it('shows the last frame at the very end and stays black in a real gap', () => {
+    const { rerender } = render(ui(90));
+    load(videos[0]!);
+    finishSeek(videos[0]!);
+    expect(drawn).toEqual([videos[0]!.el]);
+
+    const gap: Timeline = { version: 1, clips: [{ ...clip, dauer: 5 }, { ...clip, id: 'c2', start: 20, dauer: 5 }] };
+    rerender(<WallPreviewCanvas bezelPx={99} timeline={gap} assets={assets} currentTime={10} playing={false} readOnly />);
+    expect(drawn).toEqual([]);
+  });
+
+  it('explains a video that cannot be loaded and loads it again on request', async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(null, { status: 404 }));
+    render(ui(0));
+    const v = videos[0]!;
+    await act(async () => { fireEvent.error(v.el); await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('video-preview-error-overlay')).toHaveTextContent('Vorschau konnte nicht geladen werden.');
+
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(null, { status: 200 }));
+    fireEvent.click(screen.getByRole('button', { name: 'v1.png erneut laden' }));
+    await advance(0);
+    expect(v.el.src).toContain('/api/assets/v1/preview?v=');
+    expect(screen.queryByTestId('video-preview-error-overlay')).toBeNull();
+  });
+
+  it('gives overlapping clips of one video their own element unless they run in sync', () => {
+    const lanes = videoLanes([
+      clip,
+      { ...clip, id: 'sync', bereich: 1 },
+      { ...clip, id: 'later', bereich: 3, start: 4, dauer: 6 },
+      { ...clip, id: 'after', bereich: 3, start: 95 },
+    ]);
+    expect(Object.fromEntries(lanes)).toEqual({ c1: 0, sync: 0, later: 1, after: 0 });
+  });
 });

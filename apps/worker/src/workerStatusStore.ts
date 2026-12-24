@@ -25,6 +25,7 @@ export interface WorkerStatusSnapshot {
   recentJobs: WorkerFinishedJob[];
   queuedJobs: DeviceRenderJobSummaryItem[];
   failedJobs: DeviceRenderJobSummaryItem[];
+  /** `null` while the server has the render window turned off (or was not asked yet). */
   renderWindow: { start: string; end: string } | null;
 }
 
@@ -148,10 +149,15 @@ export class WorkerStatusStore {
   }
 
   recordJobSummary(summary: DeviceRenderJobsSummaryResponse): void {
+    // Missing on older servers, which always apply the window.
+    const windowOff = summary.renderFensterAktiv === false;
     const next = {
-      queuedJobs: summary.queued,
+      // Without a window every planned contribution is due at once; the Mac app would label it "Nachtfenster" otherwise.
+      queuedJobs: windowOff
+        ? summary.queued.map((job) => (job.jobType === 'beitrag' && job.status === 'geplant' ? { ...job, sofortRendern: true } : job))
+        : summary.queued,
       failedJobs: summary.failed,
-      renderWindow: { start: summary.renderFensterStart, end: summary.renderFensterEnde },
+      renderWindow: windowOff ? null : { start: summary.renderFensterStart, end: summary.renderFensterEnde },
     };
     const { queuedJobs, failedJobs, renderWindow } = this.snapshot;
     if (JSON.stringify(next) === JSON.stringify({ queuedJobs, failedJobs, renderWindow })) return;

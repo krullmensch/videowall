@@ -102,7 +102,7 @@ export function useAdminDashboardController() {
   const [confirmArchiveCleanupOpen, setConfirmArchiveCleanupOpen] = useState(false);
   // Ungespeicherter Entwurf des Abspielzeitraums im Eingang; Hintergrund-Polling darf ihn nicht überschreiben.
   const [eingangDatesDraft, setEingangDatesDraft] = useState<DateEdit | null>(null);
-  // Inline-Editor für den Abspielzeitraum in der Warteschlange / „Noch nicht in der Wiedergabe“.
+  // Inline-Editor für den Abspielzeitraum unter „Aktiv“ und „Inaktiv“.
   const [editingDateItem, setEditingDateItem] = useState<DateEdit | null>(null);
   const oauthHandled = useRef(false);
   const settingsDirtyRef = useRef(false);
@@ -388,8 +388,8 @@ export function useAdminDashboardController() {
     setReorderingActive(dragging);
   };
 
-  /** Sortiert die Warteschlange sofort um und speichert in EINEM `putQueue`; bei Fehler zurück. */
-  /** `knownIds`: Stand, auf dem die neue Reihenfolge beruht (Standard: die geladene Schlange). */
+  /** Sortiert die aktiven Beiträge sofort um und speichert in EINEM `putQueue`; bei Fehler zurück. */
+  /** `knownIds`: Stand, auf dem die neue Reihenfolge beruht (Standard: die geladene Reihenfolge). */
   const handleReorderIds = async (orderedIds: string[], knownIds?: string[]): Promise<boolean> => {
     if (!dashboard) return false;
     const previous = dashboard.queue;
@@ -407,7 +407,7 @@ export function useAdminDashboardController() {
       // Der folgende Abruf deckt alles bis hierher Vorgemerkte ab.
       pendingReloadRef.current = false;
       await loadDashboard({ silent: true });
-      setNotice('Warteschlange aktualisiert.');
+      setNotice('Reihenfolge gespeichert.');
       ok = true;
     } catch (err) {
       epochRef.current += 1;
@@ -429,7 +429,7 @@ export function useAdminDashboardController() {
     return handleReorderIds(ids);
   };
 
-  /** Sortiermodus (mobil): übernimmt die komplett neu sortierte Warteschlange. */
+  /** Sortiermodus (mobil): übernimmt die komplett neu sortierte Reihenfolge. */
   const handleReorderBatch = handleReorderIds;
 
   const handleSaveSettings = async (e: FormEvent) => {
@@ -567,11 +567,17 @@ export function useAdminDashboardController() {
     runAction(() => playNow(id), `„${titleOf(id)}“ wird sofort abgespielt.`);
   const handleSofortRendern = (id: string) =>
     runAction(() => sofortRendern(id), `„${titleOf(id)}“ für sofortiges Rendern vorgemerkt.`);
-  const handleRemoveFromQueue = (id: string) =>
-    runAction(() => removeFromQueue(id), 'Aus Warteschlange entfernt.');
+  const handleRemoveFromQueue = (id: string) => {
+    const fertig = dashboard?.queue.find((q) => q.beitrag.id === id)?.beitrag.renderStatus === 'fertig';
+    // Nach jedem Rendern nimmt der Server den Beitrag von selbst wieder auf.
+    return runAction(
+      () => removeFromQueue(id),
+      `„${titleOf(id)}“ deaktiviert.${fertig ? '' : ' Nach dem Rendern wird er automatisch wieder aktiv.'}`,
+    );
+  };
   const handleAddToQueue = (id: string) => {
     const currentIds = dashboard?.queue.map((q) => q.beitrag.id) ?? [];
-    return runAction(() => putQueue([...currentIds, id]), `„${titleOf(id)}“ in die Warteschlange aufgenommen.`);
+    return runAction(() => putQueue([...currentIds, id]), `„${titleOf(id)}“ aktiviert.`);
   };
   const handleArchive = (id: string) => runAction(() => archivieren(id), `„${titleOf(id)}“ archiviert.`);
   /** `titel` optional, falls der Beitrag schon nicht mehr im geladenen Dashboard steht (z. B. Lösch-Dialog). */

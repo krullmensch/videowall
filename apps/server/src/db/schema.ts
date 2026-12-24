@@ -193,6 +193,8 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
   ensureColumn(db, 'playlist_meta', 'last_active_revision', 'INTEGER');
 
   ensureColumn(db, 'einstellungen', 'laufzeitbalken', 'INTEGER NOT NULL DEFAULT 1');
+  // Off by default, also on existing installations: jobs render at once unless an admin turns the window on.
+  ensureColumn(db, 'einstellungen', 'render_fenster_aktiv', 'INTEGER NOT NULL DEFAULT 0 CHECK (render_fenster_aktiv IN (0, 1))');
 
   ensureColumn(db, 'player_status', 'position_age_ms', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'player_status', 'simulation', 'INTEGER NOT NULL DEFAULT 0');
