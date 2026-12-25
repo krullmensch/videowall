@@ -67,10 +67,13 @@ const span = (from: number, to: number) => `${from.toFixed(1)}–${to.toFixed(1)
 
 const clipEls = () => Array.from(document.querySelectorAll<HTMLElement>('[data-clip-id]'));
 const areas = () => clipEls().map((el) => el.getAttribute('data-bereich'));
-const picker = () => screen.getByRole('group', { name: 'Bereich' });
+const picker = () => within(screen.getByLabelText('Zeitleiste')).getByRole('group', { name: 'Bereich' });
 const area = (name: string) => within(picker()).getByRole('button', { name });
-const pressed = () =>
-  within(picker())
+/** Monitorwahl im Inspektor; verschiebt die ausgewählten Clips. */
+const mover = () => screen.getByRole('group', { name: /^Monitor de[sr] Clips$/ });
+const moveTo = (name: string) => within(mover()).getByRole('button', { name });
+const pressed = (group = picker()) =>
+  within(group)
     .getAllByRole('button')
     .filter((b) => b.getAttribute('aria-pressed') === 'true')
     .map((b) => b.textContent);
@@ -130,14 +133,39 @@ describe('Bereichsauswahl in der Abspielleiste', () => {
     expect(onInsert.mock.calls.map((c) => c[0])).toEqual(['alle', 2, 3, 'alle', 3]);
   });
 
-  it('zeigt und ändert den Bereich des ausgewählten Clips', async () => {
+  it('verschiebt den ausgewählten Clip im Inspektor, das Ziel der Leiste bleibt', async () => {
     const user = userEvent.setup();
     render(<Editor clips={[clip('c1', 2)]} />);
     await user.click(screen.getByText('a1.png'));
-    expect(pressed()).toEqual(['2']);
-    await user.click(area('3'));
+    expect(pressed(mover())).toEqual(['2']);
+    await user.click(moveTo('3'));
     expect(areas()).toEqual(['3']);
-    expect(pressed()).toEqual(['3']);
+    expect(pressed(mover())).toEqual(['3']);
+    expect(pressed()).toEqual(['Alle']);
+    await user.click(area('1'));
+    expect(areas()).toEqual(['3']);
+    expect(pressed()).toEqual(['1']);
+  });
+
+  it('fügt auch mit Auswahl beim Ziel der Leiste ein', async () => {
+    const user = userEvent.setup();
+    const onInsert = vi.fn();
+    render(
+      <TimelineEditor timeline={{ version: 1, clips: [clip('c1', 2)] }} assets={[asset('a1')]} bezelPx={99} onInsert={onInsert} />,
+    );
+    await user.click(screen.getByText('a1.png'));
+    await user.click(screen.getByRole('button', { name: 'Einfügen' }));
+    expect(onInsert).toHaveBeenCalledWith('alle');
+  });
+
+  it('verschiebt mehrere Clips im Inspektor gemeinsam', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Editor clips={[clip('c1', 1), clip('c2', 2, 10)]} onChange={onChange} />);
+    press('a', { metaKey: true });
+    await user.click(moveTo('3'));
+    expect(areas()).toEqual(['3', '3']);
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it('drückt bei gemischter Gruppe nichts und lässt bei Kollision alles stehen', async () => {
@@ -145,8 +173,8 @@ describe('Bereichsauswahl in der Abspielleiste', () => {
     const onChange = vi.fn();
     render(<Editor clips={[clip('c1', 1), clip('c2', 2)]} onChange={onChange} />);
     press('a', { metaKey: true });
-    expect(pressed()).toEqual([]);
-    await user.click(area('3'));
+    expect(pressed(mover())).toEqual([]);
+    await user.click(moveTo('3'));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(CONFLICT_MESSAGE);
     expect(areas()).toEqual(['1', '2']);
@@ -378,8 +406,6 @@ describe.each([
     await check(user, 'a1');
     await user.click(insert());
     const first = parseFloat(clipEls()[0]!.style.width);
-    // Deselect, sonst bleibt „Einfügen“ beim Ziel des ausgewählten Clips.
-    press('Escape');
     await user.click(insert());
 
     expect(clipEls()).toHaveLength(2);

@@ -173,7 +173,7 @@ describe('Toaster (mobile top anchor, countdown, pause/resume)', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('anchors top on mobile and bottom-right on desktop', () => {
+  it('anchors top on mobile and top centre on desktop', () => {
     render(<Toaster />);
     act(() => {
       showToast({ title: 'Hinweis', durationMs: 4000 });
@@ -183,9 +183,8 @@ describe('Toaster (mobile top anchor, countdown, pause/resume)', () => {
     expect(container).toHaveAttribute('aria-live', 'polite');
     expect(container.className).toContain('top-[var(--toaster-top,calc(env(safe-area-inset-top,0px)+0.5rem))]');
     expect(container.className).toContain('bottom-auto');
-    expect(container.className).toContain('sm:top-auto');
-    expect(container.className).toContain('sm:bottom-4');
-    expect(container.className).toContain('sm:right-4');
+    expect(container.className).toContain('sm:top-[var(--toaster-top,6.5rem)]');
+    expect(container.className).toContain('sm:mx-auto');
     expect(container.className).toContain('z-[100]');
     expect(container.className).not.toContain('--toaster-bottom');
     expect(screen.getByTestId('toast-progress-bar').className).toContain('motion-reduce:animate-none');

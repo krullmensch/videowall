@@ -716,10 +716,10 @@ describe('MobileStudio', () => {
       await waitFor(() => expect(clipEl('clip-1')).toBeInTheDocument());
 
       const user = userEvent.setup();
-      // Re-tapping the active "Füllen" is not an edit: no undo step.
+      // Re-tapping the active "Bildschirmfüllend" is not an edit: no undo step.
       await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
       const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
-      await user.click(within(dialog).getByRole('button', { name: 'Füllen' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Bildschirmfüllend' }));
       expect(controllerRef.current!.canUndo).toBe(false);
       await user.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -771,10 +771,10 @@ describe('MobileStudio', () => {
       await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
       const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
       expect(within(dialog).getByText('× 1')).toBeInTheDocument();
-      expect(within(dialog).getByRole('button', { name: 'Weniger Loops' })).toBeDisabled();
+      expect(within(dialog).getByRole('button', { name: 'Weniger Wiederholungen' })).toBeDisabled();
       expect(within(dialog).queryByText(/Start im Video/)).not.toBeInTheDocument();
 
-      await user.click(within(dialog).getByRole('button', { name: 'Mehr Loops' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Mehr Wiederholungen' }));
       expect(within(dialog).getByText('× 2')).toBeInTheDocument();
       await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalled(), { timeout: 3000 });
       expect(lastPatchedClips()[0]).toMatchObject({ id: 'v-1', dauer: 25 });
@@ -793,13 +793,13 @@ describe('MobileStudio', () => {
       await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
       const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
 
-      await user.click(within(dialog).getByRole('button', { name: 'Mehr Loops' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Mehr Wiederholungen' }));
       expect(within(dialog).getByText('× 2')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Mehr Loops' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Mehr Wiederholungen' }));
       expect(within(dialog).getByText('× 3')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'Weniger Loops' }));
+      await user.click(within(dialog).getByRole('button', { name: 'Weniger Wiederholungen' }));
       expect(within(dialog).getByText('× 2')).toBeInTheDocument();
-      expect(screen.queryByText('Kein Platz für einen weiteren Loop')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Kein Platz für/)).not.toBeInTheDocument();
 
       await waitFor(() => expect(lastPatchedClips()[0]?.dauer).toBe(24.691), { timeout: 3000 });
     });
@@ -818,8 +818,8 @@ describe('MobileStudio', () => {
       await user.click(clipEl('v-1'));
       await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
       const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
-      expect(within(dialog).getByText('10,0 s')).toBeInTheDocument();
-      expect(within(dialog).queryByRole('button', { name: 'Mehr Loops' })).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('spinbutton', { name: 'Länge' })).toHaveValue('10');
+      expect(within(dialog).queryByRole('button', { name: 'Mehr Wiederholungen' })).not.toBeInTheDocument();
       expect(within(dialog).queryByText(/×/)).not.toBeInTheDocument();
     });
 
@@ -838,10 +838,11 @@ describe('MobileStudio', () => {
       expect(within(dialog).getByText('15,0 s')).toBeInTheDocument();
       expect(within(dialog).getByText('Länge per Griffe in der Timeline')).toBeInTheDocument();
       expect(within(dialog).queryByRole('slider')).not.toBeInTheDocument();
-      expect(within(dialog).queryByRole('button', { name: 'Mehr Loops' })).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('spinbutton')).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Mehr Wiederholungen' })).not.toBeInTheDocument();
 
-      await user.click(within(dialog).getByRole('button', { name: 'Einpassen' }));
-      expect(within(dialog).getByRole('button', { name: 'Einpassen' })).toHaveAttribute('aria-pressed', 'true');
+      await user.click(within(dialog).getByRole('button', { name: 'Ganz sichtbar' }));
+      expect(within(dialog).getByRole('button', { name: 'Ganz sichtbar' })).toHaveAttribute('aria-pressed', 'true');
 
       await user.click(within(dialog).getByRole('button', { name: 'Clip löschen' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -962,7 +963,8 @@ describe('MobileStudio', () => {
       expect(within(dialog).getByRole('button', { name: 'Startpunkt +5 s' })).toHaveClass('min-h-[44px]');
 
       await user.click(within(dialog).getByRole('button', { name: 'Startpunkt +5 s' }));
-      expect(within(dialog).getByText('5,0 s von 90,0 s')).toBeInTheDocument();
+      expect(within(dialog).getByRole('spinbutton', { name: 'Video beginnt bei' })).toHaveValue('5');
+      expect(within(dialog).getByText('s von 90,0 s')).toBeInTheDocument();
       await user.click(within(dialog).getByRole('button', { name: 'Auf 45 s kürzen' }));
       expect(within(dialog).queryByRole('button', { name: 'Auf 45 s kürzen' })).not.toBeInTheDocument();
       await user.click(within(dialog).getByRole('button', { name: 'Dauer −5 s' }));
@@ -974,6 +976,85 @@ describe('MobileStudio', () => {
         [2, 0, 5, 41],
         [3, 0, 5, 41],
       ]);
+    });
+
+    it('commits a typed length and start point for the whole Synchron group', async () => {
+      const clips = ([1, 2, 3] as const).map(
+        (slot): Clip => ({ ...SAMPLE_CLIP, id: `s-${slot}`, assetId: portraitVideo.id, bereich: slot, dauer: 30, inPunkt: 0 }),
+      );
+      const detail = {
+        beitrag: makeDraft({ timeline: { version: 1, clips }, dauer: 30 }),
+        assets: [portraitVideo],
+      } as BeitragDetailResponse;
+      vi.mocked(api.getBeitrag).mockResolvedValue(detail);
+      vi.mocked(api.updateBeitrag).mockResolvedValue(detail);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('s-1'));
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
+      const length = within(dialog).getByRole('spinbutton', { name: 'Länge' });
+      expect(length).toHaveClass('h-11', 'text-[16px]');
+
+      await user.clear(length);
+      await user.type(length, '12,5{Enter}');
+      const start = within(dialog).getByRole('spinbutton', { name: 'Video beginnt bei' });
+      await user.clear(start);
+      await user.type(start, '7{Enter}');
+
+      await waitFor(
+        () => expect(lastPatchedClips().map((c) => [c.inPunkt, c.dauer])).toEqual([[7, 12.5], [7, 12.5], [7, 12.5]]),
+        { timeout: 3000 },
+      );
+    });
+
+    it('shows one decimal in the length field without committing the rounded value', async () => {
+      const video: Asset = { ...portraitVideo, dauer: 12.345678 };
+      const videoClip: Clip = { ...SAMPLE_CLIP, id: 'v-1', assetId: video.id, dauer: 12.345678, inPunkt: 0 };
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: makeDraft({ timeline: { version: 1, clips: [videoClip] }, dauer: 12.345678 }),
+        assets: [video],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('v-1'));
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
+      const length = within(dialog).getByRole('spinbutton', { name: 'Länge' });
+      expect(length).toHaveValue('12.3');
+
+      await user.click(length);
+      await user.tab();
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeDisabled();
+    });
+
+    it('applies a typed length before a step button works on it, even while the field keeps focus (iOS)', async () => {
+      const clip: Clip = { ...SAMPLE_CLIP, id: 'v-1', assetId: portraitVideo.id, dauer: 12, inPunkt: 0 };
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: makeDraft({ timeline: { version: 1, clips: [clip] }, dauer: 12 }),
+        assets: [portraitVideo],
+      } as BeitragDetailResponse);
+
+      const user = userEvent.setup();
+      renderAt('/beitrag/b-1');
+      await screen.findByRole('button', { name: 'Medien' });
+      await user.click(clipEl('v-1'));
+      await user.click(screen.getByRole('button', { name: 'Bearbeiten' }));
+      const dialog = await screen.findByRole('dialog', { name: /Clip bearbeiten/ });
+      const length = within(dialog).getByRole('spinbutton', { name: 'Länge' });
+      await user.clear(length);
+      await user.type(length, '20');
+      const plusOne = within(dialog).getByRole('button', { name: 'Dauer +1 s' });
+      // fireEvent moves no focus, like a tap on a button in iOS Safari.
+      fireEvent.pointerDown(plusOne);
+      fireEvent.click(plusOne);
+      expect(length).toHaveValue('21');
     });
 
     it('turns a whole Synchron group into one wall clip via Layout', async () => {

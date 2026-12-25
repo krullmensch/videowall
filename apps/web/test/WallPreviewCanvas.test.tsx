@@ -296,13 +296,15 @@ describe('WallPreviewCanvas interactions', () => {
         onChange={onChange}
       />,
     );
-    expect(screen.getByLabelText('X (px)')).toHaveValue(120);
-    expect(screen.getByLabelText('Y (px)')).toHaveValue(-30);
-    expect(screen.getByLabelText('Drehung (°)')).toHaveValue(15);
+    expect(screen.getByLabelText('X (px)')).toHaveValue('120');
+    expect(screen.getByLabelText('Y (px)')).toHaveValue('-30');
+    expect(screen.getByLabelText('Drehung (°)')).toHaveValue('15');
 
     fireEvent.change(screen.getByLabelText('Drehung (°)'), { target: { value: '200' } });
+    fireEvent.blur(screen.getByLabelText('Drehung (°)'));
     expect(onChange.mock.calls.at(-1)![0].clips[0].drehung).toBe(-160);
     fireEvent.change(screen.getByLabelText('X (px)'), { target: { value: '-400' } });
+    fireEvent.blur(screen.getByLabelText('X (px)'));
     expect(onChange.mock.calls.at(-1)![0].clips[0].verschiebung).toEqual({ x: -400, y: -30 });
   });
 

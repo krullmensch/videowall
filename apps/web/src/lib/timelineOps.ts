@@ -660,6 +660,34 @@ export function lengthEditClipIds(clips: readonly Clip[], clip: Clip): string[] 
   return same ? group.map((c) => c.id) : [clip.id];
 }
 
+/**
+ * Applies an inspector edit of one clip. Start, length and in-point reach an intact Synchron group as a
+ * whole; `einzeln` changes only this clip and thereby splits the group. `null`: a clip would overlap.
+ */
+export function applyClipEdit(clips: readonly Clip[], next: Clip, opts: { einzeln?: boolean } = {}): Clip[] | null {
+  const prev = clips.find((c) => c.id === next.id);
+  if (!prev) return [...clips];
+  const timeChanged =
+    prev.start !== next.start || prev.dauer !== next.dauer || (prev.inPunkt ?? 0) !== (next.inPunkt ?? 0);
+  const ids = new Set(timeChanged && !opts.einzeln ? lengthEditClipIds(clips, prev) : [next.id]);
+  const result = clips.map((c) => {
+    if (c.id === next.id) return next;
+    if (!ids.has(c.id)) return c;
+    const changed: Clip = { ...c, start: next.start, dauer: next.dauer };
+    if (next.inPunkt !== undefined) changed.inPunkt = next.inPunkt;
+    return changed;
+  });
+  return result.some((c) => ids.has(c.id) && hasClipConflict(c, result)) ? null : result;
+}
+
+/** The clips of a selection when it is exactly one intact Synchron group, otherwise `null`. */
+export function selectedSyncGroup(clips: readonly Clip[], selectedIds: readonly string[]): Clip[] | null {
+  const first = clips.find((c) => c.id === selectedIds[0]);
+  if (!first || selectedIds.length !== 3) return null;
+  const ids = lengthEditClipIds(clips, first);
+  return ids.length === 3 && ids.every((id) => selectedIds.includes(id)) ? clips.filter((c) => ids.includes(c.id)) : null;
+}
+
 /** Keeps only `clipId` of its Synchron group (the layout changes from 1·2·3 to a single place). */
 export function collapseSyncGroup(timeline: Timeline, clipId: string): Timeline {
   const clip = timeline.clips.find((c) => c.id === clipId);

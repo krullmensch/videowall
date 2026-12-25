@@ -4,8 +4,10 @@ import {
   type Asset,
   type Clip,
 } from '@videowand/shared';
+import { useId } from 'react';
 import { cn, ui } from '../../lib/ui';
 import { MIN_DAUER, computeClipPanOverhang, stepRotation90, videoLoopCount, wholeLoopCount } from '../../lib/timelineOps';
+import { NumberField } from '../ui/NumberField';
 import { MobileBottomSheet } from './MobileBottomSheet';
 
 export interface MobileEditSheetProps {
@@ -41,6 +43,13 @@ function placementLabel(clip: Clip): string {
 
 const STEP_BUTTON =
   'inline-flex size-11 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-xl border border-white/10 bg-[#111114] text-[18px] font-semibold text-zinc-100 transition-colors hover:border-white/25 active:bg-white/[0.10] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40';
+
+/** At least 44 px high; 16 px font, below that iOS zooms into the field. */
+const VALUE_FIELD =
+  'h-11 w-20 rounded-xl border border-white/20 bg-[#111114] px-2 text-right font-mono text-[16px] font-semibold text-white tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40';
+
+/** Fields show at most one decimal; NumberField only commits what was typed. */
+const oneDecimal = (value: number) => Math.round(value * 10) / 10;
 
 const SECOND_STEPS = [-5, -1, 1, 5] as const;
 /** Above this length the sheet offers to cut the clip to SHORTEN_TO_SEC. */
@@ -99,6 +108,8 @@ export function MobileEditSheet({
   onDeleteClip,
 }: MobileEditSheetProps) {
   const close = () => onOpenChange(false);
+  const dauerId = useId();
+  const inPunktId = useId();
 
   const subtitle = clip ? `${placementLabel(clip)}${asset ? ` · ${asset.originalName}` : ''}` : undefined;
 
@@ -123,7 +134,7 @@ export function MobileEditSheet({
 
   let panDisabledReason: string | null = null;
   if (clip && asset) {
-    if (clip.einpassung !== 'füllen') panDisabledReason = "Nur bei 'Füllen'";
+    if (clip.einpassung !== 'füllen') panDisabledReason = "Nur bei 'Bildschirmfüllend'";
     else if (normalizedAngle !== 0) panDisabledReason = 'Bei Drehung deaktiviert';
     else if (panInfo && !panInfo.canPan) panDisabledReason = 'Passt bereits exakt';
   }
@@ -145,12 +156,41 @@ export function MobileEditSheet({
         )}
 
         {clip && (
-          <section className="flex flex-col gap-2.5" aria-label="Länge">
+          <section
+            className="flex flex-col gap-2.5"
+            aria-label="Länge"
+            // iOS keeps a field focused while a button is tapped: apply the typed value before the step.
+            onPointerDown={(e) => {
+              const active = document.activeElement;
+              if (active instanceof HTMLInputElement && active !== e.target) active.blur();
+            }}
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className={cn(ui.label, 'text-zinc-300')}>Länge</span>
-              <span className="font-mono text-[14px] font-semibold text-white tabular-nums">
-                {formatSeconds(clip.dauer)}
-              </span>
+              {isVideo ? (
+                <>
+                  <label htmlFor={dauerId} className={cn(ui.label, 'text-zinc-300')}>
+                    Länge
+                  </label>
+                  <span className="flex items-center gap-2 font-mono text-[14px] font-semibold text-white">
+                    <NumberField
+                      key={clip.id}
+                      id={dauerId}
+                      value={oneDecimal(clip.dauer)}
+                      min={MIN_DAUER}
+                      onCommit={(next) => onSetDauer(clip.id, next)}
+                      className={VALUE_FIELD}
+                    />
+                    s
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className={cn(ui.label, 'text-zinc-300')}>Länge</span>
+                  <span className="font-mono text-[14px] font-semibold text-white tabular-nums">
+                    {formatSeconds(clip.dauer)}
+                  </span>
+                </>
+              )}
             </div>
             {isVideo && (
               <>
@@ -173,9 +213,20 @@ export function MobileEditSheet({
                 {sourceDauer !== null && (
                   <>
                     <div className="mt-1 flex items-center justify-between gap-2">
-                      <span className={cn(ui.label, 'text-zinc-300')}>Video beginnt bei</span>
-                      <span className="font-mono text-[14px] font-semibold text-white tabular-nums">
-                        {`${formatSeconds(inPunkt)} von ${formatSeconds(sourceDauer)}`}
+                      <label htmlFor={inPunktId} className={cn(ui.label, 'text-zinc-300')}>
+                        Video beginnt bei
+                      </label>
+                      <span className="flex items-center gap-2 font-mono text-[14px] font-semibold text-white tabular-nums">
+                        <NumberField
+                          key={clip.id}
+                          id={inPunktId}
+                          value={oneDecimal(inPunkt)}
+                          min={0}
+                          max={sourceDauer - MIN_DAUER}
+                          onCommit={(next) => onSetInPunkt(clip.id, next)}
+                          className={VALUE_FIELD}
+                        />
+                        {`s von ${formatSeconds(sourceDauer)}`}
                       </span>
                     </div>
                     <SecondStepper
@@ -195,7 +246,7 @@ export function MobileEditSheet({
                 <div className="flex items-center gap-3" role="group" aria-label="Wiederholungen">
                   <button
                     type="button"
-                    aria-label="Weniger Loops"
+                    aria-label="Weniger Wiederholungen"
                     disabled={!canFewer}
                     onClick={() => onSetLoops(clip.id, fewerLoops)}
                     className={STEP_BUTTON}
@@ -207,7 +258,7 @@ export function MobileEditSheet({
                   </span>
                   <button
                     type="button"
-                    aria-label="Mehr Loops"
+                    aria-label="Mehr Wiederholungen"
                     onClick={() => onSetLoops(clip.id, moreLoops)}
                     className={STEP_BUTTON}
                   >
@@ -237,7 +288,7 @@ export function MobileEditSheet({
                     : 'border-white/10 bg-[#111114] text-zinc-300 hover:border-white/25',
                 )}
               >
-                Füllen
+                Bildschirmfüllend
               </button>
               <button
                 type="button"
@@ -250,13 +301,13 @@ export function MobileEditSheet({
                     : 'border-white/10 bg-[#111114] text-zinc-300 hover:border-white/25',
                 )}
               >
-                Einpassen
+                Ganz sichtbar
               </button>
-              <p className="text-center text-[11px] leading-snug text-zinc-400">
-                Bildschirmfüllend, Ränder werden abgeschnitten
+              <p className="text-center text-[12px] leading-snug text-zinc-400">
+                Ränder werden abgeschnitten
               </p>
-              <p className="text-center text-[11px] leading-snug text-zinc-400">
-                Ganz sichtbar, evtl. mit schwarzen Rändern
+              <p className="text-center text-[12px] leading-snug text-zinc-400">
+                Evtl. mit schwarzen Rändern
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -268,12 +319,12 @@ export function MobileEditSheet({
                     close();
                     onEnterPanMode();
                   }}
-                  className="min-h-[44px] cursor-pointer rounded-xl border border-white/10 bg-[#111114] text-[13px] font-medium text-zinc-200 hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                  className="min-h-[44px] cursor-pointer rounded-xl border border-white/10 bg-[#111114] text-[13px] font-medium text-zinc-200 hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
                 >
                   Ausschnitt
                 </button>
                 {panDisabledReason && (
-                  <p className="text-center text-[11px] leading-snug text-zinc-400">{panDisabledReason}</p>
+                  <p className="text-center text-[12px] leading-snug text-zinc-400">{panDisabledReason}</p>
                 )}
               </div>
               <div className="flex flex-col gap-1">
@@ -282,11 +333,11 @@ export function MobileEditSheet({
                   onClick={() =>
                     onUpdateClip(clip.id, { drehung: stepRotation90(clip.drehung) })
                   }
-                  className="min-h-[44px] cursor-pointer rounded-xl border border-white/10 bg-[#111114] text-[13px] font-medium text-zinc-200 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                  className="min-h-[44px] cursor-pointer rounded-xl border border-white/10 bg-[#111114] text-[13px] font-medium text-zinc-200 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
                 >
                   90° drehen
                 </button>
-                <p className="text-center text-[11px] text-zinc-400 tabular-nums">
+                <p className="text-center text-[12px] text-zinc-400 tabular-nums">
                   {angleLabel}
                 </p>
               </div>

@@ -80,7 +80,7 @@ export function DatenschutzPage() {
             gehen. Der Eintrag wird gelöscht, sobald du den Entwurf einreichst oder verwerfst. Bis dahin
             kann jeder, der Zugriff auf die Browserdaten deines Geräts hat, über die gespeicherte ID deinen
             Entwurf öffnen, ansehen, ändern oder zurückziehen. Reiche den Entwurf auf gemeinsam genutzten
-            Rechnern deshalb ein oder verwirf ihn über „Neuer Entwurf“ (am Smartphone: „Entwurf verwerfen“),
+            Rechnern deshalb ein oder verwirf ihn über „Entwurf verwerfen“,
             bevor du den Platz verlässt. Für Einreichende werden keine
             Cookies gesetzt; nur der Admin-Bereich nutzt ein Anmelde-Cookie. Es wird kein Tracking
             eingesetzt und keine Daten an Dritte weitergegeben.

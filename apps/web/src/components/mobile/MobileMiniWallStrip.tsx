@@ -52,7 +52,7 @@ export function MobileMiniWallStrip({
     <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#050507] px-3">
       <span
         aria-live="polite"
-        className="inline-flex h-6 min-w-[44px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/60 px-2 font-mono text-[11px] tabular-nums text-zinc-200"
+        className="inline-flex h-6 min-w-[44px] shrink-0 items-center justify-center rounded-full border border-white/10 bg-black/60 px-2 font-mono text-[12px] tabular-nums text-zinc-200"
       >
         <span className="sr-only">Ansicht: </span>
         {focusBadge}
@@ -120,7 +120,7 @@ export function MobileMiniWallStrip({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'absolute inset-x-0 bottom-0 text-center font-mono text-[10px] leading-[11px]',
+                    'absolute inset-x-0 bottom-0 text-center font-mono text-[12px] leading-[13px]',
                     clip ? 'bg-black/60 text-white/90' : 'text-white/60',
                   )}
                 >

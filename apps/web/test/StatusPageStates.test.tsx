@@ -49,7 +49,7 @@ describe('StatusPage Stand der Einreichung', () => {
     [
       { status: 'freigegeben', renderStatus: 'fehler', renderFehler: 'Kein Speicher' },
       ['fertig', 'fertig', 'fehler', 'offen'],
-      'Renderfehler: Kein Speicher',
+      'Das Rendern ist fehlgeschlagen.',
     ],
     [{ status: 'abgelehnt' }, ['fertig', 'fehler', 'offen', 'offen'], 'wurde abgelehnt'],
   ] as Array<[Partial<Beitrag>, string[], string]>)('%o', async (patch, expected, text) => {
@@ -57,6 +57,13 @@ describe('StatusPage Stand der Einreichung', () => {
     expect(steps(card)).toEqual(expected);
     expect(within(card).getByRole('status')).toHaveTextContent(text);
     expect(within(card).queryByRole('progressbar')).toBeNull();
+  });
+
+  it('erklärt einen Renderfehler ohne Technik und hält den Rohtext unter „Details“', async () => {
+    const card = await show({ status: 'freigegeben', renderStatus: 'fehler', renderFehler: 'ffmpeg exit 1' });
+    expect(within(card).getByRole('status')).toHaveTextContent('Das Team kann das Rendern erneut starten.');
+    expect(within(card).getByText('ffmpeg exit 1').closest('details')).not.toHaveAttribute('open');
+    expect(document.body).not.toHaveTextContent('Renderfehler');
   });
 
   it('zeigt den Renderfortschritt als Balken, aber nicht in der Live-Region', async () => {

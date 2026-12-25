@@ -52,7 +52,7 @@ export function AdminMobileTabBar({
             aria-current={isActive ? 'page' : undefined}
             onClick={() => onSelectTab(id)}
             className={cn(
-              'relative flex min-h-[52px] flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors',
+              'relative flex min-h-[52px] flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl text-[12px] font-medium transition-colors',
               isActive ? 'text-white' : 'text-zinc-400 active:bg-white/[0.06] active:text-zinc-300',
             )}
           >
@@ -62,7 +62,7 @@ export function AdminMobileTabBar({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-semibold tabular-nums',
+                    'absolute -right-2.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 font-mono text-[12px] leading-none font-semibold tabular-nums',
                     id === 'eingang' ? 'bg-white text-black' : 'bg-white/15 text-zinc-200',
                   )}
                 >

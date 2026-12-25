@@ -75,8 +75,19 @@ export function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-/** NDI badge of the admin; a simulated output is never shown like real NDI. */
-export function ndiBadge(status: PlayerStatus | null): { label: string; dotClass: string } {
+/** Longest contribution the wall accepts. */
+export const MAX_BEITRAG_DAUER_SEC = 60;
+
+export function istZuLang(dauer: number): boolean {
+  return dauer > MAX_BEITRAG_DAUER_SEC + 0.05;
+}
+
+/**
+ * NDI badge of the admin; a simulated output is never shown like real NDI.
+ * Offline, the last report says nothing about now.
+ */
+export function ndiBadge(status: PlayerStatus | null, online: boolean): { label: string; dotClass: string } {
+  if (!online) return { label: 'NDI unbekannt', dotClass: 'bg-zinc-500' };
   if (!status?.ndiActive) return { label: 'NDI inaktiv', dotClass: 'bg-zinc-500' };
   return status.simulation
     ? { label: 'NDI aktiv (Simulation)', dotClass: 'bg-amber-400' }
@@ -302,7 +313,8 @@ export function deriveDashboardView(dashboard: AdminDashboardResponse, nowMs: nu
       playerStatus,
       aktuellerBeitrag,
       aktuelleStory,
-      currentPlayingId,
+      /** `null` while offline: nobody knows whether the last reported contribution still runs. */
+      currentPlayingId: online ? currentPlayingId : null,
       playbackDuration,
       playbackPos,
       playbackPercent,

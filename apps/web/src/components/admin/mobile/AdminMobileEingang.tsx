@@ -8,6 +8,7 @@ import { REJECTION_REASON_PRESETS, firstPreviewAsset, kontaktHref, timelineAsset
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
 import { PreviewProcessingStatus } from '../../PreviewProcessingStatus';
+import { DauerAngabe } from '../DauerAngabe';
 import { adminMobileUi } from './adminMobileUi';
 import { AdminConfirmSheet, AdminDateRangeSheet } from './AdminMobileSheets';
 import { AdminMobileWallPreview } from './AdminMobileWallPreview';
@@ -182,14 +183,18 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                   <EingangThumbnail entry={entry} />
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
                     <span className="line-clamp-2 text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</span>
-                    <span className="truncate text-[12px] text-zinc-400">
-                      {b.einreicherName} · <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span> ·{' '}
-                      {entry.assets.length} Medien
+                    <span className="flex min-w-0 gap-1 text-[12px] text-zinc-400">
+                      <span className="truncate">{b.einreicherName}</span>
+                      {/* Nur der Name wird gekürzt, damit die Längenmarke sichtbar bleibt. */}
+                      <span className="shrink-0 whitespace-nowrap">
+                        · <DauerAngabe sekunden={b.dauer} /> · {entry.assets.length}{' '}
+                        {entry.assets.length === 1 ? 'Medium' : 'Medien'}
+                      </span>
                     </span>
-                    <span className="text-[11px] text-zinc-500">
+                    <span className="text-[12px] text-zinc-500">
                       Eingereicht am {new Date(b.eingereichtAm ?? b.erstelltAm).toLocaleDateString('de-DE')}
                     </span>
-                    {zeitraum && <span className="text-[11px] text-zinc-500">Abspielzeitraum: {zeitraum}</span>}
+                    {zeitraum && <span className="text-[12px] text-zinc-500">Abspielzeitraum: {zeitraum}</span>}
                   </span>
                 </button>
               </li>
@@ -260,7 +265,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
               {openEntry.beitrag.kontakt && (
                 <MetaRow label="Kontakt" value={<KontaktValue kontakt={openEntry.beitrag.kontakt} />} />
               )}
-              <MetaRow label="Dauer" value={`${openEntry.beitrag.dauer.toFixed(1)} s`} mono />
+              <MetaRow label="Dauer" value={<DauerAngabe sekunden={openEntry.beitrag.dauer} />} />
               <MetaRow
                 label="Eingereicht"
                 value={new Date(openEntry.beitrag.eingereichtAm ?? openEntry.beitrag.erstelltAm).toLocaleString('de-DE')}
@@ -338,7 +343,7 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
           value={rejectReason}
           disabled={busy}
           onChange={(e) => setRejectReason(e.target.value)}
-          className="w-full resize-none rounded-xl border border-white/15 bg-black px-3 py-2.5 text-[16px] text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-white/40 disabled:opacity-50"
+          className="w-full resize-none rounded-xl border border-white/15 bg-black px-3 py-2.5 text-[16px] text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-white/70 disabled:opacity-50"
         />
       </AdminConfirmSheet>
 

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { localIsoDate, validateAbspielzeitraum } from '@videowand/shared';
 import type { SaveStatus } from '../../hooks/useStudioController';
@@ -75,6 +76,26 @@ export function MobileSubmitSheet({
   // Only a hint: submitting stays possible.
   const endInPast = !rangeError && abspielBis !== '' && abspielBis < localIsoDate();
 
+  // The timeline can only be filled outside the sheet, so its error ends with the first clip.
+  const timelineError = clipCount === 0 ? fieldErrors.timeline : undefined;
+
+  // Set by a submit, so that errors cleared while typing never move the focus.
+  const focusErrorRef = useRef(false);
+  useEffect(() => {
+    if (!focusErrorRef.current) return;
+    const invalidId = fieldErrors.titel
+      ? 'mobile-titel'
+      : fieldErrors.einrichterName
+        ? 'mobile-name'
+        : fieldErrors.abspielzeitraum
+          ? 'mobile-von'
+          : null;
+    if (!invalidId) return;
+    focusErrorRef.current = false;
+    // The bottom sheet scrolls a focused field into view; native scrolling would also move the page.
+    if (open) document.getElementById(invalidId)?.focus({ preventScroll: true });
+  }, [fieldErrors, open]);
+
   const submitLabel = busy
     ? 'Wird eingereicht…'
     : hasActiveUploads
@@ -100,12 +121,12 @@ export function MobileSubmitSheet({
               {submitError}
             </div>
           )}
-          {fieldErrors.timeline && (
+          {timelineError && (
             <div
               role="alert"
               className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-[13px] leading-snug text-red-300"
             >
-              {fieldErrors.timeline}
+              {timelineError}
             </div>
           )}
           <button
@@ -125,6 +146,7 @@ export function MobileSubmitSheet({
           e.preventDefault();
           // Closes the keyboard, so that progress and errors in the footer are visible.
           if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+          focusErrorRef.current = true;
           onSubmit();
         }}
         noValidate
@@ -157,7 +179,7 @@ export function MobileSubmitSheet({
               onChange={(e) => onChangeTitel(e.target.value)}
               placeholder="z. B. Aktion Sommer 2026"
               aria-invalid={Boolean(fieldErrors.titel)}
-              aria-describedby="mobile-titel-error"
+              aria-describedby={fieldErrors.titel ? 'mobile-titel-error' : undefined}
               className={cn(ui.input, 'h-11 min-h-[44px] text-[16px]')}
             />
             {fieldErrors.titel && (
@@ -177,7 +199,7 @@ export function MobileSubmitSheet({
               placeholder="Vor- und Nachname"
               autoComplete="name"
               aria-invalid={Boolean(fieldErrors.einrichterName)}
-              aria-describedby="mobile-name-error"
+              aria-describedby={fieldErrors.einrichterName ? 'mobile-name-error' : undefined}
               className={cn(ui.input, 'h-11 min-h-[44px] text-[16px]')}
             />
             {fieldErrors.einrichterName && (
@@ -196,13 +218,15 @@ export function MobileSubmitSheet({
                 maxLength={254}
                 value={kontakt}
                 onChange={(e) => onChangeKontakt(e.target.value)}
-                placeholder="Telefon oder E-Mail (freiwillig)"
+                placeholder="E-Mail oder Telefon für Rückfragen"
                 className={cn(ui.input, 'h-11 min-h-[44px] text-[16px]')}
               />
             </div>
 
             <div className="flex flex-col gap-1.5">
               <span className={ui.label}>Abspielzeitraum (optional)</span>
+              {/* Above the inputs: below them the sticky footer would cover it when the field is focused. */}
+              {rangeError && <FieldError id="mobile-range-error" message={rangeError} />}
               <div className="grid grid-cols-2 gap-2">
                 <label className="flex min-w-0 flex-col gap-1.5">
                   <span className="text-[12px] text-zinc-400">von</span>
@@ -211,6 +235,8 @@ export function MobileSubmitSheet({
                     type="date"
                     value={abspielVon}
                     onChange={(e) => onChangeAbspielVon(e.target.value)}
+                    aria-invalid={Boolean(rangeError)}
+                    aria-describedby={rangeError ? 'mobile-range-error' : undefined}
                     className={cn(
                       ui.input,
                       'block h-11 min-h-[44px] w-full min-w-0 max-w-full appearance-none px-2.5 text-[16px] [&::-webkit-date-and-time-value]:text-left',
@@ -224,6 +250,8 @@ export function MobileSubmitSheet({
                     type="date"
                     value={abspielBis}
                     onChange={(e) => onChangeAbspielBis(e.target.value)}
+                    aria-invalid={Boolean(rangeError)}
+                    aria-describedby={rangeError ? 'mobile-range-error' : undefined}
                     className={cn(
                       ui.input,
                       'block h-11 min-h-[44px] w-full min-w-0 max-w-full appearance-none px-2.5 text-[16px] [&::-webkit-date-and-time-value]:text-left',
@@ -231,7 +259,6 @@ export function MobileSubmitSheet({
                   />
                 </label>
               </div>
-              {rangeError && <FieldError id="mobile-range-error" message={rangeError} />}
               {endInPast && (
                 <p role="status" className="text-[12px] leading-snug text-amber-300">
                   {MSG_PAST_END}
@@ -244,7 +271,7 @@ export function MobileSubmitSheet({
                     onChangeAbspielVon('');
                     onChangeAbspielBis('');
                   }}
-                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-black text-[13px] text-zinc-300 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-black text-[13px] text-zinc-300 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
                 >
                   Zeitraum löschen
                 </button>
@@ -256,7 +283,7 @@ export function MobileSubmitSheet({
             to="/datenschutz"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-[44px] items-center text-[13px] text-zinc-400 underline underline-offset-4 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+            className="inline-flex min-h-[44px] items-center text-[13px] text-zinc-400 underline underline-offset-4 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
           >
             Datenschutzhinweise ansehen
           </Link>

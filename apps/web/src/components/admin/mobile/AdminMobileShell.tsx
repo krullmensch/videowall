@@ -99,22 +99,7 @@ export function AdminMobileShell({ controller }: AdminMobileShellProps) {
     setNotice(null);
   }, [notice, setNotice]);
 
-  const settingsDirty = (() => {
-    if (!dashboard) return false;
-    const saved = dashboard.einstellungen;
-    const rotationsDiffer = ([0, 1, 2] as const).some(
-      (i) => controller.rotations[i] !== saved.drehungProMonitor[i],
-    );
-    return (
-      controller.bezelChanged ||
-      controller.fpsChanged ||
-      (controller.notfallId || null) !== (saved.notfallBeitragId ?? null) ||
-      controller.renderStart !== saved.renderFensterStart ||
-      controller.renderEnde !== saved.renderFensterEnde ||
-      controller.archivZiel !== saved.archivZiel ||
-      rotationsDiffer
-    );
-  })();
+  const { settingsDirty } = controller;
 
   const requestTabSwitch = (next: AdminMobileTab) => {
     if (next === mobileTab) return;
@@ -156,7 +141,7 @@ export function AdminMobileShell({ controller }: AdminMobileShellProps) {
             {TAB_TITLES[mobileTab]}
           </h1>
           <span
-            className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-400"
+            className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-zinc-400"
             title={online ? 'Wand online' : 'Wand offline'}
           >
             <span

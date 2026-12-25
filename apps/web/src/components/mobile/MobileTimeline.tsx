@@ -58,6 +58,7 @@ const SELECTION_COLOR = '#facc15';
 const GRIP_WIDTH = 32;
 
 const ms = (n: number) => Math.round(n * 1000) / 1000;
+const formatSeconds = (n: number) => n.toFixed(1).replace('.', ',');
 const clampZoom = (pps: number) => Math.min(MAX_PX_PER_SEC, Math.max(MIN_PX_PER_SEC, pps));
 
 /** Stable callbacks for the memoized lanes; they read the latest props through a ref. */
@@ -141,7 +142,7 @@ function TransportControls({
       >
         {playing ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}
       </button>
-      <span className="font-mono text-[11px] tabular-nums text-zinc-300">
+      <span className="font-mono text-[12px] tabular-nums text-zinc-300">
         {formatClockDuration(Math.min(currentTime, totalDuration))} / {formatClockDuration(totalDuration)}
       </span>
     </div>
@@ -194,12 +195,12 @@ const TimelineRuler = memo(function TimelineRuler({ duration, pxPerSec }: { dura
   );
 });
 
-const LABEL_BAR_HEIGHT = 14;
+const LABEL_BAR_HEIGHT = 16;
 /** Loop markers closer together than this are thinned out (short videos at low zoom). */
 const LOOP_MARKER_MIN_GAP_PX = 8;
 /** Room the marker badge needs: icon only / icon plus loop number. */
 const LOOP_BADGE_ICON_PX = 18;
-const LOOP_BADGE_FULL_PX = 34;
+const LOOP_BADGE_FULL_PX = 36;
 
 /** Marks where a stretched video starts over: a line per loop start, the repeated part is dimmed. */
 function ClipLoopMarkers({ loops, pxPerSec }: { loops: readonly VideoLoopSegment[]; pxPerSec: number }) {
@@ -231,7 +232,7 @@ function ClipLoopMarkers({ loops, pxPerSec }: { loops: readonly VideoLoopSegment
                   data-testid="clip-loop-badge"
                   className={cn(
                     // In the label bar: the grip and the delete button cover the filmstrip of a selected clip.
-                    'absolute bottom-0 flex items-center gap-0.5 bg-white px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-black',
+                    'absolute bottom-0 flex items-center gap-0.5 bg-white px-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums text-black',
                     before ? 'right-full rounded-tl' : 'left-full rounded-tr',
                   )}
                   style={{ height: LABEL_BAR_HEIGHT }}
@@ -283,7 +284,14 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
   const leftPx = clip.start * pxPerSec;
   const widthPx = clip.dauer * pxPerSec;
   const isImage = asset?.typ === 'bild' && clip.inPunkt === undefined;
-  const loops = computeVideoLoopSegments(clip, asset).filter((seg) => seg.isLoop);
+  const segments = computeVideoLoopSegments(clip, asset);
+  const loops = segments.filter((seg) => seg.isLoop);
+  const label = [
+    asset?.originalName ?? 'Unbekanntes Medium',
+    isWall ? 'Ganze Wand' : `Monitor ${lane}`,
+    `${formatSeconds(clip.start)}–${formatSeconds(clip.start + clip.dauer)} s`,
+    ...(loops.length > 0 ? [`${segments.length} Wiederholungen`] : []),
+  ].join(', ');
   const editable = selected && !readOnly;
   const isTrimmable = editable && (isImage || asset?.typ === 'video');
 
@@ -396,7 +404,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
         transform: drag ? `translate(${offsetX}px, ${offsetY}px)` : undefined,
       }}
     >
-      <div className="relative flex h-full flex-col overflow-hidden rounded-lg border border-black/40">
+      <div aria-hidden="true" className="relative flex h-full flex-col overflow-hidden rounded-lg border border-black/40">
         <div className="min-h-0 flex-1 overflow-hidden">
           <ClipFilmstrip
             asset={asset}
@@ -411,7 +419,7 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
           style={{ height: LABEL_BAR_HEIGHT }}
         >
           <span
-            className="min-w-0 truncate text-[10px] font-medium leading-none text-zinc-200"
+            className="min-w-0 truncate text-[12px] font-medium leading-[15px] text-zinc-200"
             // The name ends before the first loop marker.
             style={{ maxWidth: loops[0] ? Math.max(0, loops[0].offsetSec * pxPerSec - 6) : undefined }}
           >
@@ -420,6 +428,16 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
         </div>
         <ClipLoopMarkers loops={loops} pxPerSec={pxPerSec} />
       </div>
+      {/* No onClick of its own: taps, keys and assistive tech all end in one click that bubbles to the block. */}
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={selected}
+        disabled={readOnly}
+        // The ring lies inside the selection frame; the dark inset keeps it visible on bright media.
+        // Disabled buttons swallow touches in some browsers: let a swipe reach the scroller.
+        className="absolute inset-0 rounded-lg disabled:pointer-events-none focus-visible:shadow-[inset_0_0_0_6px_rgba(0,0,0,0.8)] focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-white"
+      />
       {(selected || drag) && (
         <div
           data-testid="clip-selection-frame"
@@ -434,7 +452,8 @@ const ClipBlock = memo(function ClipBlock({ clip, asset, pxPerSec, selected, rea
           aria-label="Clip verschieben"
           onPointerDown={onGripPointerDown}
           onClick={stop}
-          className="absolute top-1/2 z-30 flex h-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-black/40 text-black shadow after:absolute after:-inset-x-1.5 after:-bottom-2.5 after:-top-1 after:content-['']"
+          // Sits 2 px above the middle to clear the clip name; the touch area makes up for it at the bottom.
+          className="absolute top-[calc(50%-2px)] z-30 flex h-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-black/40 text-black shadow after:absolute after:-inset-x-1.5 after:-bottom-3 after:-top-0.5 after:content-['']"
           style={{ width: GRIP_WIDTH, backgroundColor: SELECTION_COLOR, touchAction: 'none' }}
         >
           <Menu className="size-3.5" aria-hidden="true" />
@@ -838,7 +857,7 @@ export function MobileTimeline(props: MobileTimelineProps) {
       <div className="flex">
         <div
           data-testid="timeline-lane-labels"
-          className="w-5 shrink-0 font-mono text-[11px] text-zinc-500"
+          className="w-5 shrink-0 font-mono text-[12px] text-zinc-400"
           style={{ paddingTop: RULER_HEIGHT }}
           aria-hidden="true"
         >
@@ -873,6 +892,10 @@ export function MobileTimeline(props: MobileTimelineProps) {
               if (e.touches.length === 0) fingerUp();
             }}
             onWheel={wheel}
+            // Tabbing to a clip out of view makes the browser scroll there: the clock follows like on a user scrub.
+            onFocus={(e) => {
+              if (e.target.matches(':focus-visible')) wheel();
+            }}
             onPointerDown={onScrollerPointerDown}
           >
             <div

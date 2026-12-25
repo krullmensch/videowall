@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asset, Clip, Timeline } from '@videowand/shared';
 import { MobileTimeline, snapClipStart, type MobileTimelineProps } from '../src/components/mobile/MobileTimeline';
@@ -84,9 +85,9 @@ describe('MobileTimeline', () => {
     expect(clipEl('c').dataset.span).toBe('3');
     expect(clipEl('c').style.height).toBe('132px');
     const bar = clipEl('a').querySelector<HTMLElement>('[data-testid="clip-label-bar"]')!;
-    expect(bar.style.height).toBe('14px');
+    expect(bar.style.height).toBe('16px');
     expect(bar.textContent).not.toBe('');
-    expect(clipEl('a').querySelector<HTMLElement>('[data-testid="clip-filmstrip"]')!.style.height).toBe('30px');
+    expect(clipEl('a').querySelector<HTMLElement>('[data-testid="clip-filmstrip"]')!.style.height).toBe('28px');
     expect(clipEl('a').dataset.span).toBe('1');
   });
 
@@ -96,6 +97,64 @@ describe('MobileTimeline', () => {
     expect(props.onSelectClip).toHaveBeenLastCalledWith('a');
     fireEvent.click(screen.getByTestId('timeline-lanes'));
     expect(props.onSelectClip).toHaveBeenLastCalledWith(null);
+  });
+
+  describe('clips as buttons', () => {
+    it('are named with medium, monitor, time and repetitions and expose the selection', () => {
+      setup({
+        timeline: { version: 1, clips: [clipA, { ...clipB, dauer: 9.5 }, clipC] },
+        selectedClipId: 'a',
+      });
+      expect(screen.getByRole('button', { name: 'a.jpg, Monitor 1, 4,0–6,0 s' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('button', { name: 'b.mp4, Monitor 2, 0,0–9,5 s, 2 Wiederholungen' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+      expect(screen.getByRole('button', { name: 'a.jpg, Ganze Wand, 10,0–13,0 s' })).toBeInTheDocument();
+    });
+
+    it.each(['{Enter}', ' '])('key "%s" selects the focused clip once', async (key) => {
+      const { props } = setup();
+      screen.getByRole('button', { name: /^b\.mp4/ }).focus();
+      await userEvent.keyboard(key);
+      expect(props.onSelectClip).toHaveBeenCalledTimes(1);
+      expect(props.onSelectClip).toHaveBeenCalledWith('b');
+    });
+
+    it('a tap and a bare click from assistive tech each select once, also on a selected clip', async () => {
+      const { props } = setup({ selectedClipId: 'b' });
+      const button = screen.getByRole('button', { name: /^b\.mp4/ });
+      await userEvent.pointer({ keys: '[TouchA]', target: button });
+      expect(props.onSelectClip).toHaveBeenCalledTimes(1);
+      button.click();
+      expect(props.onSelectClip).toHaveBeenCalledTimes(2);
+      expect(props.onSelectClip).not.toHaveBeenCalledWith(null);
+    });
+
+    it('delete is reached by Tab after its clip and works with Enter; no button contains another', async () => {
+      const { props, container } = setup({ selectedClipId: 'a' });
+      expect(container.querySelector('button button')).toBeNull();
+      screen.getByRole('button', { name: /^a\.jpg, Monitor 1/ }).focus();
+      const remove = screen.getByRole('button', { name: 'Clip löschen' });
+      for (let i = 0; i < 4 && document.activeElement !== remove; i++) await userEvent.tab();
+      expect(remove).toHaveFocus();
+      await userEvent.keyboard('{Enter}');
+      expect(props.onDeleteClip).toHaveBeenCalledTimes(1);
+      expect(props.onDeleteClip).toHaveBeenCalledWith('a');
+      expect(props.onSelectClip).not.toHaveBeenCalled();
+    });
+
+    it('the clock follows when the browser scrolls to a clip focused by keyboard', async () => {
+      const { scroller, props } = setup();
+      Object.defineProperty(scroller, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+      screen.getByRole('button', { name: 'Hineinzoomen' }).focus();
+      await userEvent.tab();
+      expect(screen.getByRole('button', { name: /^a\.jpg, Monitor 1/ })).toHaveFocus();
+      scroller.scrollLeft = 80;
+      fireEvent.scroll(scroller);
+      await waitFor(() => expect(clock.getTime()).toBe(2));
+      expect(props.onUserScrub).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('selected clip shows a yellow frame, a grip and a delete button', () => {
@@ -537,6 +596,9 @@ describe('MobileTimeline', () => {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
     fireEvent.click(clipEl('b'));
+    const clipButton = screen.getByRole('button', { name: /^b\.mp4/ });
+    expect(clipButton).toBeDisabled();
+    fireEvent.click(clipButton);
     fireEvent.click(screen.getByTestId('timeline-lanes'));
     drag(clipEl('a'), 100);
     fireEvent.click(screen.getByRole('button', { name: 'Abspielen' }));

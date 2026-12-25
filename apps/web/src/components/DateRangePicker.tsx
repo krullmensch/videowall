@@ -377,7 +377,7 @@ export function DateRangePicker({
                   onMouseEnter={() => phase === 'end' && setHover(iso)}
                   onClick={() => pickDay(iso)}
                   className={cn(
-                    'h-8 text-[12px] tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 rounded-md',
+                    'h-8 text-[12px] tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 rounded-md',
                     inRange ? 'bg-white/[0.10] text-white' : 'text-zinc-300 hover:bg-white/[0.06] hover:text-white',
                     isEdge && 'bg-white text-black hover:bg-zinc-200 hover:text-black font-medium',
                     iso === today && !isEdge && 'border border-white/30',

@@ -39,6 +39,7 @@ import type { AdminDashboardController } from '../../../hooks/useAdminDashboardC
 import { formatTime } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
+import { RenderFehler } from '../../RenderFehler';
 import { AdminActionSheet, AdminConfirmSheet } from './AdminMobileSheets';
 import { adminMobileUi } from './adminMobileUi';
 
@@ -129,6 +130,16 @@ function Disclosure({
   );
 }
 
+function StoryRenderFehler({ story }: { story: InstagramStory }) {
+  const danach = story.status === 'blocked' ? ', sobald die Story wieder eingeblendet ist' : '';
+  return (
+    <RenderFehler
+      fehler={story.renderFehler}
+      hinweis={`Es gibt keinen Knopf zum erneuten Rendern. Ändere unter „Kanäle“ bei @${story.channelHandle} die „Darstellung & QR“, dann wird neu gerendert${danach}.`}
+    />
+  );
+}
+
 function StoryPreviewSheet({
   story,
   open,
@@ -198,9 +209,7 @@ function StoryPreviewSheet({
             </div>
           )}
         </dl>
-        {story.renderStatus === 'fehler' && story.renderFehler && (
-          <p className="text-[12px] text-red-400">{story.renderFehler}</p>
-        )}
+        {story.renderStatus === 'fehler' && <StoryRenderFehler story={story} />}
       </div>
     </MobileBottomSheet>
   );
@@ -238,7 +247,7 @@ function StoryCard({
           className="size-[72px] shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black touch-manipulation"
         >
           {previewFailed ? (
-            <span className="flex size-full items-center justify-center text-[10px] text-zinc-500">
+            <span className="flex size-full items-center justify-center text-[12px] text-zinc-500">
               Kein Bild
             </span>
           ) : (
@@ -268,7 +277,7 @@ function StoryCard({
               </span>
             )}
           </div>
-          <p className="mt-1.5 font-mono text-[11px] tabular-nums text-zinc-400">
+          <p className="mt-1.5 font-mono text-[12px] tabular-nums text-zinc-400">
             {formatRemaining(story.expiresAt, nowMs)}
           </p>
           {story.renderStatus === 'laeuft' && (
@@ -282,8 +291,10 @@ function StoryCard({
               />
             </div>
           )}
-          {story.renderStatus === 'fehler' && story.renderFehler && (
-            <p className="mt-1 text-[11px] text-red-400">{story.renderFehler}</p>
+          {story.renderStatus === 'fehler' && (
+            <div className="mt-1">
+              <StoryRenderFehler story={story} />
+            </div>
           )}
         </div>
       </div>
@@ -365,7 +376,7 @@ function ChannelCard({ channel, configured, busy, onUpdate, onRequestAction, onE
               <span className="truncate">{badge.label}</span>
             </span>
           </div>
-          <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+          <p className="mt-0.5 font-mono text-[12px] text-zinc-500">
             {channel.lastSyncAt
               ? `Letzter Abruf: ${new Date(channel.lastSyncAt).toLocaleString('de-DE')}`
               : 'Noch nicht abgerufen.'}
@@ -410,7 +421,7 @@ function ChannelCard({ channel, configured, busy, onUpdate, onRequestAction, onE
               <Instagram className="size-4" aria-hidden="true" />
               <span>{connectLabel}</span>
             </a>
-            <p className="text-[11px] leading-snug text-zinc-500">
+            <p className="text-[12px] leading-snug text-zinc-500">
               Die OAuth-Anmeldung öffnet den Browser – am Desktop am zuverlässigsten.
             </p>
           </>
@@ -433,7 +444,7 @@ function ChannelCard({ channel, configured, busy, onUpdate, onRequestAction, onE
                 </option>
               ))}
             </select>
-            {preset && <span className="text-[11px] leading-snug text-zinc-500">{preset.description}</span>}
+            {preset && <span className="text-[12px] leading-snug text-zinc-500">{preset.description}</span>}
           </label>
 
           {isBlurPreset && (

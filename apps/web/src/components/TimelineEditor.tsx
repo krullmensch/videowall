@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -33,6 +34,7 @@ import {
 import {
   ControlSlider,
   Crop,
+  Expand,
   Magnet,
   MediaImage,
   Movie,
@@ -51,13 +53,16 @@ import {
   WarningTriangle,
 } from 'iconoir-react';
 import {
+  applyClipEdit,
   buildDefaultClip,
   collectSnapPoints,
   deleteClips,
   hasClipConflict,
   isPortraitOnWallCropped,
+  lengthEditClipIds,
   MIN_DAUER,
   moveClips,
+  selectedSyncGroup,
   setClipsBereich,
   snapDelta,
 } from '../lib/timelineOps';
@@ -65,6 +70,7 @@ import { usePlayback } from '../hooks/usePlayback';
 import { BereichPicker } from './BereichPicker';
 import { ClipFilmstrip } from './ClipFilmstrip';
 import { cn, ui } from '../lib/ui';
+import { NumberField } from './ui/NumberField';
 import { PopoverPanel } from './ui/PopoverPanel';
 import { WallPreviewCanvas, formatTime } from './WallPreviewCanvas';
 
@@ -112,13 +118,14 @@ export function timelineContentWidth(viewDuration: number, zoom = 1): string {
 const ZOOM_STEPS = [0.5, 1, 1.5, 2, 3, 4];
 const MIN_ZOOM = ZOOM_STEPS[0]!;
 const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1]!;
-/** Nur „Einpassen“ darf unter `MIN_ZOOM`, damit auch lange Beiträge ganz sichtbar sind. */
+/** Nur „Alles zeigen“ darf unter `MIN_ZOOM`, damit auch lange Beiträge ganz sichtbar sind. */
 const MIN_FIT_ZOOM = 0.15;
 const clampZoom = (zoom: number, min = MIN_ZOOM) => Math.max(min, Math.min(MAX_ZOOM, zoom));
 const SHORTCUTS: [string, string][] = [
   ['Leertaste', 'Abspielen / Pause'],
   ['Entf / Backspace', 'Löschen'],
   ['Cmd/Ctrl + Z', 'Rückgängig'],
+  ['A / 1 / 2 / 3', 'Auswahl auf ganze Wand / Monitor legen, sonst Ziel wählen'],
   ['Alt', 'Beim Kürzen nicht einrasten'],
   ['Shift', 'In 15°-Schritten drehen / auf die ganze Wand ziehen'],
   ['Cmd/Ctrl + Scroll', 'Zoom'],
@@ -130,13 +137,18 @@ export const DURATION_WARNING_TEXT =
 /** Einrast-Abstand in Bildschirmpixeln. */
 const SNAP_PX = 8;
 const MONITORS: (1 | 2 | 3)[] = [1, 2, 3];
+/** Schmale Icon-Buttons, damit die Abspielleiste bei 1280 px Fensterbreite einzeilig bleibt. */
+const BAR_ICON = cn(ui.icon, 'sm:size-7');
 
 export { buildDefaultClip, hasClipConflict };
 
 const round = (n: number) => Math.round(n * 100) / 100;
 const ms = (n: number) => Math.round(n * 1000) / 1000;
 
-/** Bündig anliegende Kanten dürfen nicht an Fließkomma-Rauschen scheitern: bis zu 1 ms nachgeben. */
+/**
+ * Bündig anliegende Kanten dürfen nicht an Fließkomma-Rauschen scheitern: bis zu 1 ms nachgeben.
+ * `applyClipEdit` prüft dabei alle Clips einer intakten Synchron-Gruppe.
+ */
 function nudgeTrim(clip: Clip, clips: Clip[], mode: 'trim-left' | 'trim-right'): Clip {
   const shorter = { ...clip, dauer: ms(clip.dauer - 0.001) };
   const tries = [clip, shorter];
@@ -145,7 +157,7 @@ function nudgeTrim(clip: Clip, clips: Clip[], mode: 'trim-left' | 'trim-right'):
     const inPunkt = clip.inPunkt === undefined ? undefined : ms(clip.inPunkt + 0.001);
     tries.push({ ...shorter, start, inPunkt });
   }
-  return tries.find((t) => !hasClipConflict(t, clips)) ?? clip;
+  return tries.find((t) => applyClipEdit(clips, t) !== null) ?? clip;
 }
 
 interface DragState {
@@ -162,6 +174,8 @@ interface DragState {
   viewDuration: number;
   /** Gruppenverschieben: Vorschau aller bewegten Clips samt Versatz für das Loslassen. */
   group?: { clips: Clip[]; delta: number; trackDelta: number };
+  /** Trimmen: alle Clips, die Start und Länge teilen (intakte Synchron-Gruppe oder nur der gegriffene). */
+  trimIds?: string[];
 }
 
 /** Aufgezogener Auswahlrahmen: Sekunden und Höhenanteil der drei Spuren (0–1). */
@@ -249,7 +263,10 @@ export interface ClipInspectorProps {
   asset: Asset | undefined;
   bezelPx: number;
   readOnly?: boolean;
-  onUpdate: (next: Clip) => boolean;
+  /** The clip belongs to an intact Synchron group: time edits apply to all three monitors. */
+  istSynchron?: boolean;
+  /** `einzeln`: change only this clip and split it from its Synchron group. */
+  onUpdate: (next: Clip, opts?: { einzeln?: boolean }) => boolean;
   onRemove: () => void;
 }
 
@@ -259,9 +276,14 @@ export function ClipInspector({
   asset,
   bezelPx,
   readOnly = false,
+  istSynchron = false,
   onUpdate,
   onRemove,
 }: ClipInspectorProps) {
+  const syncHintId = useId();
+  /** Clip, dessen Zeiten getrennt von seiner Synchron-Gruppe geändert werden; gilt nur für diese Auswahl. */
+  const [einzelnId, setEinzelnId] = useState<string | null>(null);
+  if (einzelnId !== null && (!istSynchron || einzelnId !== clip?.id)) setEinzelnId(null);
   if (!clip) {
     return (
       <div className="flex flex-col gap-2 p-4 text-[12px] text-zinc-500">
@@ -280,18 +302,17 @@ export function ClipInspector({
   const isLooped = isVideoClipLooped(clip, asset);
   const loopCount = loopCycle ? clip.dauer / loopCycle : 1;
 
-  const numberEdit = (field: 'start' | 'dauer', raw: string) => {
-    const value = Number(raw);
-    if (raw.trim() === '' || !Number.isFinite(value)) return;
-    const next: Clip = { ...clip };
-    if (field === 'start') {
-      if (value < 0) return;
-      next.start = round(value);
-    } else {
-      if (value < MIN_DAUER) return;
-      next.dauer = round(value);
-    }
-    onUpdate(next);
+  const einzeln = istSynchron && einzelnId === clip.id;
+  const zeigtSynchron = istSynchron && !readOnly;
+  const editTime = (field: 'start' | 'dauer', value: number) => {
+    const next: Clip = { ...clip, [field]: round(value) };
+    return einzeln ? onUpdate(next, { einzeln: true }) : onUpdate(next);
+  };
+
+  const moveTo = (bereich: ClipBereich) => {
+    if (bereich === clip.bereich) return;
+    const moved = setClipsBereich({ version: 1, clips: [clip] }, [clip.id], bereich, asset ? [asset] : []);
+    if (moved) onUpdate(moved.clips[0]!);
   };
 
   const versatzX = clip.versatz?.x ?? 0;
@@ -302,18 +323,10 @@ export function ClipInspector({
   const cutsPortrait = isPortraitOnWallCropped(clip, asset);
   const rotateQuarter = () => onUpdate({ ...clip, drehung: normalizeDrehung((Math.floor(drehung / 90) + 1) * 90) });
 
-  const editPlacement = (field: 'x' | 'y' | 'drehung', raw: string) => {
-    const value = Number(raw);
-    if (raw.trim() === '' || !Number.isFinite(value)) return;
-    if (field === 'drehung') {
-      onUpdate({ ...clip, drehung: Math.round(normalizeDrehung(value) * 10) / 10 });
-      return;
-    }
-    const clamped = Math.round(Math.max(-MAX_VERSCHIEBUNG_PX, Math.min(MAX_VERSCHIEBUNG_PX, value)));
-    onUpdate({
-      ...clip,
-      verschiebung: field === 'x' ? { x: clamped, y: shiftY } : { x: shiftX, y: clamped },
-    });
+  const editPlacement = (field: 'x' | 'y' | 'drehung', value: number) => {
+    if (field === 'drehung') return onUpdate({ ...clip, drehung: Math.round(normalizeDrehung(value) * 10) / 10 });
+    const px = Math.round(value);
+    return onUpdate({ ...clip, verschiebung: field === 'x' ? { x: px, y: shiftY } : { x: shiftX, y: px } });
   };
 
   return (
@@ -377,31 +390,33 @@ export function ClipInspector({
         </div>
       )}
 
+      <MonitorField label="Monitor des Clips" value={clip.bereich} onChange={moveTo} disabled={readOnly} />
+
       {/* Zeit */}
       <div className="flex flex-col gap-2 p-3">
-        <span className={ui.label}>Zeit (Sekunden)</span>
-        <div className="grid grid-cols-2 gap-2">
+        <span className={ui.label}>Zeit</span>
+        <div key={clip.id} className="grid grid-cols-2 gap-2">
           <label className="flex flex-col gap-1">
             <span className={ui.label}>Startzeit (Sekunden)</span>
-            <input
-              type="number"
+            <NumberField
               min={0}
               step={0.1}
               disabled={readOnly}
               value={clip.start}
-              onChange={(e) => numberEdit('start', e.target.value)}
+              onCommit={(value) => editTime('start', value)}
+              aria-describedby={zeigtSynchron ? syncHintId : undefined}
               className={ui.inputSm}
             />
           </label>
           <label className="flex flex-col gap-1">
             <span className={ui.label}>Dauer (Sekunden)</span>
-            <input
-              type="number"
+            <NumberField
               min={MIN_DAUER}
               step={0.1}
               disabled={readOnly}
               value={clip.dauer}
-              onChange={(e) => numberEdit('dauer', e.target.value)}
+              onCommit={(value) => editTime('dauer', value)}
+              aria-describedby={zeigtSynchron ? syncHintId : undefined}
               className={ui.inputSm}
             />
           </label>
@@ -412,11 +427,28 @@ export function ClipInspector({
             >
               <Repeat className="size-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
               <span>
-                Loop · {Number.isInteger(Math.round(loopCount * 10) / 10) ? Math.round(loopCount) : loopCount.toFixed(1)}× ({loopCycle.toFixed(1)} s)
+                Wiederholungen · {Number.isInteger(Math.round(loopCount * 10) / 10) ? Math.round(loopCount) : loopCount.toFixed(1)}× ({loopCycle.toFixed(1)} s)
               </span>
             </div>
           )}
         </div>
+        {zeigtSynchron && (
+          <>
+            <p id={syncHintId} className="text-[11px] text-zinc-400 text-pretty">
+              {einzeln
+                ? `Startzeit und Dauer gelten nur für Monitor ${clip.bereich}. Eine Änderung trennt die Gruppe.`
+                : 'Startzeit und Dauer gelten für Monitor 1, 2 und 3.'}
+            </p>
+            <button
+              type="button"
+              aria-pressed={einzeln}
+              onClick={() => setEinzelnId(einzeln ? null : clip.id)}
+              className={cn(ui.chip, 'w-full', einzeln && ui.chipActive)}
+            >
+              Nur diesen Monitor ändern
+            </button>
+          </>
+        )}
       </div>
 
       {/* Bildausschnitt */}
@@ -581,43 +613,39 @@ export function ClipInspector({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div key={clip.id} className="grid grid-cols-3 gap-2">
               <label className="flex flex-col gap-1">
                 <span className={ui.label}>X (px)</span>
-                <input
-                  type="number"
+                <NumberField
                   step={1}
                   min={-MAX_VERSCHIEBUNG_PX}
                   max={MAX_VERSCHIEBUNG_PX}
                   disabled={readOnly}
                   value={shiftX}
-                  onChange={(e) => editPlacement('x', e.target.value)}
+                  onCommit={(value) => editPlacement('x', value)}
                   className={cn(ui.inputSm, 'font-mono tabular-nums')}
                 />
               </label>
               <label className="flex flex-col gap-1">
                 <span className={ui.label}>Y (px)</span>
-                <input
-                  type="number"
+                <NumberField
                   step={1}
                   min={-MAX_VERSCHIEBUNG_PX}
                   max={MAX_VERSCHIEBUNG_PX}
                   disabled={readOnly}
                   value={shiftY}
-                  onChange={(e) => editPlacement('y', e.target.value)}
+                  onCommit={(value) => editPlacement('y', value)}
                   className={cn(ui.inputSm, 'font-mono tabular-nums')}
                 />
               </label>
               <label className="flex flex-col gap-1">
                 <span className={ui.label}>Drehung (°)</span>
-                <input
-                  type="number"
+                {/* Ohne Grenzen: 270° wird zu −90° umgerechnet statt gekappt. */}
+                <NumberField
                   step={1}
-                  min={-180}
-                  max={180}
                   disabled={readOnly}
                   value={drehung}
-                  onChange={(e) => editPlacement('drehung', e.target.value)}
+                  onCommit={(value) => editPlacement('drehung', value)}
                   className={cn(ui.inputSm, 'font-mono tabular-nums')}
                 />
               </label>
@@ -643,11 +671,73 @@ export function ClipInspector({
   );
 }
 
-/** Inspektor bei Mehrfachauswahl: nur Anzahl und Entfernen, keine Einzelwerte. */
-export function MultiClipInspector({ count, onRemove }: { count: number; onRemove: () => void }) {
+/** Beschriftete Monitorwahl im Inspektor; anders als „Ziel:“ in der Leiste verschiebt sie Clips. */
+function MonitorField({
+  label,
+  value,
+  onChange,
+  disabled,
+  className,
+}: {
+  label: string;
+  value: ClipBereich | null;
+  onChange: (bereich: ClipBereich) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <div role="group" aria-label={label} className={cn('flex flex-col gap-2 p-3', className)}>
+      <span className={ui.label}>Monitor</span>
+      <BereichPicker value={value} onChange={onChange} disabled={disabled} />
+    </div>
+  );
+}
+
+export interface MultiClipInspectorProps {
+  count: number;
+  onRemove: () => void;
+  /** Set when the selection is exactly one intact Synchron group: its common length. */
+  gruppenDauer?: number;
+  /** New common length; `false` when a clip is in the way. */
+  onSetGruppenDauer?: (dauer: number) => boolean;
+  /** Common area of the selection, `null` when mixed; shown only with `onSetBereich`. */
+  bereich?: ClipBereich | null;
+  /** Moves all selected clips. */
+  onSetBereich?: (bereich: ClipBereich) => void;
+}
+
+/** Inspektor bei Mehrfachauswahl: Anzahl, gemeinsame Werte und Entfernen, keine Einzelwerte. */
+export function MultiClipInspector({
+  count,
+  onRemove,
+  gruppenDauer,
+  onSetGruppenDauer,
+  bereich = null,
+  onSetBereich,
+}: MultiClipInspectorProps) {
+  const hintId = useId();
   return (
     <div className="flex flex-col gap-2 p-3" aria-label="Clip-Einstellungen">
       <p className="text-[13px] font-medium text-zinc-100">{count} Clips ausgewählt</p>
+      {onSetBereich && <MonitorField label="Monitor der Clips" value={bereich} onChange={onSetBereich} className="p-0" />}
+      {gruppenDauer !== undefined && onSetGruppenDauer && (
+        <div className="flex flex-col gap-2">
+          <label className="flex flex-col gap-1">
+            <span className={ui.label}>Dauer (Sekunden)</span>
+            <NumberField
+              min={MIN_DAUER}
+              step={0.1}
+              value={gruppenDauer}
+              onCommit={(value) => onSetGruppenDauer(round(value))}
+              aria-describedby={hintId}
+              className={ui.inputSm}
+            />
+          </label>
+          <p id={hintId} className="text-[11px] text-zinc-400 text-pretty">
+            Gilt für Monitor 1, 2 und 3.
+          </p>
+        </div>
+      )}
       <button type="button" onClick={onRemove} className={cn(ui.dangerGhost, 'w-full justify-start')}>
         <Trash className="size-3.5" aria-hidden="true" />
         Clips entfernen
@@ -787,13 +877,13 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       timeline.clips.map((c) =>
         drag?.group
           ? (drag.group.clips.find((m) => m.id === c.id) ?? c)
-          : drag && drag.clipId === c.id
+          : drag && (drag.clipId === c.id || drag.trimIds?.includes(c.id))
           ? {
               ...c,
               start: drag.start,
               dauer: drag.dauer,
               inPunkt: drag.inPunkt,
-              bereich: drag.bereich,
+              bereich: drag.clipId === c.id ? drag.bereich : c.bereich,
             }
           : c,
       ),
@@ -849,7 +939,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const delta = Math.max(-50, Math.min(50, e.deltaY));
-      // Ein eingepasster Zoom unter `MIN_ZOOM` springt beim Scrollen nicht hoch.
+      // Ein mit „Alles zeigen“ gesetzter Zoom unter `MIN_ZOOM` springt beim Scrollen nicht hoch.
       setZoom((z) => clampZoom(z * Math.exp(-delta * 0.005), Math.min(z, MIN_ZOOM)));
     };
     scroller.addEventListener('wheel', onWheel, { passive: false });
@@ -859,6 +949,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
   const ticks = useMemo(() => buildTicks(viewDuration), [viewDuration]);
 
   const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
+  const syncGroup = selectedSyncGroup(timeline.clips, selectedIds);
 
   useEffect(() => {
     const present = selectedIds.filter((id) => timeline.clips.some((c) => c.id === id));
@@ -875,18 +966,18 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
   }, []);
 
   const updateClip = useCallback(
-    (next: Clip): boolean => {
-      const clips = timelineRef.current.clips;
-      if (hasConflict(next, clips)) {
+    (next: Clip, opts?: { einzeln?: boolean }): boolean => {
+      const clips = applyClipEdit(timelineRef.current.clips, next, opts);
+      if (!clips) {
         setConflict(CONFLICT_MESSAGE);
         return false;
       }
       setConflict(null);
       onClearExternalConflict?.();
-      emit(clips.map((c) => (c.id === next.id ? next : c)));
+      emit(clips);
       return true;
     },
-    [emit, hasConflict, onClearExternalConflict],
+    [emit, onClearExternalConflict],
   );
 
   const earliestFreeStart = useCallback((bereich: ClipBereich, dauer: number): number => {
@@ -941,12 +1032,11 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
     }
   });
 
-  /** Ziel für „Einfügen“, solange nichts ausgewählt ist. */
+  /** Ziel für „Einfügen“, unabhängig von der Auswahl. */
   const [insertTarget, setInsertTarget] = useState<ClipBereich>('alle');
   const selectedBereiche = new Set(timeline.clips.filter((c) => selectedIds.includes(c.id)).map((c) => c.bereich));
-  const pickerValue =
-    selectedIds.length === 0 ? insertTarget : selectedBereiche.size === 1 ? [...selectedBereiche][0]! : null;
 
+  /** Tasten A, 1, 2, 3 und Mehrfach-Inspektor: verschiebt die Auswahl, ohne Auswahl setzen sie das Ziel. */
   const chooseBereich = useCallback(
     (bereich: ClipBereich) => {
       const ids = selectedIdsRef.current;
@@ -1128,12 +1218,9 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
     const minStart = Math.min(...members.map((c) => c.start));
     const end = clip.start + clip.dauer;
     const tolerance = SNAP_PX * secPerPx;
-    const snapPoints = () =>
-      collectSnapPoints(
-        timelineRef.current.clips.filter((c) => !ids.includes(c.id)),
-        null,
-        playbackRef.current.currentTime,
-      );
+    // Eine intakte Synchron-Gruppe bleibt beim Trimmen gleich lang; Verschieben gilt nur dem gegriffenen Clip.
+    const trimIds = mode === 'move' ? undefined : lengthEditClipIds(timelineRef.current.clips, clip);
+    const snapPoints = () => collectSnapPoints(timelineRef.current.clips, trimIds ?? ids, playbackRef.current.currentTime);
 
     const initial: DragState = {
       clipId: clip.id,
@@ -1145,6 +1232,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       conflict: false,
       guide: null,
       viewDuration,
+      trimIds,
     };
     dragRef.current = initial;
     let moved = false;
@@ -1294,7 +1382,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
         nextDauer = candidate.dauer;
         nextIn = candidate.inPunkt ?? nextIn;
       }
-      const hasColl = hasConflict(candidate, clips);
+      const hasColl = mode === 'move' ? hasConflict(candidate, clips) : applyClipEdit(clips, candidate) === null;
       const next: DragState = {
         clipId: clip.id,
         mode,
@@ -1307,6 +1395,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
         // Höchststand halten: schrumpft die Ansicht mitten im Ziehen, klemmt der
         // Browser scrollLeft und der Clip springt unter der Maus weg.
         viewDuration: viewDurationRef.current,
+        trimIds,
       };
       dragRef.current = next;
       setDrag(next);
@@ -1355,14 +1444,17 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
           : clip.bereich === 'alle'
             ? (asset ? defaultProjektionForAsset(asset, fin.bereich) : 'wand')
             : clip.projektion;
-      updateClip({
-        ...clip,
-        start: fin.start,
-        dauer: fin.dauer,
-        inPunkt: asset?.typ === 'video' ? fin.inPunkt : undefined,
-        bereich: fin.bereich,
-        projektion,
-      });
+      updateClip(
+        {
+          ...clip,
+          start: fin.start,
+          dauer: fin.dauer,
+          inPunkt: asset?.typ === 'video' ? fin.inPunkt : undefined,
+          bereich: fin.bereich,
+          projektion,
+        },
+        { einzeln: mode === 'move' },
+      );
     };
 
     window.addEventListener('pointermove', onMove);
@@ -1490,7 +1582,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
       )}
 
       {/* Konflikt & Portrait-Hinweise */}
-      {portraitHint && (
+      {portraitHint && timeline.clips.some((c) => c.id === portraitHint.clipId && c.bereich === portraitHint.monitor) && (
         <div
           className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#09090b] px-4 py-1.5 text-[12px] text-zinc-300"
           role="status"
@@ -1542,10 +1634,10 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
         aria-label="Zeitleiste"
       >
         {/* Transport-Bar */}
-        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-3 py-1">
+        <div className="@container flex min-h-11 shrink-0 flex-wrap items-center gap-1 px-2 py-1">
           <button
             type="button"
-            className={ui.icon}
+            className={BAR_ICON}
             aria-label="Zum Anfang"
             title="Zum Anfang (Pos1)"
             onClick={() => playback.rewind()}
@@ -1554,7 +1646,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
           </button>
           <button
             type="button"
-            className="inline-flex size-9 shrink-0 items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40 cursor-pointer"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-white text-black transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 disabled:opacity-40 cursor-pointer"
             aria-label={playback.playing ? 'Pause' : 'Abspielen'}
             title={playback.playing ? 'Pause (Leertaste)' : 'Abspielen (Leertaste)'}
             disabled={total <= 0}
@@ -1566,7 +1658,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
               <PlaySolid className="size-4" aria-hidden="true" />
             )}
           </button>
-          <span className="whitespace-nowrap font-mono text-[13px] tabular-nums text-zinc-200">
+          <span className="whitespace-nowrap font-mono text-[12px] tabular-nums text-zinc-200">
             {formatTime(playback.currentTime)}
             <span
               data-testid="timeline-total"
@@ -1578,20 +1670,21 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
           </span>
 
           {!readOnly && (
-            <div className="mx-auto flex items-center gap-1.5">
-              <span
-                className="whitespace-nowrap text-[12px] text-zinc-400"
-                title={selectedIds.length === 0 ? 'Monitor für Einfügen' : 'Ausgewählte Clips verschieben'}
-              >
-                {selectedIds.length === 0 ? 'Ziel:' : 'Monitor:'}
+            <div
+              role="group"
+              aria-label="Ziel für Einfügen"
+              className="mx-auto flex items-center gap-1 [&_[role=group]]:gap-0.5 [&_[role=group]>button]:min-w-7 [&_[role=group]>button]:px-1.5"
+            >
+              <span className="whitespace-nowrap text-[12px] text-zinc-400" title="Monitor für Einfügen">
+                Ziel:
               </span>
-              <BereichPicker value={pickerValue} onChange={chooseBereich} />
+              <BereichPicker value={insertTarget} onChange={setInsertTarget} />
               {onInsert && (
                 <button
                   type="button"
-                  className={cn(ui.secondary, 'h-8 shrink-0 px-2.5 text-[12px]')}
+                  className={cn(ui.secondary, 'h-8 shrink-0 px-2 text-[12px] sm:h-8 sm:px-2')}
                   title="Angehakte Medien am Abspielkopf einfügen"
-                  onClick={() => requestInsert(pickerValue ?? insertTarget)}
+                  onClick={() => requestInsert(insertTarget)}
                 >
                   Einfügen
                 </button>
@@ -1600,10 +1693,10 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
           )}
 
           {/* Als Block, damit die Werkzeuge gemeinsam in die zweite Zeile wandern. */}
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex items-center">
             <button
               type="button"
-              className={ui.icon}
+              className={BAR_ICON}
               aria-label="Herauszoomen"
               title="Herauszoomen"
               disabled={zoom <= MIN_ZOOM}
@@ -1611,12 +1704,15 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
             >
               −
             </button>
-            <span data-testid="timeline-zoom-level" className="w-9 text-center font-mono text-[11px] tabular-nums text-zinc-400">
+            <span
+              data-testid="timeline-zoom-level"
+              className="hidden w-[34px] text-center font-mono text-[11px] tabular-nums text-zinc-400 @min-[780px]:inline-block"
+            >
               {String(Number(zoom.toFixed(zoom < MIN_ZOOM ? 2 : 1))).replace('.', ',')}×
             </span>
             <button
               type="button"
-              className={ui.icon}
+              className={BAR_ICON}
               aria-label="Hineinzoomen"
               title="Hineinzoomen (Cmd/Ctrl + Scroll)"
               disabled={zoom >= MAX_ZOOM}
@@ -1626,17 +1722,18 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
             </button>
             <button
               type="button"
-              className={cn(ui.ghost, 'h-8 px-2 text-[12px]')}
-              title="Gesamte Timeline einpassen"
+              className={cn(BAR_ICON, '@min-[780px]:w-auto @min-[780px]:px-2')}
+              aria-label="Alles zeigen"
+              title="Alles zeigen (ganze Zeitleiste)"
               onClick={() => setZoom(clampZoom(Math.min(1, TIMELINE_BASE_DURATION / viewDuration), MIN_FIT_ZOOM))}
             >
-              Einpassen
+              <Expand className="size-4 @min-[780px]:hidden" aria-hidden="true" />
+              <span className="hidden text-[12px] @min-[780px]:inline">Alles zeigen</span>
             </button>
-            <div className="h-4 w-px shrink-0 bg-white/10" />
             {!readOnly && (
               <button
                 type="button"
-                className={cn(ui.icon, magnet && 'bg-white/[0.08] text-white')}
+                className={cn(BAR_ICON, magnet && 'bg-white/[0.08] text-white')}
                 aria-label="Magnetisches Einrasten"
                 aria-pressed={magnet}
                 title="Magnetisches Einrasten"
@@ -1648,10 +1745,10 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
             {onUndo && onRedo && !readOnly && (
               <>
-                <div className="h-4 w-px shrink-0 bg-white/10" />
+                <div className="mx-1 h-4 w-px shrink-0 bg-white/10" />
                 <button
                   type="button"
-                  className={ui.icon}
+                  className={BAR_ICON}
                   aria-label="Rückgängig"
                   title="Rückgängig (Cmd/Ctrl+Z)"
                   disabled={!canUndo}
@@ -1661,7 +1758,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                 </button>
                 <button
                   type="button"
-                  className={ui.icon}
+                  className={BAR_ICON}
                   aria-label="Wiederholen"
                   title="Wiederholen (Cmd/Ctrl+Shift+Z)"
                   disabled={!canRedo}
@@ -1674,7 +1771,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
 
             <PopoverPanel
               triggerLabel="Tastenkürzel anzeigen"
-              triggerClassName={ui.icon}
+              triggerClassName={BAR_ICON}
               side="top"
               align="end"
               trigger={<span aria-hidden="true">?</span>}
@@ -1689,10 +1786,9 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
               </dl>
             </PopoverPanel>
 
-            <div className="h-4 w-px shrink-0 bg-white/10" />
             <button
               type="button"
-              className={ui.icon}
+              className={BAR_ICON}
               aria-label={collapsed ? 'Timeline ausklappen' : 'Timeline einklappen'}
               aria-expanded={!collapsed}
               onClick={() => setCollapsed((c) => !c)}
@@ -1751,7 +1847,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                 aria-valuenow={round(playback.currentTime)}
                 aria-valuetext={`${playback.currentTime.toFixed(1)} Sekunden`}
                 className={cn(
-                  'relative z-10 h-[30px] overflow-hidden cursor-ew-resize select-none border-b border-white/10 bg-[#09090b] outline-none focus-visible:ring-1 focus-visible:ring-white/30',
+                  'relative z-10 h-[30px] overflow-hidden cursor-ew-resize select-none border-b border-white/10 bg-[#09090b] outline-none focus-visible:ring-1 focus-visible:ring-white/50',
                   dropTarget === 'alle' && 'bg-white/[0.08]',
                 )}
                 style={{ gridColumn: 2, gridRow: 1 }}
@@ -1838,7 +1934,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                   const selected = selectedIds.includes(c.id);
                   const isDraggingThis = drag?.group
                     ? drag.group.clips.some((m) => m.id === c.id)
-                    : drag?.clipId === c.id;
+                    : drag?.clipId === c.id || Boolean(drag?.trimIds?.includes(c.id));
                   const isConflict = isDraggingThis && Boolean(drag?.conflict);
                   const isAll = c.bereich === 'alle';
                   const layout = resolveClipLayout(
@@ -1854,7 +1950,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                   const clipLabel = `${asset?.originalName ?? 'Unbekanntes Medium'}, ${
                     isAll ? 'Monitor 1–3' : `Monitor ${c.bereich}`
                   }, ${c.start.toFixed(1)}–${(c.start + c.dauer).toFixed(1)} s${
-                    isLooped ? `, ${loopSegments.length} Loops` : ''
+                    isLooped ? `, ${loopSegments.length} Wiederholungen` : ''
                   }`;
                   const scopeIcon = isAll ? (
                     <ViewColumns3 className="size-3 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -1878,7 +1974,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                         top: topStyle,
                         height: heightStyle,
                       }}
-                      title={`${asset?.originalName ?? 'Unbekanntes Medium'} · ${c.start.toFixed(1)} s – ${(c.start + c.dauer).toFixed(1)} s${isLooped ? ` (${loopSegments.length}× Loop)` : ''}`}
+                      title={`${asset?.originalName ?? 'Unbekanntes Medium'} · ${c.start.toFixed(1)} s – ${(c.start + c.dauer).toFixed(1)} s${isLooped ? ` (${loopSegments.length} Wiederholungen)` : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         // Zeiger-Klicks wertet pointerup aus (außer nur lesend); detail 0 = Tastatur bzw. Hilfstechnik.
@@ -1993,7 +2089,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                       {!readOnly && (
                         <span
                           className="trim absolute inset-y-0 right-0 z-10 w-2.5 max-w-[30%] cursor-ew-resize bg-white/10 opacity-60 transition-opacity group-hover:bg-white/35 group-hover:opacity-100"
-                          title="Ziehen zum Kürzen oder Loopen (Alt: ohne Einrasten)"
+                          title="Ziehen zum Kürzen oder Wiederholen (Alt: ohne Einrasten)"
                           aria-hidden="true"
                           onPointerDown={(e) => {
                             const rawClip = timeline.clips.find((x) => x.id === c.id) ?? c;
@@ -2081,7 +2177,14 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
         <div className="bg-[#09090b]">
           {selectedIds.length > 1 && (
             <div className="border-t border-white/10">
-              <MultiClipInspector count={selectedIds.length} onRemove={removeSelected} />
+              <MultiClipInspector
+                count={selectedIds.length}
+                onRemove={removeSelected}
+                gruppenDauer={syncGroup?.[0]?.dauer}
+                onSetGruppenDauer={syncGroup ? (dauer) => updateClip({ ...syncGroup[0]!, dauer }) : undefined}
+                bereich={selectedBereiche.size === 1 ? [...selectedBereiche][0]! : null}
+                onSetBereich={chooseBereich}
+              />
             </div>
           )}
           {selectedClip && (
@@ -2091,6 +2194,7 @@ export const TimelineEditor = forwardRef<TimelineEditorHandle, TimelineEditorPro
                 asset={assetMap.get(selectedClip.assetId)}
                 bezelPx={bezelPx}
                 readOnly={readOnly}
+                istSynchron={lengthEditClipIds(timeline.clips, selectedClip).length === 3}
                 onUpdate={updateClip}
                 onRemove={removeSelected}
               />
