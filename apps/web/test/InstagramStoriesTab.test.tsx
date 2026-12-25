@@ -140,6 +140,14 @@ describe('InstagramStoriesTab', () => {
     vi.restoreAllMocks();
   });
 
+  it('erklärt einen Renderfehler mit nächstem Schritt, der Rohtext steht unter Details', async () => {
+    setup(makeOverview({ stories: [makeStory({ renderStatus: 'fehler', renderFehler: 'ERR_DECODER_INIT' })] }));
+    expect(await screen.findByText(/Das Rendern ist fehlgeschlagen/)).toHaveTextContent(
+      'Ändere unter „Kanäle“ die Darstellung von @digital_hsbi',
+    );
+    expect(screen.getByText('ERR_DECODER_INIT').closest('details')).not.toHaveAttribute('open');
+  });
+
   it('zeigt die Einrichtungs-Checkliste, wenn Instagram nicht konfiguriert ist', async () => {
     setup(makeOverview({ configured: false }));
     expect(await screen.findByText(/Meta App/)).toBeInTheDocument();

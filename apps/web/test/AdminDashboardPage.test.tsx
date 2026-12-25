@@ -260,7 +260,8 @@ describe('AdminDashboardPage', () => {
 
     // Eingang -> Freigeben
     const eingang = screen.getByRole('region', { name: /Eingang/ });
-    expect(within(eingang).getByText('Bernd Eingang')).toBeInTheDocument();
+    expect(within(within(eingang).getByRole('listitem')).getByText('Bernd Eingang')).toBeInTheDocument();
+    expect(within(within(eingang).getByRole('article')).getByText('Bernd Eingang')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Freigeben' }));
     await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('b-in', '2026-12-09T10:00:00.000Z'));
 
@@ -294,6 +295,9 @@ describe('AdminDashboardPage', () => {
     </MemoryRouter>,
   );
 
+  const jetztRegion = () => screen.findByRole('region', { name: 'Jetzt läuft' });
+  const liveZeile = () => screen.getByRole('group', { name: 'Live-Status der Videowand' });
+
   it('kennzeichnet simulierte Ausgabe mit gelbem Punkt und lässt Meldungen ohne das Feld als echtes NDI', async () => {
     const status = SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!;
     vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
@@ -302,8 +306,9 @@ describe('AdminDashboardPage', () => {
       jetztLaeuft: { ...SAMPLE_DASHBOARD.jetztLaeuft, playerStatus: { ...status, simulation: true } },
     });
     const { unmount } = renderPage();
-    const label = await screen.findByText('NDI aktiv (Simulation)');
+    const label = within(await jetztRegion()).getByText('NDI aktiv (Simulation)');
     expect(label.previousElementSibling?.className).toContain('bg-amber-400');
+    expect(within(liveZeile()).getByText('NDI aktiv (Simulation)').previousElementSibling?.className).toContain('bg-amber-400');
     expect(screen.queryByText('NDI aktiv')).not.toBeInTheDocument();
     unmount();
 
@@ -313,7 +318,7 @@ describe('AdminDashboardPage', () => {
       jetztLaeuft: { ...SAMPLE_DASHBOARD.jetztLaeuft, playerStatus: old as typeof status },
     });
     renderPage();
-    expect((await screen.findByText('NDI aktiv')).previousElementSibling?.className).toContain('bg-emerald-400');
+    expect(within(await jetztRegion()).getByText('NDI aktiv').previousElementSibling?.className).toContain('bg-emerald-400');
   });
 
   it('zeigt die laufende Instagram Story im Tab "Jetzt läuft"', async () => {
@@ -335,9 +340,154 @@ describe('AdminDashboardPage', () => {
 
     renderAdmin();
 
-    expect(await screen.findByText('Instagram Story · @design_hsbi')).toBeInTheDocument();
+    expect(within(await jetztRegion()).getByText('Instagram Story · @design_hsbi')).toBeInTheDocument();
+    expect(liveZeile()).toHaveTextContent('Läuft: Instagram Story · @design_hsbi');
     expect(screen.getByText(/Position: 00:07 \/ 00:24/)).toBeInTheDocument();
     expect(screen.queryByText('Aktuell kein Beitrag gemeldet.')).not.toBeInTheDocument();
+  });
+
+  it('zeigt ganz oben eine Live-Zeile ohne eigene Überschrift, Live-Region oder zweite Vorschau', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    const q1 = makeBeitrag({ id: 'b-q1', titel: 'Erster', status: 'freigegeben', renderStatus: 'fertig' });
+    const q2 = makeBeitrag({ id: 'b-q2', titel: 'Zweiter', status: 'freigegeben', renderStatus: 'fertig' });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: {
+        ...SAMPLE_DASHBOARD.jetztLaeuft,
+        playerStatus: { ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!, currentBeitragId: 'b-q1' },
+        aktuellerBeitrag: q1,
+      },
+      queue: [
+        { position: 0, beitrag: q1 },
+        { position: 1, beitrag: q2 },
+      ],
+    });
+    renderAdmin();
+
+    const eingang = await screen.findByRole('region', { name: /Eingang/ });
+    const zeile = liveZeile();
+    expect(zeile.compareDocumentPosition(eingang) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(zeile).getByText('Online')).toBeInTheDocument();
+    expect(within(zeile).getByText('NDI aktiv')).toBeInTheDocument();
+    expect(zeile).toHaveTextContent('Läuft: Erster');
+    expect(zeile).toHaveTextContent('Als Nächstes: Zweiter');
+    expect(within(zeile).queryByRole('heading')).toBeNull();
+    expect(within(zeile).queryByRole('status')).toBeNull();
+    expect(zeile.closest('[aria-live]')).toBeNull();
+    expect(screen.getAllByTestId('live-monitor-1')).toHaveLength(1);
+  });
+
+  it('nennt offline nur den letzten gemeldeten Stand und zeigt nichts als laufend', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      jetztLaeuft: {
+        ...SAMPLE_DASHBOARD.jetztLaeuft,
+        online: false,
+        playerStatus: {
+          ...SAMPLE_DASHBOARD.jetztLaeuft.playerStatus!,
+          currentBeitragId: 'b-q1',
+          updatedAt: new Date(Date.now() - 190_000).toISOString(),
+        },
+      },
+    });
+    renderAdmin();
+
+    const jetzt = await jetztRegion();
+    expect(within(jetzt).getByText('Offline')).toBeInTheDocument();
+    expect(within(jetzt).getByText('NDI unbekannt')).toBeInTheDocument();
+    expect(within(jetzt).getByText('Zuletzt gemeldet: vor 3 min')).toBeInTheDocument();
+    expect(within(jetzt).getByText('Live-Beitrag')).toBeInTheDocument();
+    expect(within(jetzt).getByText('Stand: 00:12 von 01:00')).toBeInTheDocument();
+    expect(within(jetzt).queryByText('Aktuelle Ausspielung')).toBeNull();
+    expect(within(jetzt).queryByText(/Position:/)).toBeNull();
+    expect(within(jetzt).queryByLabelText('Wiedergabefortschritt')).toBeNull();
+
+    expect(within(liveZeile()).getByText('Offline')).toBeInTheDocument();
+    expect(within(liveZeile()).getByText('NDI unbekannt')).toBeInTheDocument();
+    expect(liveZeile()).toHaveTextContent('Zuletzt gemeldet: Live-Beitrag (vor 3 min)');
+    expect(liveZeile()).not.toHaveTextContent('Läuft');
+    expect(screen.queryByText('Läuft gerade')).toBeNull();
+  });
+
+  it('markiert Überlänge im Eingang und kürzt in der Liste nur den Namen', async () => {
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    const name = 'Maximiliane Musterfrau-Beispielhausen';
+    vi.mocked(api.getDashboard).mockResolvedValue({
+      ...SAMPLE_DASHBOARD,
+      eingang: [
+        {
+          beitrag: makeBeitrag({ id: 'b-in', einreicherName: name, dauer: 126, abspielVon: '2027-01-10', abspielBis: '2027-01-24' }),
+          assets: [],
+        },
+      ],
+    });
+    renderAdmin();
+
+    const eingang = await screen.findByRole('region', { name: /Eingang/ });
+    const row = within(eingang).getByRole('listitem');
+    expect(row).toHaveTextContent('126.0 s · über 60 s');
+    expect(within(eingang).getByRole('article')).toHaveTextContent('Dauer: 126.0 s · über 60 s');
+    expect(within(row).getByText(name)).toHaveClass('truncate');
+    expect(within(row).getByText('126.0 s').closest('.truncate')).toBeNull();
+    expect(within(row).getByText('Abspielzeitraum: 10.01.2027 – 24.01.2027')).not.toHaveClass('truncate');
+  });
+
+  it('meldet ungespeicherte Einstellungen in der Navigation und fragt vor dem Abmelden nach', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.adminLogout).mockResolvedValue({ ok: true });
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+    expect(screen.queryByText('Ungespeicherte Änderungen')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Archiv-Zielordner'), { target: { value: '/Volumes/Neu' } });
+    expect(screen.getByRole('button', { name: 'Einstellungen speichern' })).toHaveAccessibleDescription(
+      'Ungespeicherte Änderungen',
+    );
+
+    // Auch aus einem anderen Bereich sichtbar; der Entwurf bleibt erhalten.
+    await user.click(screen.getByRole('button', { name: 'Übersicht' }));
+    const nav = screen.getByRole('navigation', { name: 'Verwaltungsbereiche' });
+    expect(within(nav).getByText('Ungespeicherte Änderungen')).toBeInTheDocument();
+    await user.click(within(nav).getByRole('button', { name: 'Einstellungen: Ungespeicherte Änderungen' }));
+    expect(screen.getByLabelText('Archiv-Zielordner')).toHaveValue('/Volumes/Neu');
+
+    await user.click(screen.getByRole('button', { name: 'Abmelden' }));
+    expect(await screen.findByText(/Ungespeicherte Einstellungen gehen verloren\./)).toBeInTheDocument();
+    await confirmDialog(user, 'Abmelden?', 'Abbrechen');
+    expect(api.adminLogout).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Archiv-Zielordner')).toHaveValue('/Volumes/Neu');
+
+    await user.click(screen.getByRole('button', { name: 'Abmelden' }));
+    await confirmDialog(user, 'Abmelden?', 'Abmelden');
+    expect(await screen.findByRole('heading', { name: 'Admin-Anmeldung' })).toBeInTheDocument();
+    expect(api.adminLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it('meldet ohne ungespeicherte Einstellungen direkt ab', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    vi.mocked(api.adminLogout).mockResolvedValue({ ok: true });
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Abmelden' }));
+    expect(await screen.findByRole('heading', { name: 'Admin-Anmeldung' })).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(api.adminLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it('trennt sofort wirkende Schalter vom Formular; die Renderzeiten bleiben im Formular', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
+    renderAdmin();
+    await user.click(await screen.findByRole('button', { name: 'Einstellungen' }));
+    const sofort = screen.getByRole('group', { name: 'Wirkt sofort' });
+    for (const name of ['Renderfenster', 'Laufzeitbalken']) {
+      expect(within(sofort).getByRole('switch', { name }).closest('form')).toBeNull();
+    }
+    const form = screen.getByRole('button', { name: 'Einstellungen speichern' }).closest('form')!;
+    expect(within(form).getByLabelText(/Renderfenster Start/)).toBeInTheDocument();
+    expect(within(form).queryByRole('switch')).toBeNull();
   });
 
   it('wechselt zum Tab "Instagram Stories" und rendert InstagramStoriesTab', async () => {
@@ -419,6 +569,8 @@ describe('AdminDashboardPage', () => {
     // Übersicht (Jetzt läuft) zeigt Banner mit Testbild beenden
     await user.click(screen.getByRole('button', { name: 'Übersicht' }));
     expect(await screen.findByText(/Kalibrierungs-Testbild ist aktuell auf der Videowand aktiv/)).toBeInTheDocument();
+    expect(liveZeile()).toHaveTextContent('Testbild auf der Wand');
+    expect(liveZeile()).not.toHaveTextContent('Läuft');
     await user.click(screen.getByRole('button', { name: 'Testbild beenden' }));
     await waitFor(() => expect(api.setKalibrierung).toHaveBeenCalledWith(false));
 
@@ -426,7 +578,7 @@ describe('AdminDashboardPage', () => {
     await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
     expect(screen.queryByRole('button', { name: /neu rendern/i })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Jetzt aufräumen' }));
+    await user.click(screen.getByRole('button', { name: 'Alte Dateien aufräumen' }));
     await waitFor(() => expect(api.runAdminCleanup).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.getByRole('status')).toHaveTextContent(
@@ -729,7 +881,9 @@ describe('AdminDashboardPage', () => {
 
     const rowFehler = within(queue).getByText('Fehler-Job').closest('li')!;
     expect(within(rowFehler).getByText('Render-Fehler')).toBeInTheDocument();
-    expect(within(rowFehler).getByText('ffmpeg exit 1')).toBeInTheDocument();
+    expect(within(rowFehler).getByText('Das Rendern ist fehlgeschlagen. Klicke auf „Erneut versuchen“.')).toBeVisible();
+    // Der Text des Players steht nur in den zugeklappten Details.
+    expect(within(rowFehler).getByText('ffmpeg exit 1').closest('details')).not.toHaveAttribute('open');
     expect(within(rowFehler).getByRole('button', { name: 'Erneut versuchen' })).toBeEnabled();
 
     // Zusammenfassung der Status
@@ -1329,13 +1483,13 @@ describe('AdminDashboardPage', () => {
       abgelehnte: [makeBeitrag({ id: 'x-1', titel: 'Abgelehnt-Eins', status: 'abgelehnt' })],
     });
 
-    it('deaktiviert "Aufräumen", wenn nichts archiviert oder abgelehnt ist', async () => {
+    it('deaktiviert "Archiv leeren", wenn nichts archiviert oder abgelehnt ist', async () => {
       const user = userEvent.setup();
       vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
 
       renderAdmin();
       await user.click(await screen.findByRole('button', { name: /Archiv & Abgelehnt/ }));
-      expect(screen.getByRole('button', { name: 'Aufräumen' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Archiv leeren' })).toBeDisabled();
     });
 
     it('fragt vor dem Aufräumen nach und bricht ohne API-Aufruf ab', async () => {
@@ -1345,14 +1499,14 @@ describe('AdminDashboardPage', () => {
 
       renderAdmin();
       await user.click(await screen.findByRole('button', { name: /Archiv & Abgelehnt/ }));
-      const trigger = screen.getByRole('button', { name: 'Aufräumen' });
+      const trigger = screen.getByRole('button', { name: 'Archiv leeren' });
       expect(trigger).toBeEnabled();
       await user.click(trigger);
 
-      expect(await screen.findByText('Archiv & Abgelehnt sofort aufräumen?')).toBeInTheDocument();
+      expect(await screen.findByText('Archiv & Abgelehnt endgültig löschen?')).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Abbrechen' }));
       await waitFor(() =>
-        expect(screen.queryByText('Archiv & Abgelehnt sofort aufräumen?')).not.toBeInTheDocument(),
+        expect(screen.queryByText('Archiv & Abgelehnt endgültig löschen?')).not.toBeInTheDocument(),
       );
       expect(api.runAdminArchiveCleanup).not.toHaveBeenCalled();
     });
@@ -1364,8 +1518,8 @@ describe('AdminDashboardPage', () => {
 
       renderAdmin();
       await user.click(await screen.findByRole('button', { name: /Archiv & Abgelehnt/ }));
-      await user.click(screen.getByRole('button', { name: 'Aufräumen' }));
-      await user.click(await screen.findByRole('button', { name: 'Sofort aufräumen' }));
+      await user.click(screen.getByRole('button', { name: 'Archiv leeren' }));
+      await user.click(await screen.findByRole('button', { name: 'Endgültig löschen' }));
 
       await waitFor(() => expect(api.runAdminArchiveCleanup).toHaveBeenCalledTimes(1));
       await waitFor(() =>

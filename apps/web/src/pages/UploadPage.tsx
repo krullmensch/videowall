@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import type { Clip, Timeline } from '@videowand/shared';
-import { FloppyDisk, HelpCircle, PagePlus, SendDiagonal } from 'iconoir-react';
+import {
+  INVALID_ABSPIELZEITRAUM_ERROR,
+  validateAbspielzeitraum,
+  type Clip,
+  type ClipBereich,
+  type Timeline,
+} from '@videowand/shared';
+import { FloppyDisk, HelpCircle, SendDiagonal, Trash } from 'iconoir-react';
 import { AutosaveStatus } from '../components/AutosaveStatus';
 import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
@@ -14,14 +20,13 @@ import {
   LayoutTemplates,
   TimelineEditor,
   type TimelineEditorHandle,
-  hasClipConflict,
 } from '../components/TimelineEditor';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { showToast } from '../components/ui/Toaster';
 import { useDesktopTimelineActions } from '../hooks/useDesktopTimelineActions';
 import { useDesktopUploadPlacement } from '../hooks/useDesktopUploadPlacement';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { useStudioController } from '../hooks/useStudioController';
+import { useStudioController, type SubmitFieldErrors } from '../hooks/useStudioController';
 import { useUploadQueue } from '../hooks/useUploadQueue';
 import { cn, ui } from '../lib/ui';
 import { TUTORIAL_STEPS } from '../tutorial/steps';
@@ -32,7 +37,7 @@ import {
 } from '../tutorial/demo';
 import { TutorialTour } from '../tutorial/TutorialTour';
 import { useTutorial } from '../tutorial/useTutorial';
-import { deleteClips } from '../lib/timelineOps';
+import { applyClipEdit, deleteClips, lengthEditClipIds, selectedSyncGroup, setClipsBereich } from '../lib/timelineOps';
 
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
 const NO_CLIP_IDS: string[] = [];
@@ -119,7 +124,26 @@ export function UploadPage() {
   const [resetOpen, setResetOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
 
-  const [fieldErrors, setFieldErrors] = useState<{ titel?: string; einreicherName?: string }>({});
+  // `uploads`, `timeline` and `abspielzeitraum` have no field error here: they go into the banner.
+  const [fieldErrors, setFieldErrors] = useState<SubmitFieldErrors & { uploads?: string }>({});
+
+  // Drop banner messages once their problem is corrected; they must not return without a new attempt.
+  const hasClips = timeline.clips.length > 0;
+  const zeitraumValid = validateAbspielzeitraum(abspielVon || null, abspielBis || null).valid;
+  const { hasActiveUploads } = uploadQueue;
+  const { setError } = controller;
+  useEffect(() => {
+    setFieldErrors((prev) => ({
+      ...prev,
+      timeline: hasClips ? undefined : prev.timeline,
+      abspielzeitraum: zeitraumValid ? undefined : prev.abspielzeitraum,
+      uploads: hasActiveUploads ? prev.uploads : undefined,
+    }));
+  }, [hasClips, zeitraumValid, hasActiveUploads]);
+  useEffect(() => {
+    // „Entwurf speichern“ reports an invalid range through the controller.
+    if (zeitraumValid && error === INVALID_ABSPIELZEITRAUM_ERROR) setError(null);
+  }, [zeitraumValid, error, setError]);
 
   const titelInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -195,6 +219,7 @@ export function UploadPage() {
 
   const handleSaveDraft = async () => {
     if (tourActive) return;
+    setFieldErrors(({ titel, einreicherName }) => ({ titel, einreicherName }));
     await controller.saveDraft();
   };
 
@@ -204,25 +229,34 @@ export function UploadPage() {
       uploadQueue.clearAll();
       clearPendingUploads();
       await controller.resetDraft();
+      setFieldErrors({});
     } finally {
       setResetBusy(false);
       setResetOpen(false);
     }
   };
 
+  const showSubmitErrors = (errors: typeof fieldErrors) => {
+    controller.setError(null);
+    setFieldErrors(errors);
+    if (errors.titel) titelInputRef.current?.focus();
+    else if (errors.einreicherName) nameInputRef.current?.focus();
+  };
+
   const handleSubmit = async () => {
     if (tourActive) return;
     controller.setNotice(null);
     const validation = controller.validateSubmit();
-    setFieldErrors(validation.fieldErrors);
     if (!validation.valid) {
-      controller.setError(validation.firstMessage ?? null);
-      if (validation.fieldErrors.titel) titelInputRef.current?.focus();
-      else if (validation.fieldErrors.einreicherName) nameInputRef.current?.focus();
+      showSubmitErrors(validation.fieldErrors);
       return;
     }
-    const res = await controller.submit({ hasActiveUploads: uploadQueue.hasActiveUploads });
+    setFieldErrors({});
+    const res = await controller.submit({ hasActiveUploads });
     if (res.ok) navigate(`/beitrag/${res.id}`, { state: { justSubmitted: true } });
+    else if (hasActiveUploads) showSubmitErrors({ uploads: res.message });
+    // Edited while waiting for the autosave: submit validates again and reports only the first problem.
+    else if (Object.keys(res.fieldErrors).length > 0) showSubmitErrors(res.fieldErrors);
   };
 
   const shownAssets = demo ? [demo.asset] : assets;
@@ -240,14 +274,17 @@ export function UploadPage() {
   const selectedClip = shownTimeline.clips.find((c) => c.id === shownSelectedClipId) ?? null;
   const selectedAsset = selectedClip ? shownAssets.find((a) => a.id === selectedClip.assetId) : undefined;
 
-  const updateInspectorClip = (next: Clip): boolean => {
+  const istSynchron = selectedClip !== null && lengthEditClipIds(shownTimeline.clips, selectedClip).length === 3;
+  const syncGroup = selectedSyncGroup(shownTimeline.clips, shownSelectedClipIds);
+
+  const updateInspectorClip = (next: Clip, opts?: { einzeln?: boolean }): boolean => {
     if (tourActive) return false;
-    if (hasClipConflict(next, timeline.clips)) {
+    if (applyClipEdit(timeline.clips, next, opts) === null) {
       setInspectorConflict(CONFLICT_MESSAGE);
       return false;
     }
     setInspectorConflict(null);
-    setTimeline((prev) => ({ ...prev, clips: prev.clips.map((c) => (c.id === next.id ? next : c)) }));
+    setTimeline((prev) => ({ ...prev, clips: applyClipEdit(prev.clips, next, opts) ?? prev.clips }));
     return true;
   };
 
@@ -259,12 +296,23 @@ export function UploadPage() {
     setSelectedClipId(null);
   };
 
+  /** Moves all selected clips; a Synchron group already covers every monitor. */
+  const moveInspectorClips = (bereich: ClipBereich) => {
+    if (tourActive) return;
+    const next = setClipsBereich(timeline, selectedClipIds, bereich, assets);
+    setInspectorConflict(next ? null : CONFLICT_MESSAGE);
+    if (next) setTimeline(next);
+  };
+  const selectedBereiche = new Set(timeline.clips.filter((c) => selectedClipIds.includes(c.id)).map((c) => c.bereich));
+
   const removeInspectorClips = () => {
     if (tourActive) return;
     setInspectorConflict(null);
     setTimeline((prev) => deleteClips(prev, selectedClipIds));
     setSelectedClipIds([]);
   };
+
+  const bannerErrors = [fieldErrors.timeline, fieldErrors.abspielzeitraum, fieldErrors.uploads, error].filter(Boolean);
 
   const handleFullWallTemplate = () => !tourActive && applyFullWall();
   const handleThreeMonitorTemplate = () => !tourActive && applyThreeMonitors();
@@ -289,12 +337,12 @@ export function UploadPage() {
             type="button"
             onClick={() => setResetOpen(true)}
             disabled={busy}
-            aria-label="Neuer Entwurf"
-            title="Neuer Entwurf"
+            aria-label="Entwurf verwerfen"
+            title="Entwurf verwerfen"
             className={ui.ghost}
           >
-            <PagePlus className="size-4" aria-hidden="true" />
-            <span className={ui.srLabel}>Neuer Entwurf</span>
+            <Trash className="size-4" aria-hidden="true" />
+            <span className={ui.srLabel}>Entwurf verwerfen</span>
           </button>
         )}
         <button
@@ -341,12 +389,14 @@ export function UploadPage() {
         </button>
       </HeaderActions>
 
-      {error && (
+      {bannerErrors.length > 0 && (
         <div
           className="border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-[12px] text-red-300"
           role="alert"
         >
-          {error}
+          {bannerErrors.map((message) => (
+            <p key={message}>{message}</p>
+          ))}
         </div>
       )}
       {notice && (
@@ -432,7 +482,7 @@ export function UploadPage() {
                 />
               </label>
               {fieldErrors.titel && (
-                <p id="titel-error" className="-mt-2 text-[12px] text-red-400">{fieldErrors.titel}</p>
+                <p id="titel-error" role="alert" className="-mt-2 text-[12px] text-red-400">{fieldErrors.titel}</p>
               )}
 
               <label htmlFor="einreicherName" className="flex flex-col gap-1 text-[12px] text-zinc-300">
@@ -455,7 +505,9 @@ export function UploadPage() {
                 />
               </label>
               {fieldErrors.einreicherName && (
-                <p id="einreicherName-error" className="-mt-2 text-[12px] text-red-400">{fieldErrors.einreicherName}</p>
+                <p id="einreicherName-error" role="alert" className="-mt-2 text-[12px] text-red-400">
+                  {fieldErrors.einreicherName}
+                </p>
               )}
 
               <label htmlFor="kontakt" className="flex flex-col gap-1 text-[12px] text-zinc-300">
@@ -467,7 +519,7 @@ export function UploadPage() {
                   value={shownKontakt}
                   readOnly={tourActive}
                   onChange={(e) => setKontakt(e.target.value)}
-                  placeholder="E-Mail für Rückfragen"
+                  placeholder="E-Mail oder Telefon für Rückfragen"
                   className={ui.input}
                 />
               </label>
@@ -501,12 +553,22 @@ export function UploadPage() {
                 <span className={ui.label}>Ausgewähltes Medium</span>
               </div>
               {shownSelectedClipIds.length > 1 ? (
-                <MultiClipInspector count={shownSelectedClipIds.length} onRemove={removeInspectorClips} />
+                <MultiClipInspector
+                  count={shownSelectedClipIds.length}
+                  onRemove={removeInspectorClips}
+                  bereich={selectedBereiche.size === 1 ? [...selectedBereiche][0] : null}
+                  onSetBereich={syncGroup ? undefined : moveInspectorClips}
+                  gruppenDauer={syncGroup?.[0].dauer}
+                  onSetGruppenDauer={
+                    syncGroup ? (dauer) => updateInspectorClip({ ...syncGroup[0], dauer }) : undefined
+                  }
+                />
               ) : (
                 <ClipInspector
                   clip={selectedClip}
                   asset={selectedAsset}
                   bezelPx={bezelPx}
+                  istSynchron={istSynchron}
                   onUpdate={updateInspectorClip}
                   onRemove={removeInspectorClip}
                 />

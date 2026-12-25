@@ -498,7 +498,7 @@ export function MobileWallStage({
         {/* Floating pan bar (only while dragging the crop) */}
         {panActive && (
           <div className="pointer-events-none absolute inset-x-3 top-2 z-30 flex items-center justify-between gap-2">
-            <span className="inline-flex h-7 items-center rounded-full border border-white/10 bg-black/70 px-3 text-[11px] font-medium text-zinc-200 backdrop-blur">
+            <span className="inline-flex h-7 items-center rounded-full border border-white/10 bg-black/70 px-3 text-[12px] font-medium text-zinc-200 backdrop-blur">
               Ausschnitt ziehen
             </span>
             <button
@@ -548,7 +548,7 @@ export function MobileWallStage({
 
         {/* Video preview conversion hint */}
         {activeAsset?.typ === 'video' && videoStatus.status === 'processing' && (
-          <span className="pointer-events-none absolute bottom-2 left-2 z-20 inline-flex h-7 items-center gap-1.5 rounded-full border border-white/10 bg-black/70 px-2.5 text-[11px] text-zinc-200 backdrop-blur">
+          <span className="pointer-events-none absolute bottom-2 left-2 z-20 inline-flex h-7 items-center gap-1.5 rounded-full border border-white/10 bg-black/70 px-2.5 text-[12px] text-zinc-200 backdrop-blur">
             <span className="size-1.5 animate-pulse rounded-full bg-sky-400" aria-hidden="true" />
             Video wird konvertiert…
           </span>
@@ -556,7 +556,7 @@ export function MobileWallStage({
 
         {/* Full-wall bezel note */}
         {!panActive && focus === 'all' && wallClipActive && (
-          <span className="pointer-events-none absolute bottom-3 right-3 z-20 inline-flex h-7 items-center rounded-full border border-white/10 bg-black/60 px-2.5 text-[11px] text-zinc-300 backdrop-blur">
+          <span className="pointer-events-none absolute bottom-3 right-3 z-20 inline-flex h-7 items-center rounded-full border border-white/10 bg-black/60 px-2.5 text-[12px] text-zinc-300 backdrop-blur">
             Steg-Abstand aktiv
           </span>
         )}

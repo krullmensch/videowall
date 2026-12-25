@@ -314,7 +314,7 @@ export function MobileBottomSheet({
                   type="button"
                   aria-label="Schließen"
                   title="Schließen"
-                  className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                  className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
                 >
                   <Xmark className="size-4" aria-hidden="true" />
                 </Dialog.Close>

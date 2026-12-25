@@ -162,7 +162,9 @@ function ToastCard({ toast }: { toast: ToastItem }) {
 
 /**
  * Mount once (App). Phones: top inside the safe area (plus optional `--toaster-top` offset
- * below pinned mobile toolbars/banners so it never covers controls). Desktop (`sm`): bottom-right.
+ * below pinned mobile toolbars/banners so it never covers controls). From `sm` up: top centre
+ * below header and one banner, over the preview, clear of the side columns. `--toaster-top` still
+ * wins there, since the mobile layout can be active on wider touch devices.
  */
 export function Toaster() {
   const items = useSyncExternalStore(subscribe, () => toasts, () => toasts);
@@ -170,7 +172,7 @@ export function Toaster() {
   return createPortal(
     <div
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-3 top-[var(--toaster-top,calc(env(safe-area-inset-top,0px)+0.5rem))] bottom-auto z-[100] flex flex-col gap-2 sm:top-auto sm:bottom-4 sm:left-auto sm:right-4 sm:w-[360px]"
+      className="pointer-events-none fixed inset-x-3 top-[var(--toaster-top,calc(env(safe-area-inset-top,0px)+0.5rem))] bottom-auto z-[100] flex flex-col gap-2 sm:top-[var(--toaster-top,6.5rem)] sm:inset-x-0 sm:mx-auto sm:w-[360px]"
     >
       {items.map((t) => (
         <ToastCard key={t.id} toast={t} />

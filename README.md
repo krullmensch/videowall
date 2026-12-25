@@ -40,7 +40,7 @@ Nach dem Einreichen erhält man einen privaten Link, über den sich der Stand de
 ### Admin-Dashboard (`/admin`)
 
 - **Übersicht:** **Eingang** zum Freigeben oder Ablehnen neuer Beiträge (inkl. Anpassung des Abspielzeitraums), **Jetzt läuft** mit aktueller Ausspielung und nächstem Beitrag, **Beiträge** mit den Gruppen **Aktiv** (läuft auf der Wand; Reihenfolge, „Jetzt abspielen“, „Deaktivieren“) und **Inaktiv** (noch nicht gerendert oder aus der Wiedergabe genommen; „Aktivieren“) samt Render-Status.
-- **Archiv & Abgelehnt:** Archiv-Export in den konfigurierten Archivordner und **Aufräumen** (endgültiges Löschen archivierter und abgelehnter Beiträge).
+- **Archiv & Abgelehnt:** Archiv-Export in den konfigurierten Archivordner und **Archiv leeren** (endgültiges Löschen archivierter und abgelehnter Beiträge).
 - **Einstellungen:** Bildrate, Notfall-Beitrag, Renderfenster (Standard aus: freigegebene Beiträge werden sofort gerendert), Archiv-Zielordner, Drehrichtung je Monitor und **Live-Kalibrierung** mit Steg-Testbild auf der Wand.
 - **Instagram Stories** (optional): Stories ausgewählter Konten werden automatisch abgeholt und zwischen die Beiträge eingestreut, wahlweise „3× Synchron“ oder „Mitte + geblurrte Seiten“ mit QR-Code-Overlay. Die Anmeldung läuft über Meta (Instagram Login oder, mit `IG_CONFIG_ID`, Unified Login).
 

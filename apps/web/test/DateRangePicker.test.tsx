@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { localIsoDate } from '@videowand/shared';
 import { DateRangePicker } from '../src/components/DateRangePicker';
+import { adminMobileUi } from '../src/components/admin/mobile/adminMobileUi';
+import { cn, ui } from '../src/lib/ui';
 
 type Range = { von: string; bis: string };
 
@@ -288,4 +290,22 @@ describe('DateRangePicker', () => {
     rerender(<DateRangePicker von="2020-01-01" bis={localIsoDate()} onChange={() => {}} disallowPastEnd />);
     expect(screen.queryByRole('alert')).toBeNull();
   });
+});
+
+describe('Fokusstil der Felder', () => {
+  it.each([ui.input, ui.inputSm, ui.select, ui.selectSm, adminMobileUi.input, adminMobileUi.select])(
+    'bleibt auch mit rotem Fehlerrahmen sichtbar',
+    (recipe) => {
+      const classes = cn(recipe, 'border-red-400/70').split(' ');
+      expect(classes).toEqual(
+        expect.arrayContaining([
+          'border-red-400/70',
+          'focus:border-white/50',
+          'focus:ring-2',
+          'focus:ring-white/50',
+          'aria-invalid:focus:border-red-400',
+        ]),
+      );
+    },
+  );
 });

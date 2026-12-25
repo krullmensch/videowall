@@ -38,6 +38,7 @@ import {
 import { cn, ui } from '../lib/ui';
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { RenderFehler } from './RenderFehler';
 
 export interface InstagramStoriesTabProps {
   busy: boolean;
@@ -654,8 +655,13 @@ function StoryRow({
             />
           </div>
         )}
-        {story.renderStatus === 'fehler' && story.renderFehler && (
-          <p className="mt-1 text-[11px] text-red-400">{story.renderFehler}</p>
+        {story.renderStatus === 'fehler' && (
+          <div className="mt-1">
+            <RenderFehler
+              fehler={story.renderFehler}
+              hinweis={`Es gibt keinen Knopf zum erneuten Rendern. Ändere unter „Kanäle“ die Darstellung von @${story.channelHandle}, dann wird neu gerendert${blocked ? ', sobald die Story wieder eingeblendet ist' : ''}.`}
+            />
+          </div>
         )}
       </div>
       <button

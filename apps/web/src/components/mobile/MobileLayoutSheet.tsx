@@ -159,11 +159,11 @@ function LayoutCard({
                 }}
               />
             </span>
-            <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-300" title={mediaPreview.name}>
+            <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-300" title={mediaPreview.name}>
               {mediaPreview.name}
             </span>
             {mediaPreview.label && (
-              <span className="shrink-0 rounded bg-black/50 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300">
+              <span className="shrink-0 rounded bg-black/50 px-1.5 py-0.5 text-[12px] font-medium text-zinc-300">
                 {mediaPreview.label}
               </span>
             )}
@@ -218,7 +218,7 @@ export function MobileLayoutSheet({
               <span className="truncate text-[12px] font-medium text-zinc-200" title={subject.asset.originalName}>
                 {subject.asset.originalName}
               </span>
-              <span className="text-[11px] text-zinc-400">{placementLabel(subject.clip.bereich)}</span>
+              <span className="text-[12px] text-zinc-400">{placementLabel(subject.clip.bereich)}</span>
             </span>
           </div>
         )}

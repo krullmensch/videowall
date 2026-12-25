@@ -6,6 +6,7 @@ import {
   type Beitrag,
   type BeitragStatus,
   type Clip,
+  type ClipBereich,
   type RenderStatus,
   type Timeline,
 } from '@videowand/shared';
@@ -31,6 +32,7 @@ import { MediaLibrary } from '../components/MediaLibrary';
 import { MobileStudio } from '../components/mobile/MobileStudio';
 import { PreviewProcessingStatus } from '../components/PreviewProcessingStatus';
 import { PreviewProgressBar } from '../components/PreviewProgressBar';
+import { RenderFehler } from '../components/RenderFehler';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
@@ -38,7 +40,6 @@ import {
   LayoutTemplates,
   TimelineEditor,
   type TimelineEditorHandle,
-  hasClipConflict,
 } from '../components/TimelineEditor';
 import { ActionMenu } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -52,7 +53,7 @@ import { useStudioController } from '../hooks/useStudioController';
 import { useUploadQueue } from '../hooks/useUploadQueue';
 import { subscribeSse } from '../lib/sse';
 import { cn, ui } from '../lib/ui';
-import { deleteClips } from '../lib/timelineOps';
+import { applyClipEdit, deleteClips, lengthEditClipIds, selectedSyncGroup, setClipsBereich } from '../lib/timelineOps';
 
 const EMPTY_TIMELINE: Timeline = { version: 1, clips: [] };
 const LOCKED_TEXT = 'Dieser Beitrag wurde bereits geprüft und kann nicht mehr geändert werden.';
@@ -73,7 +74,7 @@ const STATUS_DOT: Record<BeitragStatus, string> = {
   archiviert: 'bg-zinc-500',
 };
 
-function renderStatusText(status: RenderStatus, fortschritt?: number, fehler?: string): string {
+function renderStatusText(status: RenderStatus, fortschritt?: number): string {
   switch (status) {
     case 'ausstehend':
       return 'Wartet auf Freigabe';
@@ -84,7 +85,7 @@ function renderStatusText(status: RenderStatus, fortschritt?: number, fehler?: s
     case 'fertig':
       return 'Fertig gerendert';
     case 'fehler':
-      return `Renderfehler: ${fehler || 'Unbekannter Fehler'}`;
+      return 'Rendern fehlgeschlagen';
   }
 }
 
@@ -498,13 +499,15 @@ export function StatusPage() {
   const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedAsset = selectedClip ? assets.find((a) => a.id === selectedClip.assetId) : undefined;
 
-  const updateInspectorClip = (next: Clip): boolean => {
-    if (hasClipConflict(next, timeline.clips)) {
+  const syncGroup = selectedSyncGroup(timeline.clips, selectedClipIds);
+
+  const updateInspectorClip = (next: Clip, opts?: { einzeln?: boolean }): boolean => {
+    if (applyClipEdit(timeline.clips, next, opts) === null) {
       setInspectorConflict(CONFLICT_MESSAGE);
       return false;
     }
     setInspectorConflict(null);
-    setTimeline((prev) => ({ ...prev, clips: prev.clips.map((c) => (c.id === next.id ? next : c)) }));
+    setTimeline((prev) => ({ ...prev, clips: applyClipEdit(prev.clips, next, opts) ?? prev.clips }));
     return true;
   };
 
@@ -514,6 +517,14 @@ export function StatusPage() {
     setTimeline((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== selectedClip.id) }));
     setSelectedClipId(null);
   };
+
+  /** Moves all selected clips; a Synchron group already covers every monitor. */
+  const moveInspectorClips = (bereich: ClipBereich) => {
+    const next = setClipsBereich(timeline, selectedClipIds, bereich, assets);
+    setInspectorConflict(next ? null : CONFLICT_MESSAGE);
+    if (next) setTimeline(next);
+  };
+  const selectedBereiche = new Set(timeline.clips.filter((c) => selectedClipIds.includes(c.id)).map((c) => c.bereich));
 
   const removeInspectorClips = () => {
     setInspectorConflict(null);
@@ -550,7 +561,7 @@ export function StatusPage() {
         </span>
         {beitrag.status === 'freigegeben' && (
           <span className={cn(ui.badge, 'hidden sm:inline-flex')}>
-            {renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}
+            {renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt)}
           </span>
         )}
         {isDraft && (
@@ -731,6 +742,7 @@ export function StatusPage() {
                     maxLength={254}
                     value={kontakt}
                     onChange={(e) => setKontakt(e.target.value)}
+                    placeholder="E-Mail oder Telefon für Rückfragen"
                     className={ui.input}
                   />
                 </label>
@@ -763,12 +775,22 @@ export function StatusPage() {
                   <span className={ui.label}>Ausgewähltes Medium</span>
                 </div>
                 {selectedClipIds.length > 1 ? (
-                  <MultiClipInspector count={selectedClipIds.length} onRemove={removeInspectorClips} />
+                  <MultiClipInspector
+                    count={selectedClipIds.length}
+                    onRemove={removeInspectorClips}
+                    bereich={selectedBereiche.size === 1 ? [...selectedBereiche][0] : null}
+                    onSetBereich={syncGroup ? undefined : moveInspectorClips}
+                    gruppenDauer={syncGroup?.[0]?.dauer}
+                    onSetGruppenDauer={
+                      syncGroup ? (dauer) => updateInspectorClip({ ...syncGroup[0]!, dauer }) : undefined
+                    }
+                  />
                 ) : (
                   <ClipInspector
                     clip={selectedClip}
                     asset={selectedAsset}
                     bezelPx={bezelPx}
+                    istSynchron={Boolean(selectedClip) && lengthEditClipIds(timeline.clips, selectedClip!).length === 3}
                     onUpdate={updateInspectorClip}
                     onRemove={removeInspectorClip}
                   />
@@ -814,12 +836,10 @@ export function StatusPage() {
                 <p>{RENDER_HINWEIS[beitrag.renderStatus]}</p>
               )}
               {beitrag.status === 'freigegeben' && beitrag.renderStatus === 'fehler' && (
-                <>
-                  <p className="break-words text-red-300">
-                    {renderStatusText(beitrag.renderStatus, beitrag.renderFortschritt, beitrag.renderFehler)}
-                  </p>
-                  <p>Das Team kann das Rendern erneut starten. Du musst nichts neu hochladen.</p>
-                </>
+                <RenderFehler
+                  fehler={beitrag.renderFehler}
+                  hinweis="Du kannst hier selbst nichts tun und musst nichts neu hochladen. Das Team kann das Rendern erneut starten."
+                />
               )}
               {beitrag.status === 'abgelehnt' && <p>Dieser Beitrag wurde abgelehnt.</p>}
               {beitrag.status === 'abgelehnt' && beitrag.ablehnungsgrund && (

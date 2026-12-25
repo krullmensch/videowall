@@ -75,7 +75,7 @@ export function AdminLoginPage({ onLoggedIn }: AdminLoginPageProps) {
                 onClick={() => setShowPw((v) => !v)}
                 aria-label={showPw ? 'Passwort ausblenden' : 'Passwort einblenden'}
                 title={showPw ? 'Passwort ausblenden' : 'Passwort einblenden'}
-                className="absolute right-0 top-0 inline-flex size-11 items-center justify-center rounded-md text-zinc-400 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 cursor-pointer"
+                className="absolute right-0 top-0 inline-flex size-11 items-center justify-center rounded-md text-zinc-400 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 cursor-pointer"
               >
                 {showPw ? (
                   <EyeClosed className="size-4" aria-hidden="true" />

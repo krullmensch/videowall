@@ -6,6 +6,7 @@ import { INVALID_ABSPIELZEITRAUM_ERROR, type Asset, type Beitrag } from '@videow
 import * as api from '../src/api/client';
 import { App } from '../src/App';
 import { FakeEventSource } from './fakeEventSource';
+import { CONFLICT_MESSAGE } from '../src/components/TimelineEditor';
 import { clearToasts } from '../src/components/ui/Toaster';
 
 vi.mock('../src/api/client', async (importOriginal) => {
@@ -78,12 +79,21 @@ describe('UploadPage & StatusPage', () => {
     );
 
     await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('Bitte gib einen Titel an.');
+    // Beide Feldfehler stehen am Feld, das Banner nennt nur den fehlenden Clip.
+    const alerts = () => screen.queryAllByRole('alert').map((el) => el.textContent);
+    expect(alerts()).toEqual([
+      'Bitte füge mindestens einen Clip in die Timeline ein.',
+      'Bitte gib einen Titel an.',
+      'Bitte gib deinen Namen an.',
+    ]);
+    expect(screen.getByLabelText(/Titel/i)).toHaveFocus();
     expect(api.einreichen).not.toHaveBeenCalled();
 
     await user.type(screen.getByLabelText(/Titel/i), 'Semesterfilm');
+    expect(alerts()).not.toContain('Bitte gib einen Titel an.');
     await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('Bitte gib deinen Namen an.');
+    expect(alerts()).toEqual(['Bitte füge mindestens einen Clip in die Timeline ein.', 'Bitte gib deinen Namen an.']);
+    expect(screen.getByLabelText(/Dein Name/i)).toHaveFocus();
     expect(api.einreichen).not.toHaveBeenCalled();
   });
 
@@ -680,7 +690,7 @@ describe('UploadPage Desktop: Entwurf, Autosave und Uploads', () => {
     const user = userEvent.setup();
     vi.mocked(api.zurueckziehen).mockResolvedValue({ ok: true });
     await renderRecovered();
-    await user.click(screen.getByRole('button', { name: 'Neuer Entwurf' }));
+    await user.click(screen.getByRole('button', { name: 'Entwurf verwerfen' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(api.zurueckziehen).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Verwerfen' }));
@@ -688,14 +698,14 @@ describe('UploadPage Desktop: Entwurf, Autosave und Uploads', () => {
     await waitFor(() => expect(screen.getByLabelText(/Titel/i)).toHaveValue(''));
     expect(api.zurueckziehen).toHaveBeenCalledWith('b-1', 'entwurf');
     expect(localStorage.getItem(KEY)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Neuer Entwurf' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Entwurf verwerfen' })).not.toBeInTheDocument();
   });
 
   it('setzt auch lokal zurück, wenn der Beitrag inzwischen eingereicht wurde (409)', async () => {
     const user = userEvent.setup();
     vi.mocked(api.zurueckziehen).mockRejectedValue(new api.ApiError(409, 'Beitrag wurde bereits eingereicht.'));
     await renderRecovered();
-    await user.click(screen.getByRole('button', { name: 'Neuer Entwurf' }));
+    await user.click(screen.getByRole('button', { name: 'Entwurf verwerfen' }));
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Verwerfen' }));
 
     await waitFor(() => expect(screen.getByLabelText(/Titel/i)).toHaveValue(''));
@@ -768,9 +778,134 @@ describe('UploadPage Desktop: Entwurf, Autosave und Uploads', () => {
 
     await user.click(screen.getByRole('button', { name: 'Upload „neu.png“ abbrechen' }));
     expect(abort).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByText('Bitte warte, bis alle Uploads abgeschlossen sind.')).toBeNull());
     await user.click(await screen.findByRole('button', { name: 'Erneut versuchen' }));
     await waitFor(() => expect(api.uploadAssetWithTus).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByText('neu.png')).not.toBeInTheDocument());
+  });
+
+  it('meldet einen fehlenden Titel nur am Feld, nicht im Banner', async () => {
+    const user = userEvent.setup();
+    await renderRecovered();
+    await user.clear(screen.getByLabelText(/Titel/i));
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    expect(screen.getByRole('alert')).toHaveAttribute('id', 'titel-error');
+    await user.type(screen.getByLabelText(/Titel/i), 'Neu');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('meldet auch einen Titel, der beim Warten auf den Autosave gelöscht wurde, nur am Feld', async () => {
+    const user = userEvent.setup();
+    let finishSave: () => void = () => {};
+    vi.mocked(api.updateBeitrag).mockImplementationOnce(
+      () => new Promise((resolve) => (finishSave = () => resolve(detail))),
+    );
+    await renderRecovered();
+    await user.type(screen.getByLabelText(/Titel/i), '!');
+    await waitFor(() => expect(api.updateBeitrag).toHaveBeenCalledTimes(1), slow);
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    await user.clear(screen.getByLabelText(/Titel/i));
+    await act(async () => finishSave());
+
+    expect(await screen.findByRole('alert')).toHaveAttribute('id', 'titel-error');
+    expect(api.einreichen).not.toHaveBeenCalled();
+  });
+
+  it('nimmt die Meldung zum fehlenden Clip zurück, sobald einer da ist, und zeigt sie nicht von selbst wieder', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getBeitrag).mockResolvedValue({
+      beitrag: { ...CLIP_DRAFT, timeline: { version: 1, clips: [] } },
+      assets: [SAMPLE_ASSET],
+    });
+    await renderRecovered();
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Bitte füge mindestens einen Clip in die Timeline ein.');
+
+    await user.click(screen.getByRole('button', { name: 'plakat.png auf die Wand legen' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    expect(document.querySelectorAll('[data-clip-id]')).toHaveLength(0);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['Beitrag einreichen', 'Entwurf speichern'])(
+    'nimmt die Meldung zum Abspielzeitraum nach „%s“ zurück, sobald er stimmt',
+    async (button) => {
+      const user = userEvent.setup();
+      await renderRecovered();
+      await user.type(screen.getByLabelText('Anfangsdatum'), '20.01.2027');
+      await user.type(screen.getByLabelText('Enddatum'), '10.01.2027');
+      await user.click(screen.getByRole('button', { name: button }));
+      expect(screen.getByText(INVALID_ABSPIELZEITRAUM_ERROR)).toBeInTheDocument();
+
+      await user.clear(screen.getByLabelText('Enddatum'));
+      await user.type(screen.getByLabelText('Enddatum'), '30.01.2027');
+      await user.tab();
+      expect(screen.queryByText(INVALID_ABSPIELZEITRAUM_ERROR)).toBeNull();
+    },
+  );
+
+  it('zeigt Serverfehler beim Einreichen im Banner', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.einreichen).mockRejectedValue(new api.ApiError(500, 'Server kaputt.'));
+    await renderRecovered();
+    await user.click(screen.getByRole('button', { name: 'Beitrag einreichen' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server kaputt.');
+  });
+
+  describe('Synchron-Gruppe', () => {
+    const syncClip = (bereich: 1 | 2 | 3) =>
+      ({ id: `s-${bereich}`, assetId: SAMPLE_ASSET.id, bereich, start: 0, dauer: 12, einpassung: 'füllen' }) as const;
+    const labels = () =>
+      Array.from(document.querySelectorAll('[data-clip-id]'), (el) => el.getAttribute('aria-label') ?? '');
+    const setDauer = (value: string) => {
+      const input = screen.getByLabelText('Dauer (Sekunden)');
+      fireEvent.change(input, { target: { value } });
+      fireEvent.blur(input);
+    };
+    const renderGroup = async (extra: Beitrag['timeline']['clips'] = []) => {
+      vi.mocked(api.getBeitrag).mockResolvedValue({
+        beitrag: { ...CLIP_DRAFT, timeline: { version: 1, clips: [syncClip(1), syncClip(2), syncClip(3), ...extra] } },
+        assets: [SAMPLE_ASSET],
+      });
+      await renderRecovered();
+      fireEvent.click(document.querySelector('[data-clip-id="s-1"]')!);
+    };
+
+    it('ändert die Dauer eines Clips für alle drei Monitore', async () => {
+      await renderGroup();
+      setDauer('16');
+      expect(labels().filter((l) => l.includes('0.0–16.0 s'))).toHaveLength(3);
+    });
+
+    it('ändert nichts, wenn die Gruppe auf einem anderen Monitor anstößt', async () => {
+      await renderGroup([{ ...syncClip(2), id: 'danach', start: 14 }]);
+      setDauer('16');
+      expect(labels().filter((l) => l.includes('0.0–12.0 s'))).toHaveLength(3);
+      expect(screen.getByText(CONFLICT_MESSAGE)).toBeInTheDocument();
+    });
+
+    it('setzt die Dauer der ausgewählten Gruppe gemeinsam', async () => {
+      await renderGroup();
+      fireEvent.click(document.querySelector('[data-clip-id="s-2"]')!, { shiftKey: true });
+      fireEvent.click(document.querySelector('[data-clip-id="s-3"]')!, { shiftKey: true });
+      expect(screen.getByText('3 Clips ausgewählt')).toBeInTheDocument();
+      expect(screen.queryByRole('group', { name: 'Monitor der Clips' })).toBeNull();
+      setDauer('20');
+      expect(labels().filter((l) => l.includes('0.0–20.0 s'))).toHaveLength(3);
+    });
+
+    it('legt mehrere ausgewählte Clips über den Inspektor auf einen anderen Monitor', async () => {
+      await renderGroup([
+        { ...syncClip(1), id: 'x', start: 20 },
+        { ...syncClip(1), id: 'y', start: 40 },
+      ]);
+      fireEvent.click(document.querySelector('[data-clip-id="x"]')!);
+      fireEvent.click(document.querySelector('[data-clip-id="y"]')!, { shiftKey: true });
+      const picker = screen.getByRole('group', { name: 'Monitor der Clips' });
+      fireEvent.click(within(picker).getByRole('button', { name: '3' }));
+      expect(labels().filter((l) => l.includes('Monitor 3'))).toHaveLength(3);
+    });
   });
 
   it('lehnt HEIC ohne Upload und ohne Wiederholen ab', async () => {
@@ -943,6 +1078,7 @@ describe('Desktop: Upload legt Medien selbst in die leere Timeline', () => {
     await waitFor(() => expect(areas()).toEqual(['alle']));
 
     fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '45' } });
+    fireEvent.blur(screen.getByLabelText('Dauer (Sekunden)'));
     await act(async () => finish('v2'));
 
     await waitFor(() => expect(areas()).toEqual(['alle', 'alle']));

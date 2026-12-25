@@ -57,7 +57,7 @@ function UploadQueueRow({
             <p className="truncate text-[13px] font-medium text-zinc-100" title={item.name}>
               {item.name}
             </p>
-            <p className="shrink-0 font-mono text-[11px] text-zinc-500 tabular-nums">
+            <p className="shrink-0 font-mono text-[12px] text-zinc-500 tabular-nums">
               {formatBytes(item.sizeBytes)}
             </p>
           </div>
@@ -76,7 +76,7 @@ function UploadQueueRow({
                   style={{ width: `${Math.max(2, Math.round(item.progress))}%` }}
                 />
               </div>
-              <p className="mt-1 font-mono text-[11px] text-zinc-400 tabular-nums">
+              <p className="mt-1 font-mono text-[12px] text-zinc-400 tabular-nums">
                 {item.status === 'queued' ? 'Warteschlange' : `${Math.round(item.progress)} %`}
               </p>
             </div>
@@ -97,7 +97,7 @@ function UploadQueueRow({
             <button
               type="button"
               onClick={() => onRetry(item.id)}
-              className="mt-2 inline-flex min-h-[44px] cursor-pointer touch-manipulation items-center justify-center rounded-lg border border-white/15 px-4 text-[13px] font-medium text-zinc-100 active:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+              className="mt-2 inline-flex min-h-[44px] cursor-pointer touch-manipulation items-center justify-center rounded-lg border border-white/15 px-4 text-[13px] font-medium text-zinc-100 active:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             >
               Erneut versuchen
             </button>
@@ -108,7 +108,7 @@ function UploadQueueRow({
           aria-label={active ? `Upload „${item.name}“ abbrechen` : `Eintrag „${item.name}“ schließen`}
           title={active ? 'Abbrechen' : 'Schließen'}
           onClick={() => (active ? onCancel(item.id) : onDismiss(item.id))}
-          className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+          className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.07] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
         >
           <Xmark className="size-4" aria-hidden="true" />
         </button>
@@ -157,18 +157,18 @@ function MobileAssetTile({
           />
         )}
         <span className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-1.5 pb-1.5 pt-6 text-left">
-          <span className="min-w-0 truncate text-[11px] font-medium text-zinc-200">
+          <span className="min-w-0 truncate text-[12px] font-medium text-zinc-200">
             {asset.originalName}
           </span>
           {isVideo && typeof asset.dauer === 'number' && (
-            <span className="shrink-0 font-mono text-[11px] text-zinc-400 tabular-nums">
+            <span className="shrink-0 font-mono text-[12px] text-zinc-400 tabular-nums">
               {formatDuration(asset.dauer)}
             </span>
           )}
         </span>
       </button>
       {status === 'processing' && (
-        <span className="absolute left-1 top-1 z-10 rounded-full border border-white/20 bg-black/80 px-2 py-0.5 text-[11px] font-medium text-zinc-100">
+        <span className="absolute bottom-7 left-1 z-10 rounded-full border border-white/20 bg-black/80 px-2 py-0.5 text-[12px] font-medium text-zinc-100">
           Konvertiert…
         </span>
       )}

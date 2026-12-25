@@ -144,6 +144,17 @@ export function MobileStudio({
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // Messages belong to one attempt: they do not survive closing the sheet or, for the upload
+  // notice, the end of the uploads.
+  useEffect(() => {
+    if (activeSheet === 'submit') return;
+    setFieldErrors({});
+    setSubmitError(null);
+  }, [activeSheet]);
+  useEffect(() => {
+    if (!uploadQueue.hasActiveUploads) setSubmitError(null);
+  }, [uploadQueue.hasActiveUploads]);
+
   // The controller timeline is the single source. The ref lets several edits in one tick chain correctly.
   const timelineRef = useRef(controller.timeline);
   timelineRef.current = controller.timeline;
@@ -505,7 +516,7 @@ export function MobileStudio({
     // setVideoLoops only refuses a longer clip that would run into its neighbour.
     const wantedLonger = cycle !== null && loops * cycle > clip.dauer + 0.001;
     if (next === before && wantedLonger) {
-      showToast({ id: 'mobile-loops-blocked', title: 'Kein Platz für einen weiteren Loop', durationMs: 3000 });
+      showToast({ id: 'mobile-loops-blocked', title: 'Kein Platz für eine weitere Wiederholung', durationMs: 3000 });
     }
   };
 
@@ -589,7 +600,9 @@ export function MobileStudio({
         timeline: res.fieldErrors.timeline,
         abspielzeitraum: res.fieldErrors.abspielzeitraum,
       });
-      setSubmitError(res.message ?? null);
+      // The sheet shows field errors itself; the footer alert is for everything else.
+      const hasFieldError = Object.values(res.fieldErrors).some(Boolean);
+      setSubmitError(hasFieldError ? null : (res.message ?? null));
       return;
     }
     setActiveSheet(null);
@@ -599,6 +612,7 @@ export function MobileStudio({
 
   const clearFieldError = (key: keyof FieldErrors) => {
     setFieldErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
+    setSubmitError(null);
   };
 
   // --- navigation ------------------------------------------------------------------------------------------
@@ -766,7 +780,10 @@ export function MobileStudio({
         controller.setEinreicherName(v);
         clearFieldError('einrichterName');
       }}
-      onChangeKontakt={controller.setKontakt}
+      onChangeKontakt={(v) => {
+        controller.setKontakt(v);
+        setSubmitError(null);
+      }}
       onChangeAbspielVon={(v) => {
         controller.setAbspielVon(v);
         clearFieldError('abspielzeitraum');

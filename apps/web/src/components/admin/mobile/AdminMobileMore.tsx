@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import {
   ARCHIV_STATUS_LABELS,
   deriveDashboardView,
@@ -18,6 +18,9 @@ import { adminMobileUi } from './adminMobileUi';
 export interface AdminMobileMoreProps {
   controller: AdminDashboardController;
 }
+
+/** Field labels at 12 px: the shared recipe is smaller. */
+const labelCls = cn(adminMobileUi.sectionLabel, 'text-[12px]');
 
 const badgeCls =
   'inline-flex h-6 min-w-0 items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 text-[12px] text-zinc-300 whitespace-nowrap';
@@ -118,6 +121,7 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
     cleanupResult,
   } = controller;
 
+  const instantHeadingId = useId();
   const [calibrationConfirmOpen, setCalibrationConfirmOpen] = useState(false);
   /** Which save waits for the confirmation that everything gets rendered again. */
   const [rerenderConfirm, setRerenderConfirm] = useState<'kalibrierung' | 'einstellungen' | null>(null);
@@ -152,6 +156,17 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
       ? [`Bildrate ${dashboard.einstellungen.fps} → ${Number(fps)} FPS`]
       : []),
   ].join(', ');
+
+  // Only the fields of the Einstellungen form: rotation and Steg-Abstand belong to the calibration card,
+  // which has its own save button and hint.
+  const saved = dashboard.einstellungen;
+  const formDirty =
+    controller.settingsDirty &&
+    (fpsChanged ||
+      (notfallId || null) !== (saved.notfallBeitragId ?? null) ||
+      renderStart !== saved.renderFensterStart ||
+      renderEnde !== saved.renderFensterEnde ||
+      archivZiel !== saved.archivZiel);
 
   const changeRotation = (index: 1 | 2 | 3, rotation: 'cw' | 'ccw') => {
     const next = [...rotations] as typeof rotations;
@@ -291,7 +306,7 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
         </button>
 
         <label className="mt-3 flex flex-col gap-1.5">
-          <span className={adminMobileUi.sectionLabel}>Steg-Abstand (px)</span>
+          <span className={labelCls}>Steg-Abstand (px)</span>
           <input
             type="number"
             inputMode="numeric"
@@ -369,8 +384,16 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
       <section className={adminMobileUi.card} aria-label="Einstellungen">
         <h3 className="text-[15px] font-semibold text-zinc-100">Einstellungen</h3>
         <div className="mt-3 flex flex-col gap-3">
+          <div role="group" aria-labelledby={instantHeadingId} className={cn(adminMobileUi.cardInner, 'flex flex-col gap-3')}>
+            <h4 id={instantHeadingId} className="text-[12px] font-semibold text-zinc-400">
+              Wirkt sofort
+            </h4>
+            <ProgressBarSwitch controller={controller} />
+            <RenderWindowSwitch controller={controller} />
+          </div>
+
           <label className="flex flex-col gap-1.5">
-            <span className={adminMobileUi.sectionLabel}>Notfall-Beitrag</span>
+            <span className={labelCls}>Notfall-Beitrag</span>
             <select
               value={notfallId}
               disabled={busy}
@@ -389,13 +412,10 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
             </select>
           </label>
 
-          <ProgressBarSwitch controller={controller} />
-
-          <RenderWindowSwitch controller={controller} />
           {view.fenster.aktiv && (
             <div className="grid grid-cols-2 gap-2.5">
               <label className="flex flex-col gap-1.5">
-                <span className={adminMobileUi.sectionLabel}>Renderfenster Start</span>
+                <span className={labelCls}>Renderfenster Start</span>
                 <input
                   type="time"
                   value={renderStart}
@@ -408,7 +428,7 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
                 />
               </label>
               <label className="flex flex-col gap-1.5">
-                <span className={adminMobileUi.sectionLabel}>Renderfenster Ende</span>
+                <span className={labelCls}>Renderfenster Ende</span>
                 <input
                   type="time"
                   value={renderEnde}
@@ -425,7 +445,7 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
 
           <Disclosure open={extendedOpen} onToggle={setExtendedOpen} title="Erweitert (FPS, Archivpfad)">
             <label className="flex flex-col gap-1.5">
-              <span className={adminMobileUi.sectionLabel}>Bildrate (FPS)</span>
+              <span className={labelCls}>Bildrate (FPS)</span>
               <input
                 type="number"
                 inputMode="numeric"
@@ -440,19 +460,24 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
                 }}
                 className={adminMobileUi.input}
               />
-              <span className="text-[11px] leading-snug text-amber-300/80">
+              <span className="text-[12px] leading-snug text-amber-300/80">
                 Hinweis: Geänderte FPS plant alle freigegebenen Beiträge zum erneuten Rendern ein.
               </span>
             </label>
             <div className="flex flex-col gap-1">
-              <span className={adminMobileUi.sectionLabel}>Archiv-Zielordner</span>
+              <span className={labelCls}>Archiv-Zielordner</span>
               <div className={cn(adminMobileUi.cardInner, 'font-mono text-[13px] text-zinc-400')}>
                 <span className="break-all">{archivZiel || '—'}</span>
               </div>
-              <span className="text-[11px] text-zinc-500">Am Desktop bearbeiten</span>
+              <span className="text-[12px] text-zinc-500">Am Desktop bearbeiten</span>
             </div>
           </Disclosure>
 
+          {formDirty && (
+            <p role="status" className="-mb-1 text-[13px] font-medium text-amber-200">
+              Ungespeicherte Änderungen
+            </p>
+          )}
           <button
             type="button"
             disabled={busy || !bezelValid}
@@ -483,7 +508,7 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
             onClick={() => setPurgeConfirmOpen(true)}
             className={cn(adminMobileUi.btnDanger, 'min-h-[44px]')}
           >
-            <span>Aufräumen</span>
+            <span>Archiv leeren</span>
           </button>
         </div>
 
@@ -521,17 +546,17 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
                           type="button"
                           aria-expanded={pathOpen}
                           onClick={() => setPathOpenFor(pathOpen ? null : b.id)}
-                          className="mt-1.5 inline-flex min-h-[32px] items-center gap-1 touch-manipulation text-[11px] text-zinc-400 active:text-zinc-200"
+                          className="mt-1.5 inline-flex min-h-[32px] items-center gap-1 touch-manipulation text-[12px] text-zinc-400 active:text-zinc-200"
                         >
                           <span>{pathOpen ? 'Archivpfad ausblenden' : 'Archivpfad anzeigen'}</span>
                         </button>
                       )}
                       {pathOpen && b.archivPfad && (
-                        <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">
+                        <p className="mt-1 break-all font-mono text-[12px] text-zinc-500">
                           <code>{b.archivPfad}</code>
                         </p>
                       )}
-                      {b.archivFehler && <p className="mt-1 text-[11px] text-red-400">{b.archivFehler}</p>}
+                      {b.archivFehler && <p className="mt-1 text-[12px] text-red-400">{b.archivFehler}</p>}
                     </div>
                     <button
                       type="button"
@@ -586,7 +611,7 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
           onClick={() => void controller.handleCleanupNow()}
           className={cn(adminMobileUi.btnSecondary, 'mt-3 min-h-[44px] w-full')}
         >
-          <span>Jetzt aufräumen</span>
+          <span>Alte Dateien aufräumen</span>
         </button>
         {cleanupResult && (
           <p className="mt-2 text-[12px] leading-snug text-zinc-400">{formatCleanupSummary(cleanupResult)}</p>
@@ -628,9 +653,9 @@ export function AdminMobileMore({ controller }: AdminMobileMoreProps) {
       <AdminConfirmSheet
         open={purgeConfirmOpen}
         onOpenChange={setPurgeConfirmOpen}
-        title="Archiv & Abgelehnt sofort aufräumen?"
+        title="Archiv & Abgelehnt endgültig löschen?"
         description="Alle archivierten und abgelehnten Beiträge sowie deren verbleibende Mediendateien auf dem Server werden sofort und unwiderruflich gelöscht. Bereits exportierte Archiv-Ordner bleiben erhalten."
-        confirmLabel="Sofort aufräumen"
+        confirmLabel="Endgültig löschen"
         destructive
         busy={busy}
         onConfirm={() => {

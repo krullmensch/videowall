@@ -635,6 +635,21 @@ export function useAdminDashboardController() {
     void loadDashboard();
   };
 
+  /** The settings form differs from what is saved. */
+  const settingsDirty = (() => {
+    if (!dashboard) return false;
+    const saved = dashboard.einstellungen;
+    return (
+      bezelChanged ||
+      fpsChanged ||
+      (notfallId || null) !== (saved.notfallBeitragId ?? null) ||
+      renderStart !== saved.renderFensterStart ||
+      renderEnde !== saved.renderFensterEnde ||
+      archivZiel !== saved.archivZiel ||
+      rotations.some((r, i) => r !== saved.drehungProMonitor[i])
+    );
+  })();
+
   return {
     // Auth & Daten
     authState,
@@ -679,6 +694,7 @@ export function useAdminDashboardController() {
     setEditingDateItem,
     // Einstellungen (Entwurf)
     settingsDirtyRef,
+    settingsDirty,
     markSettingsDirty,
     bezelPx,
     setBezelPx,

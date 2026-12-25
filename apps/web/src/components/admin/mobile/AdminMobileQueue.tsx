@@ -20,6 +20,8 @@ import {
 } from 'iconoir-react';
 import { KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { RenderFehler } from '../../RenderFehler';
+import { DauerAngabe } from '../DauerAngabe';
 import { RenderProgress } from '../RenderProgress';
 import { SortableQueueList } from '../SortableQueueList';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
@@ -70,7 +72,7 @@ const CONFIRM_TEXT: Record<ConfirmKind, { title: string; description: string; co
 
 function StatusChip({ label, count, dotClass }: { label: string; count: number; dotClass: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[11px] text-zinc-300">
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[12px] text-zinc-300">
       <span className={cn('size-1.5 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
       <span>{label}</span>
       <span className="font-mono tabular-nums text-zinc-100">{count}</span>
@@ -87,6 +89,7 @@ function PipelineMeta({
   fenster,
   inaktivText,
   hinweis,
+  fehlerHinweis,
 }: {
   beitrag: Beitrag;
   isLive: boolean;
@@ -96,6 +99,8 @@ function PipelineMeta({
   inaktivText?: string | null;
   /** Why the Beitrag is inactive. */
   hinweis?: string;
+  /** Next step after a failed rendering; depends on where „Erneut versuchen“ sits. */
+  fehlerHinweis: string;
 }) {
   const info = pipelineStatus(beitrag);
   const plan = renderPlanText(beitrag, fenster);
@@ -103,24 +108,24 @@ function PipelineMeta({
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[11px] text-zinc-300">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[12px] text-zinc-300">
           <span className={cn('size-1.5 shrink-0 rounded-full', info.dot)} aria-hidden="true" />
           <span>{info.label}</span>
         </span>
         {isLive && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1 text-[11px] text-emerald-200">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1 text-[12px] text-emerald-200">
             <span className="size-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
             <span>Läuft gerade</span>
           </span>
         )}
         {isNotfall && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] text-amber-200">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[12px] text-amber-200">
             <span className="size-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden="true" />
             <span>Notfall</span>
           </span>
         )}
         {inaktivText && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[11px] text-zinc-300">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#111114] px-2.5 py-1 text-[12px] text-zinc-300">
             <span className="size-1.5 shrink-0 rounded-full bg-zinc-500" aria-hidden="true" />
             <span>{inaktivText}</span>
           </span>
@@ -136,9 +141,7 @@ function PipelineMeta({
           {hinweis && <span>{hinweis}</span>}
         </div>
       )}
-      {beitrag.renderStatus === 'fehler' && beitrag.renderFehler && (
-        <p className="break-words text-[12px] text-red-400">{beitrag.renderFehler}</p>
-      )}
+      {beitrag.renderStatus === 'fehler' && <RenderFehler fehler={beitrag.renderFehler} hinweis={fehlerHinweis} />}
       <RenderProgress beitrag={beitrag} />
     </>
   );
@@ -348,8 +351,8 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="line-clamp-2 break-words text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
-                      <p className="truncate text-[12px] text-zinc-400">
-                        {b.einreicherName} · <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
+                      <p className="break-words text-[12px] text-zinc-400">
+                        {b.einreicherName} · <DauerAngabe sekunden={b.dauer} />
                       </p>
                     </div>
                   </div>
@@ -450,9 +453,9 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="line-clamp-2 break-words text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
-                        <p className="truncate text-[12px] text-zinc-400">
+                        <p className="break-words text-[12px] text-zinc-400">
                           Von {b.einreicherName} ·{' '}
-                          <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
+                          <DauerAngabe sekunden={b.dauer} />
                         </p>
                       </div>
                     </div>
@@ -464,6 +467,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       startMs={view.etaById.get(b.id)}
                       fenster={view.fenster}
                       inaktivText={abspielBadgeText(b, view.abspielStatusById.get(b.id))}
+                      fehlerHinweis="Öffne die Aktionen (⋯) und wähle „Erneut versuchen“."
                     />
 
                     <div className="flex items-center gap-2">
@@ -523,9 +527,9 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       <li key={b.id} className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
                         <div className="min-w-0">
                           <p className="line-clamp-2 break-words text-[15px] leading-snug font-semibold text-zinc-100">{b.titel}</p>
-                          <p className="truncate text-[12px] text-zinc-400">
+                          <p className="break-words text-[12px] text-zinc-400">
                             Von {b.einreicherName} ·{' '}
-                            <span className="font-mono tabular-nums">{b.dauer.toFixed(1)} s</span>
+                            <DauerAngabe sekunden={b.dauer} />
                           </p>
                         </div>
 
@@ -536,6 +540,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                           startMs={undefined}
                           fenster={view.fenster}
                           hinweis={inaktivHinweis(b)}
+                          fehlerHinweis="Tippe unten auf „Erneut versuchen“."
                         />
 
                         <div className="flex flex-wrap items-center gap-2">

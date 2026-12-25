@@ -25,6 +25,7 @@ import {
   Settings,
   Trash,
   Undo,
+  WarningTriangle,
   Xmark,
 } from 'iconoir-react';
 import { useState, type FormEvent } from 'react';
@@ -35,6 +36,7 @@ import { SortableQueueList } from './SortableQueueList';
 import { LiveWallPreview } from './LiveWallPreview';
 import { assetFileUrl, assetVideoPosterUrl } from '../../api/client';
 import type { AdminDashboardController } from '../../hooks/useAdminDashboardController';
+import { DauerAngabe } from './DauerAngabe';
 import { ProgressBarSwitch } from './ProgressBarSwitch';
 import { RenderProgress } from './RenderProgress';
 import { RenderWindowSwitch } from './RenderWindowSwitch';
@@ -49,6 +51,7 @@ import {
   formatBytes,
   formatClock,
   formatCleanupSummary,
+  formatRelativeHeartbeat,
   formatTime,
   inaktivHinweis,
   kontaktHref,
@@ -65,6 +68,7 @@ import { DateRangePicker } from '../DateRangePicker';
 import { HeaderActions } from '../HeaderSlot';
 import { InstagramStoriesTab } from '../InstagramStoriesTab';
 import { PreviewProcessingStatus } from '../PreviewProcessingStatus';
+import { RenderFehler } from '../RenderFehler';
 import { TimelineEditor } from '../TimelineEditor';
 import { ActionMenu } from '../ui/ActionMenu';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -127,6 +131,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     setEingangDatesDraft,
     editingDateItem,
     setEditingDateItem,
+    settingsDirty,
     markSettingsDirty,
     bezelPx,
     setBezelPx,
@@ -179,6 +184,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
   const [confirmRerenderOpen, setConfirmRerenderOpen] = useState(false);
   const [confirmCalibrationOpen, setConfirmCalibrationOpen] = useState(false);
   const [confirmSettingsOpen, setConfirmSettingsOpen] = useState(false);
+  const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
 
   if (!dashboard) return null;
 
@@ -211,8 +217,12 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
   } = view;
   const { playerStatus, aktuellerBeitrag, aktuelleStory, online, currentPlayingId, playbackPos, playbackPercent } =
     view.jetztLaufend;
-  const ndi = ndiBadge(playerStatus);
+  const ndi = ndiBadge(playerStatus, online);
   const nextUp = alsNaechstes?.beitrag;
+  const heartbeat = playerStatus ? formatRelativeHeartbeat(playerStatus.updatedAt) : null;
+  const ausspielungTitel = aktuelleStory
+    ? `Instagram Story · @${aktuelleStory.channelHandle}`
+    : (aktuellerBeitrag?.titel ?? null);
 
   const selectedEingang =
     dashboard.eingang.find((e) => e.beitrag.id === selectedEingangId) ?? dashboard.eingang[0] ?? null;
@@ -299,8 +309,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
           )}
           {!inQueue && <span>{inaktivHinweis(b)}</span>}
         </p>
-        {b.renderStatus === 'fehler' && b.renderFehler && (
-          <p className="text-[11px] text-red-400">{b.renderFehler}</p>
+        {b.renderStatus === 'fehler' && (
+          <RenderFehler fehler={b.renderFehler} hinweis="Klicke auf „Erneut versuchen“." />
         )}
       </div>
     );
@@ -371,6 +381,23 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     );
   };
 
+  /** Position der Ausspielung; offline nur der letzte gemeldete Stand, ohne Fortschrittsbalken. */
+  const renderPosition = (dauer: number) =>
+    online ? (
+      <>
+        <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+          Position: {formatTime(playbackPos)} / {formatTime(dauer)}
+        </p>
+        <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
+          <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
+        </div>
+      </>
+    ) : (
+      <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
+        Stand: {formatTime(playbackPos)} von {formatTime(dauer)}
+      </p>
+    );
+
   const sectionHeading = (id: string, Icon: typeof AntennaSignal, title: string, count?: number) => (
     <h2 id={id} className="flex items-center gap-2 text-[15px] font-semibold text-zinc-100">
       <Icon className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -412,7 +439,10 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
         </button>
         <button
           type="button"
-          onClick={() => void handleLogout()}
+          onClick={() => {
+            if (settingsDirty) setConfirmLogoutOpen(true);
+            else void handleLogout();
+          }}
           aria-label="Abmelden"
           title="Abmelden"
           className={ui.ghost}
@@ -431,19 +461,22 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
         <nav className="flex gap-1 overflow-x-auto md:flex-col" aria-label="Verwaltungsbereiche">
           {navItems.map(({ key, label, count, icon: Icon }) => {
             const active = tab === key;
+            const unsaved = key === 'einstellungen' && settingsDirty;
+            const name = unsaved ? `${label}: Ungespeicherte Änderungen` : label;
             return (
               <button
                 key={key}
                 type="button"
                 onClick={() => setTab(key)}
-                aria-label={label}
-                title={label}
+                aria-label={name}
+                title={name}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap md:h-9 md:flex-none md:justify-start md:gap-2 md:px-2.5 md:text-[13px]',
                   active
                     ? 'bg-white text-black'
                     : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100',
+                  unsaved && 'md:h-auto md:py-1.5',
                 )}
               >
                 <Icon className="size-4 shrink-0" aria-hidden="true" />
@@ -452,7 +485,20 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                     {count}
                   </span>
                 )}
-                <span className="hidden md:inline">{label}</span>
+                {unsaved && (
+                  <WarningTriangle
+                    className={cn('size-3.5 shrink-0 md:hidden', active ? 'text-amber-800' : 'text-amber-300')}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="hidden text-left md:inline">
+                  {label}
+                  {unsaved && (
+                    <span className={cn('block text-[11px]', active ? 'text-amber-800' : 'text-amber-300')}>
+                      Ungespeicherte Änderungen
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}
@@ -479,6 +525,42 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
 
           {tab === 'uebersicht' && (
             <div className="flex flex-col gap-8">
+              {/* Zustand der Wand auf einen Blick; Vorschau und Einzelheiten stehen unter „Jetzt läuft“. */}
+              <div
+                role="group"
+                aria-label="Live-Status der Videowand"
+                className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-white/10 bg-[#09090b] px-3 py-2 text-[12px] text-zinc-400"
+              >
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className={ui.badge}>
+                    <span className={cn('size-1.5 rounded-full', online ? 'bg-emerald-400' : 'bg-red-400')} aria-hidden="true" />
+                    <span>{online ? 'Online' : 'Offline'}</span>
+                  </span>
+                  <span className={ui.badge}>
+                    <span className={cn('size-1.5 rounded-full', ndi.dotClass)} aria-hidden="true" />
+                    <span>{ndi.label}</span>
+                  </span>
+                </span>
+                <p className="min-w-0 break-words">
+                  {online && dashboard.kalibrierungAktiv ? (
+                    <strong className="font-medium text-amber-200">Testbild auf der Wand</strong>
+                  ) : (
+                    <>
+                      {online ? 'Läuft: ' : 'Zuletzt gemeldet: '}
+                      <strong className={cn('font-medium', online ? 'text-zinc-100' : 'text-zinc-300')}>
+                        {ausspielungTitel ?? 'kein Beitrag'}
+                      </strong>
+                      {!online && heartbeat && ` (${heartbeat})`}
+                    </>
+                  )}
+                </p>
+                {nextUp && (
+                  <p className="min-w-0 break-words">
+                    Als Nächstes: <strong className="font-medium text-zinc-100">{nextUp.titel}</strong>
+                  </p>
+                )}
+              </div>
+
               {/* 1. Eingang (Master-Detail) */}
               <section aria-labelledby="sec-eingang" className="flex flex-col gap-3">
                 {sectionHeading('sec-eingang', MailIn, 'Eingang', dashboard.eingang.length)}
@@ -510,11 +592,17 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                               <EingangThumbnail entry={entry} />
                               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                                 <span className="line-clamp-2 text-[13px] leading-snug font-medium text-zinc-100">{beitrag.titel}</span>
-                                <span className="truncate text-[11px] text-zinc-400">
-                                  {beitrag.einreicherName} · <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
+                                <span className="flex text-[11px] text-zinc-400">
+                                  <span className="truncate" title={beitrag.einreicherName}>
+                                    {beitrag.einreicherName}
+                                  </span>
+                                  <span className="shrink-0 whitespace-pre">
+                                    {' · '}
+                                    <DauerAngabe sekunden={beitrag.dauer} />
+                                  </span>
                                 </span>
                                 {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis) && (
-                                  <span className="truncate text-[11px] text-zinc-400">
+                                  <span className="text-[11px] text-zinc-400">
                                     Abspielzeitraum: {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis)}
                                   </span>
                                 )}
@@ -545,8 +633,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                   {')'}
                                 </>
                               )}{' '}
-                              · Dauer:{' '}
-                              <span className="font-mono tabular-nums">{selectedEingang.beitrag.dauer.toFixed(1)} s</span> ·{' '}
+                              · Dauer: <DauerAngabe sekunden={selectedEingang.beitrag.dauer} /> ·{' '}
                               {new Date(
                                 selectedEingang.beitrag.eingereichtAm ?? selectedEingang.beitrag.erstelltAm,
                               ).toLocaleString('de-DE')}
@@ -705,34 +792,30 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
 
                   <div className="flex flex-col justify-between gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4">
                     <div className="flex flex-col gap-2">
-                      <span className={ui.label}>Aktuelle Ausspielung</span>
+                      <span className={cn(ui.label, !online && 'text-amber-200')}>
+                        {online ? 'Aktuelle Ausspielung' : heartbeat ? `Zuletzt gemeldet: ${heartbeat}` : 'Zuletzt gemeldet'}
+                      </span>
                       {aktuelleStory ? (
                         <>
-                          <h3 className="text-[15px] font-semibold text-zinc-100">
+                          <h3 className={cn('text-[15px] font-semibold', online ? 'text-zinc-100' : 'text-zinc-400')}>
                             Instagram Story · @{aktuelleStory.channelHandle}
                           </h3>
-                          <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
-                            Position: {formatTime(playbackPos)} / {formatTime(aktuelleStory.dauer)}
-                          </p>
-                          <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
-                            <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
-                          </div>
+                          {renderPosition(aktuelleStory.dauer)}
                         </>
                       ) : aktuellerBeitrag ? (
                         <>
-                          <h3 className="text-[15px] font-semibold text-zinc-100">{aktuellerBeitrag.titel}</h3>
+                          <h3 className={cn('text-[15px] font-semibold', online ? 'text-zinc-100' : 'text-zinc-400')}>
+                            {aktuellerBeitrag.titel}
+                          </h3>
                           <p className="text-[12px] text-zinc-400">
                             Einreichende Person: <strong className="text-zinc-200">{aktuellerBeitrag.einreicherName}</strong>
                           </p>
-                          <p className="font-mono text-[12px] text-zinc-400 tabular-nums">
-                            Position: {formatTime(playbackPos)} / {formatTime(aktuellerBeitrag.dauer)}
-                          </p>
-                          <div className="h-1 overflow-hidden rounded-full bg-white/10" aria-label="Wiedergabefortschritt">
-                            <div className="h-full bg-white" style={{ width: `${playbackPercent}%` }} />
-                          </div>
+                          {renderPosition(aktuellerBeitrag.dauer)}
                         </>
                       ) : (
-                        <p className="text-[13px] text-zinc-500">Aktuell kein Beitrag gemeldet.</p>
+                        <p className="text-[13px] text-zinc-500">
+                          {online ? 'Aktuell kein Beitrag gemeldet.' : 'Kein Beitrag gemeldet.'}
+                        </p>
                       )}
                     </div>
 
@@ -822,7 +905,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                 aria-label={`${beitrag.titel} verschieben`}
                                 title="Ziehen zum Sortieren"
                                 disabled={busy || editingDateItem?.id === beitrag.id}
-                                className="-m-1 mt-[-2px] shrink-0 cursor-grab touch-none rounded p-1 text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default"
+                                className="-m-1 mt-[-2px] shrink-0 cursor-grab touch-none rounded p-1 text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default"
                               >
                                 <Drag className="size-4" aria-hidden="true" />
                               </button>
@@ -1000,7 +1083,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                   className={ui.dangerGhost}
                 >
                   <Erase className="size-3.5" aria-hidden="true" />
-                  <span>Aufräumen</span>
+                  <span>Archiv leeren</span>
                 </button>
               </div>
               {archivCount === 0 ? (
@@ -1113,6 +1196,19 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
           {tab === 'einstellungen' && (
             <section className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1fr]">
               <div className="flex flex-col gap-4">
+                {/* Über dem Formular: Das Renderfenster blendet dort Felder ein, der Schalter bleibt dabei stehen. */}
+                <div
+                  role="group"
+                  aria-labelledby="grp-sofort"
+                  className="flex flex-col gap-3 rounded-lg border border-white/10 bg-[#09090b] p-4"
+                >
+                  <h2 id="grp-sofort" className="text-[15px] font-semibold text-zinc-100">Wirkt sofort</h2>
+                  <RenderWindowSwitch controller={controller} />
+                  <div className="border-t border-white/10 pt-3">
+                    <ProgressBarSwitch controller={controller} />
+                  </div>
+                </div>
+
                 <form
                   onSubmit={submitSettings}
                   className="flex flex-col gap-4 rounded-lg border border-white/10 bg-[#09090b] p-4"
@@ -1174,9 +1270,6 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                       <p id="cfg-notfall-hint" className="text-[11px] text-zinc-400">
                         Wird auf der Wand gezeigt, wenn kein Beitrag aktiv ist.
                       </p>
-                    </div>
-                    <div className="col-span-full">
-                      <RenderWindowSwitch controller={controller} />
                     </div>
                     {fenster.aktiv && (
                       <>
@@ -1252,12 +1345,18 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                     </div>
                   </div>
 
-                  <div className="border-t border-white/10 pt-3">
-                    <ProgressBarSwitch controller={controller} />
-                  </div>
-
-                  <div className="flex justify-end">
-                    <button type="submit" className={ui.primary} disabled={busy}>
+                  <div className="flex flex-wrap items-center justify-end gap-3">
+                    {settingsDirty && (
+                      <span id="cfg-ungespeichert" className="text-[12px] text-amber-300">
+                        Ungespeicherte Änderungen
+                      </span>
+                    )}
+                    <button
+                      type="submit"
+                      className={ui.primary}
+                      disabled={busy}
+                      aria-describedby={settingsDirty ? 'cfg-ungespeichert' : undefined}
+                    >
                       <FloppyDisk className="size-3.5" aria-hidden="true" />
                       <span>Einstellungen speichern</span>
                     </button>
@@ -1287,7 +1386,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                       onClick={() => void handleCleanupNow()}
                     >
                       <Erase className="size-3.5" aria-hidden="true" />
-                      <span>Jetzt aufräumen</span>
+                      <span>Alte Dateien aufräumen</span>
                     </button>
                     {cleanupResult && (
                       <span className="text-[12px] text-zinc-400">{formatCleanupSummary(cleanupResult)}</span>
@@ -1320,9 +1419,9 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
       <ConfirmDialog
         open={confirmArchiveCleanupOpen}
         onOpenChange={setConfirmArchiveCleanupOpen}
-        title="Archiv & Abgelehnt sofort aufräumen?"
+        title="Archiv & Abgelehnt endgültig löschen?"
         description="Alle archivierten und abgelehnten Beiträge sowie deren verbleibende Mediendateien auf dem Server werden sofort und unwiderruflich gelöscht. Bereits exportierte Archiv-Ordner bleiben erhalten."
-        confirmLabel="Sofort aufräumen"
+        confirmLabel="Endgültig löschen"
         destructive={true}
         busy={busy}
         onConfirm={() => {
@@ -1491,6 +1590,19 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
         onConfirm={() => {
           setConfirmSettingsOpen(false);
           void handleSaveSettings({ preventDefault() {} } as FormEvent);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmLogoutOpen}
+        onOpenChange={setConfirmLogoutOpen}
+        title="Abmelden?"
+        description="Ungespeicherte Einstellungen gehen verloren. Du kannst dich jederzeit wieder anmelden."
+        confirmLabel="Abmelden"
+        destructive
+        onConfirm={() => {
+          setConfirmLogoutOpen(false);
+          void handleLogout();
         }}
       />
     </main>

@@ -1,9 +1,9 @@
 import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { defaultProjektionForAsset, type Asset, type Timeline } from '@videowand/shared';
+import { defaultProjektionForAsset, MAX_VERSCHIEBUNG_PX, type Asset, type Timeline } from '@videowand/shared';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ClipInspector, TimelineEditor, TIMELINE_LABEL_WIDTH_PX, timelineContentWidth } from '../src/components/TimelineEditor';
+import { ClipInspector, CONFLICT_MESSAGE, MultiClipInspector, TimelineEditor, TIMELINE_LABEL_WIDTH_PX, timelineContentWidth } from '../src/components/TimelineEditor';
 import { WallPreviewCanvas } from '../src/components/WallPreviewCanvas';
 import { insertAssets } from '../src/lib/timelineOps';
 
@@ -35,6 +35,13 @@ function gridWidth(viewDuration: number): string {
   const el = document.createElement('div');
   el.style.width = timelineContentWidth(viewDuration);
   return el.style.width;
+}
+
+/** Zahlenfelder übernehmen erst bei Enter oder Verlassen. */
+function setNumber(label: string, value: string) {
+  const field = screen.getByLabelText(label);
+  fireEvent.change(field, { target: { value } });
+  fireEvent.blur(field);
 }
 
 /** `onInsert` steht hier für die Seite: das erste Medium gilt als angehakt. */
@@ -144,7 +151,7 @@ describe('TimelineEditor', () => {
     await user.click(screen.getByText('a1.png'));
 
     // Wechsel auf „Alle“ (Ganze Wand) kollidiert mit Monitor 2
-    const bereichGroup = screen.getByRole('group', { name: 'Bereich' });
+    const bereichGroup = screen.getByRole('group', { name: 'Monitor des Clips' });
     await user.click(within(bereichGroup).getByRole('button', { name: 'Alle' }));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(
@@ -152,7 +159,7 @@ describe('TimelineEditor', () => {
     );
 
     // Gültige Änderung geht durch
-    fireEvent.change(screen.getByLabelText('Startzeit (Sekunden)'), { target: { value: '12' } });
+    setNumber('Startzeit (Sekunden)', '12');
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls[0][0].clips[0].start).toBe(12);
   });
@@ -221,14 +228,14 @@ describe('TimelineEditor', () => {
     fireEvent.click(screen.getByText('a1.png'));
     expect(screen.queryByTestId('duration-warning')).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '70' } });
+    setNumber('Dauer (Sekunden)', '70');
     expect(screen.getByTestId('duration-warning')).toBeInTheDocument();
     expect(screen.getByTestId('timeline-one-minute-marker')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '40' } });
+    setNumber('Dauer (Sekunden)', '40');
     expect(screen.queryByTestId('duration-warning')).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('Startzeit (Sekunden)'), { target: { value: '25' } });
+    setNumber('Startzeit (Sekunden)', '25');
     expect(screen.getByTestId('duration-warning')).toBeInTheDocument();
   });
 
@@ -483,7 +490,7 @@ describe('TimelineEditor', () => {
     expect(screen.queryByTestId('clip-loop-badge')).toBeNull();
 
     // Dauer über ClipInspector auf 25s setzen -> 3 DAW-Segmente + Loop-Badge
-    fireEvent.change(screen.getByLabelText('Dauer (Sekunden)'), { target: { value: '25' } });
+    setNumber('Dauer (Sekunden)', '25');
     expect(onChange).toHaveBeenCalledTimes(1);
     const stretched: Timeline = onChange.mock.calls[0][0];
     expect(stretched.clips[0].dauer).toBe(25);
@@ -496,7 +503,8 @@ describe('TimelineEditor', () => {
     expect(segments[1]).toHaveTextContent('×2');
     expect(segments[2]).toHaveTextContent('×3');
     for (const seg of segments) expect(seg.querySelector('[class*="bg-black/50"]')).toBeNull();
-    expect(screen.getByTestId('clip-loop-badge')).toHaveTextContent('Loop · 2.5× (10.0 s)');
+    expect(screen.getByTestId('clip-loop-badge')).toHaveTextContent('Wiederholungen · 2.5× (10.0 s)');
+    expect(container.querySelector('[data-clip-id="c1"]')!.getAttribute('aria-label')).toMatch(/, 3 Wiederholungen$/);
 
     // Zurück unter Videolänge -> Loop-Segmente verschwinden wieder
     rerender(
@@ -979,6 +987,89 @@ describe('TimelineEditor', () => {
       expect(t.last('c1').dauer).toBe(10);
     });
 
+    it('lehnt das Trimmen eines einzelnen Clips in seinen Nachbarn ab', () => {
+      const t = setup(tl(c('a', 1, 0, 10), c('b', 1, 12, 5)), [asset('a1')]);
+      t.drag(t.trimRight('a'), 60);
+      expect(t.onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(CONFLICT_MESSAGE);
+    });
+
+    describe('Synchron-Gruppe', () => {
+      const vid = asset('v', 'video', 60);
+      const g = (id: string, bereich: 1 | 2 | 3) => ({ ...c(id, bereich, 10, 12, 'v'), inPunkt: 5 });
+      const sync = () => [g('s1', 1), g('s2', 2), g('s3', 3)];
+      const times = (t: ReturnType<typeof setup>) =>
+        ['s1', 's2', 's3'].map((id) => [t.last(id).start, t.last(id).dauer, t.last(id).inPunkt]);
+
+      it('bleibt beim Trimmen beider Kanten gleich, mit gemeinsamer Vorschau und einem onChange', () => {
+        const t = setup(tl(...sync()), [vid]);
+        pointer('pointerDown', t.trimRight('s2'), 100);
+        pointer('pointerMove', window, 104); // 0,4 s: die alten Kanten der Gruppe halten nicht fest
+        expect(['s1', 's2', 's3'].map((id) => t.block(id).getAttribute('aria-label')!.match(/[\d.]+–[\d.]+/)![0])).toEqual(
+          Array(3).fill('10.0–22.4'),
+        );
+        pointer('pointerUp', window, 104);
+        expect(t.onChange).toHaveBeenCalledTimes(1);
+        expect(times(t)).toEqual(Array(3).fill([10, 12.4, 5]));
+
+        t.onChange.mockClear();
+        t.drag(t.trimLeft('s2'), 20);
+        expect(t.onChange).toHaveBeenCalledTimes(1);
+        expect(times(t)).toEqual(Array(3).fill([12, 10, 7]));
+      });
+
+      it('lehnt das Trimmen ab, wenn auf einem anderen Monitor ein Clip im Weg ist', () => {
+        const t = setup(tl(...sync(), c('x', 3, 22, 5)), [vid, asset('a1')]);
+        pointer('pointerDown', t.trimRight('s1'), 100);
+        pointer('pointerMove', window, 130);
+        expect(t.block('s3')).toHaveClass('border-red-400');
+        pointer('pointerUp', window, 130);
+        expect(t.onChange).not.toHaveBeenCalled();
+        expect(screen.getByRole('alert')).toHaveTextContent(CONFLICT_MESSAGE);
+      });
+
+      it('verschiebt weiterhin nur den gegriffenen Clip', () => {
+        const t = setup(tl(...sync()), [vid]);
+        t.drag(t.block('s1'), 100);
+        expect(times(t)).toEqual([[20, 12, 5], [10, 12, 5], [10, 12, 5]]);
+      });
+
+      it('ändert die Zeiten im Inspektor gemeinsam und auf Wunsch nur einen Monitor', async () => {
+        const user = userEvent.setup();
+        const onChange = vi.fn();
+        const { container } = render(<Harness initial={tl(...sync())} assets={[vid]} onChange={onChange} />);
+        const dauern = () => (onChange.mock.calls.at(-1)![0] as Timeline).clips.map((x) => x.dauer);
+        const pick = (id: string) => fireEvent.click(container.querySelector(`[data-clip-id="${id}"]`)!);
+        const single = () => screen.getByRole('button', { name: 'Nur diesen Monitor ändern' });
+        pick('s1');
+        expect(screen.getByLabelText('Dauer (Sekunden)')).toHaveAccessibleDescription('Startzeit und Dauer gelten für Monitor 1, 2 und 3.');
+        setNumber('Dauer (Sekunden)', '16');
+        expect(dauern()).toEqual([16, 16, 16]);
+
+        await user.click(single());
+        expect(single()).toHaveAttribute('aria-pressed', 'true');
+        pick('s2');
+        expect(single()).toHaveAttribute('aria-pressed', 'false');
+        pick('s1');
+        expect(single()).toHaveAttribute('aria-pressed', 'false');
+
+        await user.click(single());
+        setNumber('Dauer (Sekunden)', '8');
+        expect(dauern()).toEqual([8, 16, 16]);
+        expect(screen.queryByRole('button', { name: 'Nur diesen Monitor ändern' })).toBeNull();
+      });
+
+      it('bietet bei ausgewählter Gruppe eine gemeinsame Dauer an', () => {
+        const onChange = vi.fn();
+        render(<Harness initial={tl(...sync())} assets={[vid]} onChange={onChange} />);
+        fireEvent.keyDown(window, { key: 'a', metaKey: true });
+        expect(screen.getByText('Gilt für Monitor 1, 2 und 3.')).toBeInTheDocument();
+        setNumber('Dauer (Sekunden)', '16');
+        expect(onChange).toHaveBeenCalledTimes(1);
+        expect((onChange.mock.calls[0][0] as Timeline).clips.map((x) => x.dauer)).toEqual([16, 16, 16]);
+      });
+    });
+
     it('ist standardmäßig an und folgt ausgeschaltet dem Zeiger, auch an der Loop-Grenze', async () => {
       const user = userEvent.setup();
       const vid = asset('v', 'video', 10);
@@ -1192,7 +1283,7 @@ describe('TimelineEditor', () => {
       expect(t.selected()).toEqual(['c1']);
     });
 
-    it('zeigt bei mehreren Clips nur Anzahl und Entfernen, ohne Rahmen auf der Canvas', () => {
+    it('zeigt bei mehreren Clips keine Einzelwerte und keinen Rahmen auf der Canvas', () => {
       const t = setup();
       t.click(t.block('c1'));
       expect(screen.getByTestId('wall-selection')).toBeInTheDocument();
@@ -1242,7 +1333,7 @@ describe('Zoom der Zeitleiste', () => {
     expect(level()).toBe('4×');
     expect(button('Hineinzoomen')).toBeDisabled();
 
-    await user.click(button('Einpassen'));
+    await user.click(button('Alles zeigen'));
     expect(level()).toBe('1×');
     expect(grid().style.width).toBe(gridWidth(60));
 
@@ -1267,19 +1358,19 @@ describe('Zoom der Zeitleiste', () => {
     [60, 60, 1, '1×'],
     [120, 125, 60 / 125, '0,48×'],
     [240, 245, 60 / 245, '0,24×'],
-  ])('passt mit „Einpassen“ einen %i-s-Beitrag vollständig ein', async (dauer, viewDuration, zoom, level) => {
+  ])('zeigt mit „Alles zeigen“ einen %i-s-Beitrag vollständig', async (dauer, viewDuration, zoom, level) => {
     const user = userEvent.setup();
     render(<TimelineEditor timeline={longClip(dauer)} assets={[asset('a1')]} bezelPx={99} />);
     await user.click(button('Hineinzoomen'));
-    await user.click(button('Einpassen'));
+    await user.click(button('Alles zeigen'));
     expect(zoomLevel()).toBe(level);
     expect(grid().style.width).toBe(fittedWidth(viewDuration, zoom));
   });
 
-  it.each([120, 240])('kommt nach dem Einpassen eines %i-s-Beitrags mit + sauber auf 0,5× zurück', async (dauer) => {
+  it.each([120, 240])('kommt nach „Alles zeigen“ eines %i-s-Beitrags mit + sauber auf 0,5× zurück', async (dauer) => {
     const user = userEvent.setup();
     render(<TimelineEditor timeline={longClip(dauer)} assets={[asset('a1')]} bezelPx={99} />);
-    await user.click(button('Einpassen'));
+    await user.click(button('Alles zeigen'));
     expect(button('Herauszoomen')).toBeDisabled();
 
     await user.click(button('Hineinzoomen'));
@@ -1292,10 +1383,10 @@ describe('Zoom der Zeitleiste', () => {
     expect(zoomLevel()).toBe('0,5×');
   });
 
-  it('zoomt per Mausrad nach dem Einpassen weder kleiner noch sprunghaft auf 0,5×', async () => {
+  it('zoomt per Mausrad nach „Alles zeigen“ weder kleiner noch sprunghaft auf 0,5×', async () => {
     const user = userEvent.setup();
     render(<TimelineEditor timeline={longClip(240)} assets={[asset('a1')]} bezelPx={99} />);
-    await user.click(button('Einpassen'));
+    await user.click(button('Alles zeigen'));
     const scroller = grid().parentElement!;
 
     fireEvent.wheel(scroller, { deltaY: 50, ctrlKey: true });
@@ -1372,13 +1463,15 @@ describe('Bedienhilfen der Zeitleiste', () => {
     expect(onChange.mock.calls[0]![0].clips).toHaveLength(0);
   });
 
-  it('beschriftet die Bereichsauswahl je nach Clip-Auswahl als Ziel oder Monitor', () => {
-    render(<TimelineEditor timeline={wallClip()} assets={[asset('a1')]} bezelPx={99} onChange={vi.fn()} />);
-    expect(screen.getByText('Ziel:')).toHaveAttribute('title', 'Monitor für Einfügen');
-    expect(screen.queryByText('Monitor:')).toBeNull();
+  it('lässt die Bereichsauswahl der Leiste immer das Ziel für „Einfügen“ sein', () => {
+    const onChange = vi.fn();
+    render(<TimelineEditor timeline={wallClip()} assets={[asset('a1')]} bezelPx={99} onChange={onChange} />);
     fireEvent.click(document.querySelector('[data-clip-id="c1"]')!);
-    expect(screen.getByText('Monitor:')).toHaveAttribute('title', 'Ausgewählte Clips verschieben');
-    expect(screen.queryByText('Ziel:')).toBeNull();
+    expect(screen.getByText('Ziel:')).toHaveAttribute('title', 'Monitor für Einfügen');
+    const target = screen.getByRole('group', { name: 'Ziel für Einfügen' });
+    fireEvent.click(within(target).getByRole('button', { name: '3' }));
+    expect(within(target).getByRole('button', { name: '3' })).toHaveAttribute('aria-pressed', 'true');
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('zeigt die Tastenkürzel in einem Hilfe-Fenster', async () => {
@@ -1406,6 +1499,45 @@ describe('Inspektor „Ausgewähltes Medium“', () => {
     render(<ClipInspector clip={clip} asset={a} bezelPx={99} onUpdate={onUpdate} onRemove={vi.fn()} />);
     return onUpdate;
   };
+  it('lässt die Dauer leeren und neu tippen: 12 → 6', async () => {
+    const user = userEvent.setup();
+    const onUpdate = inspector({ ...base, dauer: 12 });
+    await user.click(screen.getByLabelText('Dauer (Sekunden)'));
+    await user.keyboard('{End}{Backspace}{Backspace}6{Enter}');
+    expect(onUpdate.mock.calls).toEqual([[{ ...base, dauer: 6 }]]);
+  });
+
+  it('zeigt nach einer abgelehnten Zeit wieder den alten Wert', () => {
+    inspector({ ...base }, portrait, vi.fn(() => false));
+    setNumber('Dauer (Sekunden)', '30');
+    expect(screen.getByLabelText('Dauer (Sekunden)')).toHaveValue('10');
+  });
+
+  it('begrenzt X und Y und rechnet 270° in −90° um', () => {
+    const onUpdate = inspector({ ...base });
+    setNumber('X (px)', '99999');
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...base, verschiebung: { x: MAX_VERSCHIEBUNG_PX, y: 0 } });
+    setNumber('Y (px)', '12.4');
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...base, verschiebung: { x: 0, y: 12 } });
+    setNumber('Drehung (°)', '270');
+    expect(onUpdate).toHaveBeenLastCalledWith({ ...base, drehung: -90 });
+  });
+
+  it('legt den Clip auf einen anderen Monitor und passt die Projektion an', () => {
+    const onUpdate = inspector({ ...base });
+    const monitor = screen.getByRole('group', { name: 'Monitor des Clips' });
+    fireEvent.click(within(monitor).getByRole('button', { name: 'Alle' }));
+    expect(onUpdate).not.toHaveBeenCalled();
+    fireEvent.click(within(monitor).getByRole('button', { name: '2' }));
+    expect(onUpdate).toHaveBeenCalledWith({ ...base, bereich: 2, projektion: defaultProjektionForAsset(portrait, 2) });
+  });
+
+  it('zeigt bei mehreren Clips ohne Gruppe nur Anzahl und Entfernen', () => {
+    render(<MultiClipInspector count={3} onRemove={vi.fn()} />);
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+  });
+
   const advanced = () => screen.getByText('Erweitert (Position, Drehung, Projektion)').closest('details')!;
 
   it.each([

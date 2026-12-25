@@ -93,7 +93,7 @@ export function MobileTopBar({
           <ActionMenu
             triggerLabel="Menü"
             triggerContent={<MoreHoriz className="size-5" aria-hidden="true" />}
-            triggerClassName="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+            triggerClassName="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             items={items}
           />
           {onStartTutorial && (
@@ -103,7 +103,7 @@ export function MobileTopBar({
               aria-label="Tutorial starten"
               title="Tutorial starten"
               // Auf sehr schmalen Handys braucht die Speicheranzeige den Platz; der Eintrag bleibt im Menü.
-              className="inline-flex max-[374px]:hidden size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+              className="inline-flex max-[374px]:hidden size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             >
               <HelpCircle className="size-5" aria-hidden="true" />
             </button>
@@ -116,7 +116,7 @@ export function MobileTopBar({
                 disabled={!canUndo}
                 aria-label="Rückgängig"
                 title="Rückgängig"
-                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 disabled:pointer-events-none disabled:opacity-40"
+                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40"
               >
                 <Undo className="size-5" aria-hidden="true" />
               </button>
@@ -126,7 +126,7 @@ export function MobileTopBar({
                 disabled={!canRedo}
                 aria-label="Wiederholen"
                 title="Wiederholen"
-                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 disabled:pointer-events-none disabled:opacity-40"
+                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40"
               >
                 <Redo className="size-5" aria-hidden="true" />
               </button>
@@ -145,7 +145,7 @@ export function MobileTopBar({
               {formatClockDuration(totalDuration)}
             </span>
             {overLimit && (
-              <span className="text-[11px] font-medium text-amber-300">
+              <span className="text-[12px] font-medium text-amber-300">
                 &gt; 60s
               </span>
             )}
@@ -157,15 +157,15 @@ export function MobileTopBar({
                 onClick={onRetrySave}
                 aria-label="Fehler · Erneut"
                 title={saveError ?? 'Entwurf konnte nicht gespeichert werden.'}
-                className="-my-3 min-h-[36px] max-w-full cursor-pointer truncate px-2 text-[11px] font-medium leading-none text-amber-300 underline-offset-2 hover:text-amber-200 active:underline"
+                className="-my-3 min-h-[36px] max-w-full cursor-pointer truncate px-2 text-[12px] font-medium leading-none text-amber-300 underline-offset-2 hover:text-amber-200 active:underline"
               >
                 Fehler<span className="max-[374px]:hidden"> · Erneut</span>
                 <Refresh className="ml-1 hidden size-3 max-[374px]:inline" aria-hidden="true" />
               </button>
             ) : saveStatus === 'saving' || saveStatus === 'dirty' ? (
-              <span className="text-[11px] leading-none text-zinc-400">Speichert…</span>
+              <span className="text-[12px] leading-none text-zinc-400">Speichert…</span>
             ) : saveStatus === 'saved' ? (
-              <span className="text-[11px] leading-none text-zinc-400">Gespeichert</span>
+              <span className="text-[12px] leading-none text-zinc-400">Gespeichert</span>
             ) : null}
           </div>
         </div>
