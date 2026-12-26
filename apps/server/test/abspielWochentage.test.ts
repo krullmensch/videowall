@@ -175,6 +175,15 @@ describe('abspielWochentage', () => {
       expect(t.app.ctx.queue.list()).toEqual([always, id]);
     });
 
+    it('pauses a Monday contribution on a Wednesday inside its valid play range', async () => {
+      const id = queued([1]);
+      t.app.ctx.beitraege.updateDraft(id, { abspielVon: '2026-12-01', abspielBis: '2027-01-31' });
+      expect(await playlist()).toMatchObject({ items: [id], keepMediaIds: [] });
+      current = new Date(2026, 11, 30, 12);
+      expect(await playlist()).toMatchObject({ items: [], keepMediaIds: [id] });
+      expect((await admin('POST', '/api/admin/queue/play-now', { beitragId: id })).statusCode).toBe(409);
+    });
+
     it('requires the play range as well', async () => {
       const id = queued([1]);
       t.app.ctx.beitraege.updateDraft(id, { abspielVon: '2026-12-29' });
