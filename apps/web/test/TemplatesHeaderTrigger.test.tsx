@@ -121,9 +121,17 @@ describe('MobileTopBar templates trigger', () => {
   // jsdom has no layout: with five icons, 375–429 px screens only fit with these two rules.
   it('makes room for the duration and save status on narrow phones', () => {
     render(
-      <MobileTopBar {...baseProps} totalDuration={75} saveStatus="saved" onStartTutorial={() => {}} onOpenTemplates={() => {}} />,
+      <MobileTopBar
+        {...baseProps}
+        totalDuration={75}
+        saveStatus="saved"
+        onStartTutorial={() => {}}
+        onOpenTemplates={() => {}}
+        onUndo={() => {}}
+        onRedo={() => {}}
+      />,
     );
-    for (const name of ['Tutorial starten', 'Vorlagen']) {
+    for (const name of ['Menü', 'Tutorial starten', 'Vorlagen', 'Rückgängig', 'Wiederholen']) {
       expect(screen.getByRole('button', { name })).toHaveClass('max-[429px]:w-9', 'h-11');
     }
     expect(screen.getByText('> 60s').parentElement).toHaveClass('whitespace-nowrap');
@@ -198,6 +206,10 @@ describe('MobileStudio header', () => {
     await user.click(screen.getByRole('button', { name: 'Menü' }));
     await user.click(await screen.findByRole('menuitem', { name: TITLE }));
     await user.click(within(templatesDialog()!).getByRole('button', { name: 'Schließen' }));
+    await waitFor(() => expect(templatesDialog()).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Vorlagen' }));
+    await user.click(screen.getByTestId('templates-backdrop'));
     await waitFor(() => expect(templatesDialog()).toBeNull());
 
     await user.click(screen.getByRole('button', { name: 'Weiter' }));

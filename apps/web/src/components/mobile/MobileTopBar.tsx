@@ -97,7 +97,7 @@ export function MobileTopBar({
           <ActionMenu
             triggerLabel="Menü"
             triggerContent={<MoreHoriz className="size-5" aria-hidden="true" />}
-            triggerClassName="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+            triggerClassName="inline-flex h-11 w-11 max-[429px]:w-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             items={items}
           />
           {onStartTutorial && (
@@ -131,7 +131,7 @@ export function MobileTopBar({
                 disabled={!canUndo}
                 aria-label="Rückgängig"
                 title="Rückgängig"
-                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40"
+                className="inline-flex h-11 w-11 max-[429px]:w-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40"
               >
                 <Undo className="size-5" aria-hidden="true" />
               </button>
@@ -141,7 +141,7 @@ export function MobileTopBar({
                 disabled={!canRedo}
                 aria-label="Wiederholen"
                 title="Wiederholen"
-                className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40"
+                className="inline-flex h-11 w-11 max-[429px]:w-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40"
               >
                 <Redo className="size-5" aria-hidden="true" />
               </button>
