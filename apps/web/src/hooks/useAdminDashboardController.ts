@@ -36,13 +36,14 @@ import {
   OAUTH_ERROR_MESSAGES,
   formatBytes,
   formatCleanupSummary,
+  sameWochentage,
   type Tab,
 } from '../lib/adminFormat';
 import { subscribeSse } from '../lib/sse';
 import { showToast } from '../components/ui/Toaster';
 
 type Rotations = [MonitorRotation, MonitorRotation, MonitorRotation];
-type DateEdit = { id: string; von: string; bis: string };
+type DateEdit = { id: string; von: string; bis: string; wochentage: number[] | null };
 
 const POLL_INTERVAL_MS = 5_000;
 /** Mit verbundenem Ereignisstrom ist Polling nur noch Sicherheitsnetz. */
@@ -328,7 +329,8 @@ export function useAdminDashboardController() {
     if (
       !entry ||
       (eingangDatesDraft.von === (entry.beitrag.abspielVon ?? '') &&
-        eingangDatesDraft.bis === (entry.beitrag.abspielBis ?? ''))
+        eingangDatesDraft.bis === (entry.beitrag.abspielBis ?? '') &&
+        sameWochentage(eingangDatesDraft.wochentage, entry.beitrag.abspielWochentage))
     ) {
       setEingangDatesDraft(null);
     }
@@ -532,8 +534,10 @@ export function useAdminDashboardController() {
     const beitrag = dashboard?.eingang.find((e) => e.beitrag.id === id)?.beitrag;
     const expectedUpdatedAt = reviewedUpdatedAt ?? beitrag?.aktualisiertAm;
     const draft = eingangDatesDraft?.id === id ? eingangDatesDraft : null;
+    const weekdaysChanged = draft !== null && !sameWochentage(draft.wochentage, beitrag?.abspielWochentage);
     const datesChanged =
-      draft !== null && (draft.von !== (beitrag?.abspielVon ?? '') || draft.bis !== (beitrag?.abspielBis ?? ''));
+      draft !== null &&
+      (weekdaysChanged || draft.von !== (beitrag?.abspielVon ?? '') || draft.bis !== (beitrag?.abspielBis ?? ''));
     if (datesChanged) {
       const range = validateAbspielzeitraum(draft.von || null, draft.bis || null);
       if (!range.valid) {
@@ -547,7 +551,12 @@ export function useAdminDashboardController() {
         await freigeben(
           id,
           datesChanged
-            ? { expectedUpdatedAt, abspielVon: draft.von || null, abspielBis: draft.bis || null }
+            ? {
+                expectedUpdatedAt,
+                abspielVon: draft.von || null,
+                abspielBis: draft.bis || null,
+                ...(weekdaysChanged ? { abspielWochentage: draft.wochentage } : {}),
+              }
             : expectedUpdatedAt,
         );
       } catch (err) {
@@ -614,11 +623,22 @@ export function useAdminDashboardController() {
   /** `titel` optional, falls der Beitrag schon nicht mehr im geladenen Dashboard steht (z. B. Lösch-Dialog). */
   const handleDeleteBeitrag = (id: string, titel?: string) =>
     runAction(() => adminDeleteBeitrag(id), `„${titel ?? titleOf(id)}“ gelöscht.`);
-  const handleSaveBeitragDates = (id: string, von: string | null, bis: string | null) =>
-    runAction(async () => {
-      await adminUpdateBeitrag(id, { abspielVon: von, abspielBis: bis });
+  /** `wochentage`: `undefined` or unchanged leaves the stored weekdays alone, `null` removes the restriction. */
+  const handleSaveBeitragDates = (id: string, von: string | null, bis: string | null, wochentage?: number[] | null) => {
+    const stored =
+      dashboard?.eingang.find((e) => e.beitrag.id === id)?.beitrag ??
+      dashboard?.queue.find((q) => q.beitrag.id === id)?.beitrag ??
+      dashboard?.renderListe.find((b) => b.id === id);
+    const weekdaysChanged = wochentage !== undefined && !sameWochentage(wochentage, stored?.abspielWochentage);
+    return runAction(async () => {
+      await adminUpdateBeitrag(id, {
+        abspielVon: von,
+        abspielBis: bis,
+        ...(weekdaysChanged ? { abspielWochentage: wochentage } : {}),
+      });
       setEditingDateItem((cur) => (cur?.id === id ? null : cur));
     }, 'Abspielzeitraum gespeichert.');
+  };
   const handleToggleCalibration = (active: boolean) =>
     runAction(
       () => setKalibrierung(active),

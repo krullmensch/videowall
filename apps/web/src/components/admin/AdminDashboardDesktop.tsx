@@ -1,4 +1,4 @@
-import { formatAbspielzeitraum } from '@videowand/shared';
+import { formatAbspielWochentage, formatAbspielzeitraum } from '@videowand/shared';
 import type { Beitrag, BeitragDetailResponse } from '@videowand/shared';
 import {
   AntennaSignal,
@@ -40,11 +40,13 @@ import { DauerAngabe } from './DauerAngabe';
 import { ProgressBarSwitch } from './ProgressBarSwitch';
 import { RenderProgress } from './RenderProgress';
 import { RenderWindowSwitch } from './RenderWindowSwitch';
+import { WeekdayPicker } from './WeekdayPicker';
 import {
-  ABSPIEL_INACTIVE_HINT,
   ARCHIV_STATUS_LABELS,
   REJECTION_REASON_PRESETS,
   abspielBadgeText,
+  abspielInactiveHint,
+  sameWochentage,
   TAB_LABELS,
   deriveDashboardView,
   firstPreviewAsset,
@@ -246,10 +248,12 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
           id: selectedEingang?.beitrag.id ?? '',
           von: selectedEingang?.beitrag.abspielVon ?? '',
           bis: selectedEingang?.beitrag.abspielBis ?? '',
+          wochentage: selectedEingang?.beitrag.abspielWochentage ?? null,
         };
   const eingangDatesChanged =
     eingangDates.von !== (selectedEingang?.beitrag.abspielVon ?? '') ||
-    eingangDates.bis !== (selectedEingang?.beitrag.abspielBis ?? '');
+    eingangDates.bis !== (selectedEingang?.beitrag.abspielBis ?? '') ||
+    !sameWochentage(eingangDates.wochentage, selectedEingang?.beitrag.abspielWochentage);
   const eingangDatesInverted = Boolean(
     eingangDates.von && eingangDates.bis && eingangDates.bis < eingangDates.von,
   );
@@ -278,6 +282,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     const start = queueStarts.get(b.id);
     const isLive = currentPlayingId === b.id;
     const zeitraum = formatAbspielzeitraum(b.abspielVon, b.abspielBis);
+    const wochentage = formatAbspielWochentage(b.abspielWochentage);
     const inaktivText = inQueue ? abspielBadgeText(b, abspielStatusById.get(b.id)) : null;
     return (
       <div className="flex flex-col gap-1">
@@ -307,6 +312,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
         </div>
         <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-zinc-400">
           {zeitraum && <span>Abspielzeitraum: {zeitraum}</span>}
+          {wochentage && <span>Wochentage: {wochentage}</span>}
           {plan && <span>Render: {plan}</span>}
           {inQueue && !isLive && start !== undefined && (
             <span title="Geschätzt aus der Reihenfolge der aktiven Beiträge; eingeschobene Instagram-Stories verschieben die Zeit nach hinten.">
@@ -349,7 +355,11 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
   };
 
   const toggleDateEditor = (b: Beitrag) =>
-    setEditingDateItem((cur) => (cur?.id === b.id ? null : { id: b.id, von: b.abspielVon ?? '', bis: b.abspielBis ?? '' }));
+    setEditingDateItem((cur) =>
+      cur?.id === b.id
+        ? null
+        : { id: b.id, von: b.abspielVon ?? '', bis: b.abspielBis ?? '', wochentage: b.abspielWochentage ?? null },
+    );
 
   const renderDateEditButton = (b: Beitrag) => (
     <button
@@ -367,7 +377,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
 
   const renderDateEditor = (b: Beitrag) => {
     if (editingDateItem?.id !== b.id) return null;
-    const { von, bis } = editingDateItem;
+    const { von, bis, wochentage } = editingDateItem;
     return (
       <div className="flex w-full flex-wrap items-center gap-2 border-t border-white/10 pt-3">
         <DateRangePicker
@@ -376,14 +386,19 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
           label="Abspielzeitraum"
           von={von}
           bis={bis}
-          onChange={(next) => setEditingDateItem({ id: b.id, ...next })}
+          onChange={(next) => setEditingDateItem({ id: b.id, wochentage, ...next })}
+          disabled={busy}
+        />
+        <WeekdayPicker
+          value={wochentage}
+          onChange={(next) => setEditingDateItem({ id: b.id, von, bis, wochentage: next })}
           disabled={busy}
         />
         <button
           type="button"
           className={ui.secondary}
           disabled={busy || Boolean(von && bis && bis < von)}
-          onClick={() => void handleSaveBeitragDates(b.id, von || null, bis || null)}
+          onClick={() => void handleSaveBeitragDates(b.id, von || null, bis || null, wochentage)}
         >
           Speichern
         </button>
@@ -624,6 +639,11 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                     Abspielzeitraum: {formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis)}
                                   </span>
                                 )}
+                                {formatAbspielWochentage(beitrag.abspielWochentage) && (
+                                  <span className="text-[11px] text-zinc-400">
+                                    Wochentage: {formatAbspielWochentage(beitrag.abspielWochentage)}
+                                  </span>
+                                )}
                               </span>
                             </button>
                           </li>
@@ -716,8 +736,13 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                             von={eingangDates.von}
                             bis={eingangDates.bis}
                             onChange={({ von, bis }) =>
-                              setEingangDatesDraft({ id: selectedEingang.beitrag.id, von, bis })
+                              setEingangDatesDraft({ ...eingangDates, von, bis })
                             }
+                            disabled={busy}
+                          />
+                          <WeekdayPicker
+                            value={eingangDates.wochentage}
+                            onChange={(wochentage) => setEingangDatesDraft({ ...eingangDates, wochentage })}
                             disabled={busy}
                           />
                           <button
@@ -731,6 +756,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                 selectedEingang.beitrag.id,
                                 eingangDates.von || null,
                                 eingangDates.bis || null,
+                                eingangDates.wochentage,
                               )
                             }
                           >
@@ -975,7 +1001,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                               <button
                                 type="button"
                                 aria-label="Jetzt abspielen"
-                                title={inaktiv ? ABSPIEL_INACTIVE_HINT : 'Jetzt abspielen'}
+                                title={inaktiv ? abspielInactiveHint(beitrag, abspielStatusById.get(beitrag.id)) : 'Jetzt abspielen'}
                                 className={ui.secondary}
                                 disabled={busy || inaktiv}
                                 onClick={() => setPlayTarget(beitrag)}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatAbspielzeitraum } from '@videowand/shared';
+import { formatAbspielWochentage, formatAbspielzeitraum } from '@videowand/shared';
 import type { Beitrag } from '@videowand/shared';
 import {
   Archive,
@@ -26,8 +26,8 @@ import { RenderProgress } from '../RenderProgress';
 import { SortableQueueList } from '../SortableQueueList';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import {
-  ABSPIEL_INACTIVE_HINT,
   abspielBadgeText,
+  abspielInactiveHint,
   deriveDashboardView,
   formatClock,
   inaktivHinweis,
@@ -105,6 +105,7 @@ function PipelineMeta({
   const info = pipelineStatus(beitrag);
   const plan = renderPlanText(beitrag, fenster);
   const zeitraum = formatAbspielzeitraum(beitrag.abspielVon, beitrag.abspielBis);
+  const wochentage = formatAbspielWochentage(beitrag.abspielWochentage);
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -131,13 +132,14 @@ function PipelineMeta({
           </span>
         )}
       </div>
-      {(plan || zeitraum || hinweis || startMs !== undefined) && (
+      {(plan || zeitraum || wochentage || hinweis || startMs !== undefined) && (
         <div className="flex flex-col gap-0.5 text-[12px] text-zinc-400">
           {plan && <span>Render: {plan}</span>}
           {startMs !== undefined && !isLive && (
             <span className="font-mono tabular-nums">frühestens {formatClock(startMs)} Uhr</span>
           )}
           {zeitraum && <span>Abspielzeitraum: {zeitraum}</span>}
+          {wochentage && <span>Wochentage: {wochentage}</span>}
           {hinweis && <span>{hinweis}</span>}
         </div>
       )}
@@ -484,7 +486,11 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                         <button
                           type="button"
                           disabled={controller.busy || view.abspielStatusById.get(b.id) !== 'aktiv'}
-                          title={view.abspielStatusById.get(b.id) !== 'aktiv' ? ABSPIEL_INACTIVE_HINT : undefined}
+                          title={
+                            view.abspielStatusById.get(b.id) !== 'aktiv'
+                              ? abspielInactiveHint(b, view.abspielStatusById.get(b.id))
+                              : undefined
+                          }
                           onClick={() => openConfirm({ kind: 'play', beitrag: b })}
                           className={cn('flex-1', adminMobileUi.btnSecondary)}
                         >
@@ -614,10 +620,11 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
         title="Abspielzeitraum"
         initialVon={dateTarget?.abspielVon ?? ''}
         initialBis={dateTarget?.abspielBis ?? ''}
+        initialWochentage={dateTarget?.abspielWochentage ?? null}
         busy={controller.busy}
-        onSave={async (von, bis) => {
+        onSave={async (von, bis, wochentage) => {
           if (!dateTarget) return;
-          const ok = await controller.handleSaveBeitragDates(dateTarget.id, von, bis);
+          const ok = await controller.handleSaveBeitragDates(dateTarget.id, von, bis, wochentage);
           if (ok) setDateTarget(null);
         }}
       />

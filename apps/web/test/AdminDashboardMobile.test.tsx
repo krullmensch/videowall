@@ -1165,7 +1165,7 @@ describe('useAdminDashboardController (Desktop)', () => {
 
   it('gibt mit ungespeichertem Zeitraum in einem Aufruf frei', async () => {
     const result = await setup();
-    act(() => result.current.setEingangDatesDraft({ id: 'b-in', von: '2027-02-01', bis: '2027-01-01' }));
+    act(() => result.current.setEingangDatesDraft({ id: 'b-in', von: '2027-02-01', bis: '2027-01-01', wochentage: null }));
     let ok = true;
     await act(async () => {
       ok = await result.current.handleApprove('b-in');
@@ -1174,7 +1174,7 @@ describe('useAdminDashboardController (Desktop)', () => {
     expect(result.current.error).toBe('Das Enddatum muss am oder nach dem Anfangsdatum liegen.');
     expect(api.freigeben).not.toHaveBeenCalled();
 
-    act(() => result.current.setEingangDatesDraft({ id: 'b-in', von: '2027-02-01', bis: '' }));
+    act(() => result.current.setEingangDatesDraft({ id: 'b-in', von: '2027-02-01', bis: '', wochentage: null }));
     await act(async () => {
       ok = await result.current.handleApprove('b-in');
     });

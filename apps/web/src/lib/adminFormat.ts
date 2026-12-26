@@ -1,7 +1,10 @@
 import {
+  formatAbspielWochentage,
   formatGermanDate,
+  isScheduledForDate,
   isWithinAbspielzeitraum,
   localIsoDate,
+  nextScheduledDate,
   type AdminCleanupResult,
   type AdminDashboardResponse,
   type ArchivStatus,
@@ -187,24 +190,41 @@ export function formatRelativeHeartbeat(iso: string, nowMs: number = Date.now())
   return `vor ${days} ${days === 1 ? 'Tag' : 'Tagen'}`;
 }
 
-export type AbspielStatus = 'aktiv' | 'geplant' | 'abgelaufen';
+export type AbspielStatus = 'aktiv' | 'geplant' | 'pausiert_wochentag' | 'abgelaufen';
 
-export function abspielStatus(
-  b: Pick<Beitrag, 'abspielVon' | 'abspielBis'>,
-  nowMs: number = Date.now(),
-): AbspielStatus {
+type Abspielplan = Pick<Beitrag, 'abspielVon' | 'abspielBis' | 'abspielWochentage'>;
+
+export function abspielStatus(b: Abspielplan, nowMs: number = Date.now()): AbspielStatus {
   const today = localIsoDate(new Date(nowMs));
-  if (isWithinAbspielzeitraum(b.abspielVon, b.abspielBis, today)) return 'aktiv';
+  if (isScheduledForDate(b.abspielVon, b.abspielBis, b.abspielWochentage, today)) return 'aktiv';
+  if (isWithinAbspielzeitraum(b.abspielVon, b.abspielBis, today)) return 'pausiert_wochentag';
   return b.abspielVon && today < b.abspielVon ? 'geplant' : 'abgelaufen';
 }
 
 export const ABSPIEL_INACTIVE_HINT = 'Beitrag liegt außerhalb seines Abspielzeitraums.';
 
-/** Badge-Text für Beiträge außerhalb ihres Abspielzeitraums, sonst `null`. */
-export function abspielBadgeText(b: Pick<Beitrag, 'abspielVon'>, status: AbspielStatus | undefined): string | null {
+/** Why „Jetzt abspielen“ is disabled for a Beitrag that does not play today. */
+export function abspielInactiveHint(b: Abspielplan, status: AbspielStatus | undefined, nowMs: number = Date.now()): string {
+  if (status !== 'pausiert_wochentag') return ABSPIEL_INACTIVE_HINT;
+  const today = localIsoDate(new Date(nowMs));
+  const next = nextScheduledDate(b.abspielVon, b.abspielBis, b.abspielWochentage, today);
+  const hint = `Heute pausiert: läuft nur ${formatAbspielWochentage(b.abspielWochentage)}.`;
+  return next ? `${hint} Nächster Termin: ${formatGermanDate(next)}.` : hint;
+}
+
+/** Badge-Text für Beiträge, die heute nicht laufen, sonst `null`. */
+export function abspielBadgeText(
+  b: Pick<Beitrag, 'abspielVon' | 'abspielWochentage'>,
+  status: AbspielStatus | undefined,
+): string | null {
   if (status === 'abgelaufen') return 'Zeitraum abgelaufen';
+  if (status === 'pausiert_wochentag') return `Heute pausiert (${formatAbspielWochentage(b.abspielWochentage)})`;
   if (status === 'geplant' && b.abspielVon) return `Startet am ${formatGermanDate(b.abspielVon)}`;
   return null;
+}
+
+export function sameWochentage(a?: readonly number[] | null, b?: readonly number[] | null): boolean {
+  return (a ?? []).join() === (b ?? []).join();
 }
 
 /**
@@ -320,6 +340,7 @@ export function deriveDashboardView(dashboard: AdminDashboardResponse, nowMs: nu
       playbackPercent,
     },
     abspielStatusById,
+    playableItems,
     etaById,
     alsNaechstes,
     allBeitraege,

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { formatAbspielzeitraum } from '@videowand/shared';
+import { formatAbspielWochentage, formatAbspielzeitraum } from '@videowand/shared';
 import type { Beitrag, BeitragDetailResponse } from '@videowand/shared';
 import { Calendar, Check, MailIn, MediaImage, Xmark } from 'iconoir-react';
 import { assetFileUrl, assetVideoPosterUrl } from '../../../api/client';
@@ -195,6 +195,11 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                       Eingereicht am {new Date(b.eingereichtAm ?? b.erstelltAm).toLocaleDateString('de-DE')}
                     </span>
                     {zeitraum && <span className="text-[12px] text-zinc-500">Abspielzeitraum: {zeitraum}</span>}
+                    {formatAbspielWochentage(b.abspielWochentage) && (
+                      <span className="text-[12px] text-zinc-500">
+                        Wochentage: {formatAbspielWochentage(b.abspielWochentage)}
+                      </span>
+                    )}
                   </span>
                 </button>
               </li>
@@ -280,6 +285,11 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
                   {formatAbspielzeitraum(openEntry.beitrag.abspielVon, openEntry.beitrag.abspielBis) ?? 'Unbegrenzt'}
                 </span>
               </div>
+              {formatAbspielWochentage(openEntry.beitrag.abspielWochentage) && (
+                <p className="text-[13px] text-zinc-400">
+                  Wochentage: {formatAbspielWochentage(openEntry.beitrag.abspielWochentage)}
+                </p>
+              )}
               <button
                 type="button"
                 disabled={busy}
@@ -353,18 +363,24 @@ export function AdminMobileEingang({ controller }: AdminMobileEingangProps) {
         title="Abspielzeitraum"
         initialVon={openEntry?.beitrag.abspielVon ?? ''}
         initialBis={openEntry?.beitrag.abspielBis ?? ''}
+        initialWochentage={openEntry?.beitrag.abspielWochentage ?? null}
         busy={busy}
-        onSave={async (von, bis) => {
+        onSave={async (von, bis, wochentage) => {
           if (!openEntry) return;
           const id = openEntry.beitrag.id;
-          const ok = await controller.handleSaveBeitragDates(id, von, bis);
+          const ok = await controller.handleSaveBeitragDates(id, von, bis, wochentage);
           if (!ok) return;
           setDateOpen(false);
           setOpenEntry((cur) =>
             cur && cur.beitrag.id === id
               ? {
                   ...cur,
-                  beitrag: { ...cur.beitrag, abspielVon: von ?? undefined, abspielBis: bis ?? undefined },
+                  beitrag: {
+                    ...cur.beitrag,
+                    abspielVon: von ?? undefined,
+                    abspielBis: bis ?? undefined,
+                    abspielWochentage: wochentage ?? undefined,
+                  },
                 }
               : cur,
           );

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { localIsoDate, validateAbspielzeitraum } from '@videowand/shared';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
+import { WeekdayPicker } from '../WeekdayPicker';
 import { adminMobileUi } from './adminMobileUi';
 
 // ---------------------------------------------------------------------------
@@ -183,30 +184,36 @@ export interface AdminDateRangeSheetProps {
   title?: string;
   initialVon?: string;
   initialBis?: string;
+  initialWochentage?: number[] | null;
   busy?: boolean;
-  onSave: (von: string | null, bis: string | null) => void | Promise<void>;
+  onSave: (von: string | null, bis: string | null, wochentage: number[] | null) => void | Promise<void>;
 }
 
-/** Bottom sheet for the optional Abspielzeitraum (`von` / `bis`), local draft while open. */
+/** Bottom sheet for the optional Abspielzeitraum (`von` / `bis`) and weekdays, local draft while open. */
 export function AdminDateRangeSheet({
   open,
   onOpenChange,
   title = 'Abspielzeitraum',
   initialVon = '',
   initialBis = '',
+  initialWochentage = null,
   busy = false,
   onSave,
 }: AdminDateRangeSheetProps) {
   const [von, setVon] = useState(initialVon);
   const [bis, setBis] = useState(initialBis);
+  const [wochentage, setWochentage] = useState(initialWochentage);
+  // A dashboard reload hands over a new array with the same days; only real changes may reset the draft.
+  const wochentageKey = (initialWochentage ?? []).join();
 
   // Re-initialize the local draft every time the sheet opens.
   useEffect(() => {
     if (open) {
       setVon(initialVon);
       setBis(initialBis);
+      setWochentage(initialWochentage);
     }
-  }, [open, initialVon, initialBis]);
+  }, [open, initialVon, initialBis, wochentageKey]);
 
   const rangeResult = validateAbspielzeitraum(von || null, bis || null);
   const invalid = !rangeResult.valid;
@@ -228,7 +235,7 @@ export function AdminDateRangeSheet({
         <button
           type="button"
           disabled={busy || invalid}
-          onClick={() => void onSave(von || null, bis || null)}
+          onClick={() => void onSave(von || null, bis || null, wochentage)}
           className={cn('min-h-[48px] w-full', adminMobileUi.btnPrimary)}
         >
           Speichern
@@ -246,10 +253,11 @@ export function AdminDateRangeSheet({
           </button>
           <button
             type="button"
-            disabled={von === '' && bis === ''}
+            disabled={von === '' && bis === '' && wochentage === null}
             onClick={() => {
               setVon('');
               setBis('');
+              setWochentage(null);
             }}
             className={cn(chipBase, adminMobileUi.pillInactive, 'disabled:opacity-40 disabled:pointer-events-none')}
           >
@@ -279,6 +287,8 @@ export function AdminDateRangeSheet({
             />
           </label>
         </div>
+
+        <WeekdayPicker value={wochentage} onChange={setWochentage} disabled={busy} />
 
         {invalid && (
           <p role="alert" className="text-[13px] leading-snug text-red-400">
