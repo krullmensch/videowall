@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Eye, Refresh, WarningTriangle } from 'iconoir-react';
+import { WarningTriangle } from 'iconoir-react';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import {
   deriveDashboardView,
@@ -9,7 +9,6 @@ import {
   ndiBadge,
 } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
-import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
 import { LiveWallPreview } from '../LiveWallPreview';
 import { adminMobileUi } from './adminMobileUi';
 
@@ -31,13 +30,11 @@ function StatusPill({ label, dotClass }: { label: string; dotClass: string }) {
 }
 
 /**
- * „Live“ tab: online/NDI state, tappable live preview, current playback plus the
+ * „Live“ tab: online/NDI state, inline live preview, current playback plus the
  * Notfall-Beitrag quick control (calibration lives in „Mehr“ and the global banner).
  */
 export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), HEARTBEAT_TICK_MS);
@@ -68,15 +65,6 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
       null)
     : null;
 
-  const handleRefreshPreview = async () => {
-    setRefreshing(true);
-    try {
-      await controller.handleRefresh();
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
   return (
     <div className="flex flex-col gap-3.5">
       {/* Status */}
@@ -91,19 +79,7 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
         </span>
       </div>
 
-      {/* Live preview — tap to enlarge */}
-      <button
-        type="button"
-        onClick={() => setPreviewOpen(true)}
-        aria-label="Live-Vorschau vergrößern"
-        className="relative block w-full touch-manipulation text-left transition-opacity active:opacity-80"
-      >
-        <LiveWallPreview previewKey={controller.refreshKey} paused={previewOpen} />
-        <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[12px] font-medium text-zinc-200 backdrop-blur-sm">
-          <Eye className="size-3.5" aria-hidden="true" />
-          <span>Vergrößern</span>
-        </span>
-      </button>
+      <LiveWallPreview previewKey={controller.refreshKey} />
 
       {/* Aktuelle Ausspielung */}
       <section aria-labelledby="mobile-live-jetzt" className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
@@ -185,35 +161,6 @@ export function AdminMobileLive({ controller, onOpenMehr }: AdminMobileLiveProps
           </button>
         </div>
       </section>
-
-      {/* Enlarged preview */}
-      <MobileBottomSheet
-        open={previewOpen}
-        onOpenChange={setPreviewOpen}
-        title="Live-Vorschau"
-        subtitle={heartbeat ? `Lebenszeichen: ${heartbeat}` : undefined}
-        maxHeightVh={92}
-      >
-        <div className="flex flex-col gap-3">
-          <LiveWallPreview previewKey={controller.refreshKey} />
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusPill label={online ? 'Online' : 'Offline'} dotClass={online ? 'bg-emerald-400' : 'bg-red-400'} />
-            <StatusPill
-              label={ndi.label}
-              dotClass={ndi.dotClass}
-            />
-          </div>
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={() => void handleRefreshPreview()}
-            className={cn('w-full', adminMobileUi.btnSecondary)}
-          >
-            <Refresh className="size-4" aria-hidden="true" />
-            <span>{refreshing ? 'Wird aktualisiert …' : 'Aktualisieren'}</span>
-          </button>
-        </div>
-      </MobileBottomSheet>
     </div>
   );
 }

@@ -28,7 +28,7 @@ import {
   WarningTriangle,
   Xmark,
 } from 'iconoir-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
@@ -72,6 +72,7 @@ import { RenderFehler } from '../RenderFehler';
 import { TimelineEditor } from '../TimelineEditor';
 import { ActionMenu } from '../ui/ActionMenu';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { showToast } from '../ui/Toaster';
 
 export interface AdminDashboardDesktopProps {
   controller: AdminDashboardController;
@@ -185,6 +186,13 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
   const [confirmCalibrationOpen, setConfirmCalibrationOpen] = useState(false);
   const [confirmSettingsOpen, setConfirmSettingsOpen] = useState(false);
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
+
+  // Erfolgsmeldungen laufen als Toast, der von selbst verschwindet; Fehler bleiben im Banner stehen.
+  useEffect(() => {
+    if (!notice) return;
+    showToast({ id: 'admin-desktop-notice', title: notice, durationMs: 5000 });
+    setNotice(null);
+  }, [notice, setNotice]);
 
   if (!dashboard) return null;
 
@@ -508,18 +516,23 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
       {/* Hauptbereich */}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-black p-4 md:p-6">
         <div className="mx-auto flex max-w-5xl flex-col gap-4">
-          {(error || notice) && (
-            <div className="sticky top-0 z-20 flex flex-col gap-2 bg-black">
-              {error && (
-                <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-300" role="alert">
-                  {error}
-                </div>
-              )}
-              {notice && (
-                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-200" role="status">
-                  {notice}
-                </div>
-              )}
+          {error && (
+            <div className="sticky top-0 z-20 bg-black">
+              <div
+                className="flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-300"
+                role="alert"
+              >
+                <span className="min-w-0 flex-1">{error}</span>
+                <button
+                  type="button"
+                  aria-label="Fehlermeldung schließen"
+                  title="Fehlermeldung schließen"
+                  onClick={() => setError(null)}
+                  className="-m-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-red-300 hover:bg-white/10 hover:text-red-100"
+                >
+                  <Xmark className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           )}
 
