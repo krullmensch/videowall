@@ -11,6 +11,7 @@ import {
 } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
+import { clearToasts } from '../src/components/ui/Toaster';
 import { FakeEventSource } from './fakeEventSource';
 import { keyboardDragDown } from './sortableKeyboard';
 
@@ -177,6 +178,7 @@ function renderAdmin(entry = '/admin') {
 describe('AdminDashboardPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearToasts();
     // clearAllMocks behält unverbrauchte `…Once`-Antworten: Ein Fehlschlag würde sonst den nächsten Test mitreißen.
     vi.mocked(api.getDashboard).mockReset().mockResolvedValue(SAMPLE_DASHBOARD);
     vi.mocked(api.getInstagramOverview).mockResolvedValue(SAMPLE_INSTAGRAM);
@@ -510,7 +512,7 @@ describe('AdminDashboardPage', () => {
     // Der Lade- und der fertige Zustand haben je eine eigene Überschrift: ein früh
     // gefundenes Element kann bis zur Prüfung schon ersetzt sein.
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Instagram Stories' })).toBeInTheDocument());
-    expect(await screen.findByRole('status')).toHaveTextContent('Instagram-Kanal erfolgreich verbunden.');
+    expect(await screen.findByText('Instagram-Kanal erfolgreich verbunden.')).toBeInTheDocument();
     await waitFor(() => expect(api.getInstagramOverview).toHaveBeenCalled());
   });
 
@@ -1087,7 +1089,9 @@ describe('AdminDashboardPage', () => {
     });
     const two = { ...SAMPLE_DASHBOARD, queue: [entry('q1', 'Erster', 0), entry('q2', 'Zweiter', 1)] };
     const order = () =>
-      screen.getAllByRole('button', { name: / verschieben$/ }).map((b) => b.getAttribute('aria-label'));
+      within(screen.getByRole('list', { name: 'Aktive Beiträge in Wiedergabe-Reihenfolge' }))
+        .getAllByRole('button', { name: / verschieben$/ })
+        .map((b) => b.getAttribute('aria-label'));
 
     beforeEach(() => {
       vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });

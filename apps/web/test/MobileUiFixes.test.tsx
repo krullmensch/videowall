@@ -342,13 +342,14 @@ function renderSubmitSheet(overrides: Partial<ComponentProps<typeof MobileSubmit
 }
 
 describe('MobileMediaSheet Hinweise', () => {
-  it('nennt Formate, fehlenden Ton und den Canva-Export und lässt GIFs zu', () => {
+  it('nennt Formate und fehlenden Ton ohne Canva-Hinweis und lässt GIFs zu', () => {
     renderMediaSheet([], makeQueue([]));
     expect(
       screen.getByText(
-        'JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren',
+        'JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand',
       ),
     ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/canva/i);
     expect(document.querySelector('input[type="file"]')).toHaveAttribute(
       'accept',
       'image/jpeg,image/png,image/webp,image/gif,video/*',

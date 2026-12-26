@@ -4,7 +4,10 @@ import {
   DndContext,
   DragOverlay,
   closestCenter,
+  pointerWithin,
+  useDroppable,
   type Announcements,
+  type CollisionDetection,
   type DndContextProps,
   type DragEndEvent,
 } from '@dnd-kit/core';
@@ -17,9 +20,10 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { cn } from '../../lib/ui';
 
-const EASING = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+export const EASING = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 const SLIDE_MS = 220;
-const INSTRUCTIONS = {
+export const DEACTIVATE_DROP_ID = '__deactivate__';
+export const INSTRUCTIONS = {
   draggable:
     'Zum Aufnehmen die Leertaste oder Eingabetaste drücken. Mit den Pfeiltasten verschieben, ' +
     'mit der Leertaste oder Eingabetaste ablegen, mit Escape abbrechen.',
@@ -41,9 +45,38 @@ interface SortableQueueListProps {
   label?: string;
   /** Human-readable name of an item for screen-reader announcements. */
   getLabel: (id: string) => string;
+  /** With `onDeactivateDrop`: a drop zone below the list, shown during pointer drags (keyboard only sorts). */
+  deactivateZoneLabel?: string;
+  onDeactivateDrop?: (id: string) => void;
 }
 
-function SortableItem({
+/** The zone only counts with the pointer on it, so dragging to the last place does not hit it. */
+export const sortableCollision: CollisionDetection = (args) => {
+  if (!args.pointerCoordinates) return closestCenter(args);
+  const zone = pointerWithin(args).find((c) => c.id === DEACTIVATE_DROP_ID);
+  if (zone) return [zone];
+  return closestCenter({
+    ...args,
+    droppableContainers: args.droppableContainers.filter((c) => c.id !== DEACTIVATE_DROP_ID),
+  });
+};
+
+function DeactivateZone({ label }: { label: string }) {
+  const { setNodeRef, isOver } = useDroppable({ id: DEACTIVATE_DROP_ID });
+  return (
+    <div
+      ref={setNodeRef}
+      className={cn(
+        'rounded-2xl border border-dashed border-white/25 px-4 py-4 text-center text-[13px] text-zinc-400',
+        isOver && 'border-amber-300 bg-amber-400/10 text-amber-200',
+      )}
+    >
+      {label}
+    </div>
+  );
+}
+
+export function SortableItem({
   id,
   disabled,
   className,
@@ -91,8 +124,11 @@ export function SortableQueueList({
   itemClassName,
   label,
   getLabel,
+  deactivateZoneLabel,
+  onDeactivateDrop,
 }: SortableQueueListProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [keyboardDrag, setKeyboardDrag] = useState(false);
   const draggingRef = useRef(false);
   const notifyRef = useRef(onDraggingChange);
   notifyRef.current = onDraggingChange;
@@ -114,7 +150,8 @@ export function SortableQueueList({
     onDraggingChange?.(false);
   };
 
-  const position = (id: string | number) => `Position ${ids.indexOf(String(id)) + 1} von ${ids.length}`;
+  const position = (id: string | number) =>
+    id === DEACTIVATE_DROP_ID ? 'Deaktivieren' : `Position ${ids.indexOf(String(id)) + 1} von ${ids.length}`;
   const name = (id: string | number) => getLabel(String(id));
   const announcements: Announcements = {
     onDragStart: ({ active }) => `${name(active.id)} aufgenommen, ${position(active.id)}.`,
@@ -126,6 +163,10 @@ export function SortableQueueList({
   };
 
   const handleEnd = ({ active, over }: DragEndEvent) => {
+    if (over?.id === DEACTIVATE_DROP_ID) {
+      cancel();
+      return onDeactivateDrop?.(String(active.id));
+    }
     const from = ids.indexOf(String(active.id));
     const to = over ? ids.indexOf(String(over.id)) : -1;
     if (from < 0 || to < 0 || from === to) return cancel();
@@ -137,9 +178,10 @@ export function SortableQueueList({
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={closestCenter}
+      collisionDetection={sortableCollision}
       accessibility={{ announcements, screenReaderInstructions: INSTRUCTIONS }}
-      onDragStart={({ active }) => {
+      onDragStart={({ active, activatorEvent }) => {
+        setKeyboardDrag(activatorEvent instanceof KeyboardEvent);
         setDragging(String(active.id));
         onDraggingChange?.(true);
       }}
@@ -155,6 +197,9 @@ export function SortableQueueList({
           ))}
         </ol>
       </SortableContext>
+      {activeId && !keyboardDrag && onDeactivateDrop && deactivateZoneLabel && (
+        <DeactivateZone label={deactivateZoneLabel} />
+      )}
       {createPortal(
         <DragOverlay dropAnimation={{ duration: 200, easing: EASING }}>
           {activeId && (

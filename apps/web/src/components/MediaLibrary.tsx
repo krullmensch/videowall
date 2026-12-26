@@ -332,7 +332,7 @@ export function MediaLibrary({
             Dateien auswählen
           </button>
           <p className="text-[11px] leading-snug text-zinc-500 text-pretty">
-            JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren
+            JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand
           </p>
           <input
             ref={inputRef}

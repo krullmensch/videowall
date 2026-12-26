@@ -106,6 +106,11 @@ describe('useUploadQueue PDF-Vorabprüfung', () => {
     vi.mocked(api.uploadAssetWithTus).mockReset();
   });
 
+  it('empfiehlt den Export als PNG oder MP4, ohne ein Werkzeug zu nennen', () => {
+    expect(PDF_ERROR_MESSAGE).not.toMatch(/canva/i);
+    expect(PDF_ERROR_MESSAGE).toMatch(/Als PNG \(Bild\) oder MP4 \(Video\) exportieren/);
+  });
+
   it('erkennt PDFs an Endung oder MIME-Typ', () => {
     expect(isPdfFile({ name: 'Plakat.PDF', type: '' })).toBe(true);
     expect(isPdfFile({ name: 'plakat', type: 'application/pdf' })).toBe(true);

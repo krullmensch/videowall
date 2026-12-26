@@ -6,8 +6,8 @@ import {
   ArrowDown,
   ArrowUp,
   Calendar,
-  Drag,
   FastArrowUp,
+  Menu,
   MoreHoriz,
   NavArrowRight,
   Pause,
@@ -195,6 +195,8 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
 
   const view = deriveDashboardView(dashboard);
   const queueItems = view.queueItems;
+  /** Dropped onto the zone in sort mode; takes effect with „Fertig“. */
+  const stagedCount = initialOrderRef.current.filter((id) => !draftOrder.includes(id)).length;
   const notfallId = dashboard.einstellungen.notfallBeitragId;
 
   /** Drops an older error first, so the sheet does not open with a stale message. */
@@ -328,6 +330,8 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
             sensors={sortSensors}
             isDisabled={() => controller.busy}
             onReorder={setDraftOrder}
+            deactivateZoneLabel="Hier ablegen zum Deaktivieren"
+            onDeactivateDrop={(id) => setDraftOrder((cur) => cur.filter((x) => x !== id))}
             label="Aktive Beiträge in Wiedergabe-Reihenfolge"
             getLabel={(id) => queueItems.find((q) => q.beitrag.id === id)?.beitrag.titel ?? 'Beitrag'}
             className="flex flex-col gap-2.5"
@@ -344,7 +348,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       aria-label={`${b.titel} verschieben`}
                       className="flex size-11 min-h-[44px] min-w-[44px] shrink-0 cursor-grab touch-none select-none items-center justify-center rounded-lg text-zinc-500 active:cursor-grabbing active:bg-white/[0.06] [-webkit-touch-callout:none]"
                     >
-                      <Drag className="size-5" aria-hidden="true" />
+                      <Menu className="size-5" aria-hidden="true" />
                     </button>
                     <span className="w-7 shrink-0 font-mono text-[13px] font-semibold tabular-nums text-zinc-400">
                       {index + 1}.
@@ -396,6 +400,11 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
           />
 
           <div className="sticky bottom-0 z-10 mt-1 border-t border-white/10 bg-[#09090b]/95 px-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-sm">
+            {stagedCount > 0 && (
+              <p className="mb-2 text-center text-[12px] text-amber-200" role="status">
+                {stagedCount === 1 ? '1 Beitrag wird' : `${stagedCount} Beiträge werden`} mit „Fertig“ deaktiviert.
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
