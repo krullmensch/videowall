@@ -165,6 +165,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
     handlePlayNow,
     handleSofortRendern,
     handleRemoveFromQueue,
+    handleDragDeactivate,
+    handleActivateAt,
     handleAddToQueue,
     handleArchive,
     handleDeleteBeitrag,
@@ -896,8 +898,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                   isDisabled={(id) => busy || editingDateItem?.id === id}
                   sensors={queueSensors}
                   onReorderActive={(ids) => void handleReorderIds(ids)}
-                  onDeactivate={(id) => void handleRemoveFromQueue(id)}
-                  onActivateAt={(_, orderedIds) => void handleReorderIds(orderedIds)}
+                  onDeactivate={(id) => void handleDragDeactivate(id)}
+                  onActivateAt={(id, orderedIds) => void handleActivateAt(id, orderedIds)}
                   onDraggingChange={setQueueDragging}
                   getLabel={(id) =>
                     dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag.titel ??
@@ -912,6 +914,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                     </p>
                   }
                   itemClassName={cn(ui.card, 'flex flex-wrap items-center justify-between gap-3')}
+                  inactiveItemClassName="bg-[#09090b]"
                   renderActiveItem={(id, index, handle, lifted) => {
                     const beitrag = dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag;
                     if (!beitrag) return null;

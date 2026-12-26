@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { KeyboardSensor, useSensor, useSensors, type CollisionDetection, type DndContextProps } from '@dnd-kit/core';
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { type AdminDashboardResponse, type Beitrag } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
@@ -13,7 +14,7 @@ import {
   queueCollision,
   resolveQueueDrop,
 } from '../src/components/admin/AdminQueueDndBoard';
-import { DEACTIVATE_DROP_ID, sortableCollision } from '../src/components/admin/SortableQueueList';
+import { DEACTIVATE_DROP_ID, SortableQueueList, sortableCollision } from '../src/components/admin/SortableQueueList';
 import { clearToasts } from '../src/components/ui/Toaster';
 import { MOBILE_MEDIA_QUERY } from '../src/hooks/useIsMobile';
 import { FakeEventSource } from './fakeEventSource';
@@ -80,6 +81,46 @@ function collisionArgs(
     droppableContainers: Object.keys(boxes).map((id) => ({ id })),
     droppableRects: new Map(Object.entries(boxes).map(([id, box]) => [id, rect(box)])),
   } as never;
+}
+
+const useKeyboardSensors = () =>
+  renderHook(() => useSensors(useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }))).result
+    .current;
+
+/** Stacks the board for the keyboard sensor: „Aktiv“ with its rows, the drop targets below. */
+function mockLayout(liftedTop: number) {
+  return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const row = this.closest('li');
+    const index = row ? Array.from(row.parentElement!.children).indexOf(row) : 0;
+    const inactive = this.closest('[aria-labelledby="grp-inaktiv"]') !== null;
+    let top = 40 + index * 100;
+    let height = 90;
+    if (this.getAttribute('aria-labelledby') === 'grp-aktiv') [top, height] = [0, 250];
+    else if (this.getAttribute('aria-labelledby') === 'grp-inaktiv') [top, height] = [270, 200];
+    else if (row && inactive) top += 270;
+    else if (!row) top = 260; // the mobile zone below its list
+    // The lifted copy starts where the picked-up row is.
+    if (this.closest('[data-testid="queue-drag-overlay"]')) [top, height] = [liftedTop, 90];
+    return { x: 0, y: top, top, left: 0, width: 300, height, right: 300, bottom: top + height } as DOMRect;
+  });
+}
+
+/** Picks a handle up with the keyboard, presses one arrow and drops. */
+async function keyboardMove(handle: HTMLElement, arrow: 'ArrowUp' | 'ArrowDown') {
+  const row = handle.closest('li')!;
+  const rect = mockLayout(40 + Array.from(row.parentElement!.children).indexOf(row) * 100);
+  const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  try {
+    handle.focus();
+    fireEvent.keyDown(handle, { code: 'Space' });
+    await settle();
+    fireEvent.keyDown(document, { code: arrow });
+    await settle();
+    fireEvent.keyDown(document, { code: 'Space' });
+    await settle();
+  } finally {
+    rect.mockRestore();
+  }
 }
 
 const activeIds = ['a', 'b', 'c'];
@@ -208,15 +249,83 @@ describe('AdminQueueDndBoard', () => {
 
   it('gibt unfertigen Beiträgen keinen Griff', () => {
     render(<AdminQueueDndBoard {...props()} inactiveIds={['fertig', 'unfertig']} />);
-    expect(screen.getByRole('button', { name: 'fertig verschieben' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'unfertig verschieben' })).toBeNull();
+    expect(screen.getByText('fertig verschieben', { selector: 'button' })).toBeInTheDocument();
+    expect(screen.queryByText('unfertig verschieben', { selector: 'button' })).toBeNull();
+  });
+
+  describe('Ziehen per Tastatur sortiert nur', () => {
+    const renderKeyboardBoard = (inactive: string[]) => {
+      const p = props();
+      render(
+        <AdminQueueDndBoard
+          {...p}
+          sensors={useKeyboardSensors()}
+          inactiveIds={inactive}
+          renderActiveItem={(id, _, handle) => (
+            <button type="button" {...handle}>
+              {id} verschieben
+            </button>
+          )}
+        />,
+      );
+      return p;
+    };
+
+    it.each([[['x']], [[] as string[]]])(
+      'deaktiviert nicht, wenn man von der letzten Zeile nach unten drückt (Inaktiv: %j)',
+      async (inactive) => {
+        const p = renderKeyboardBoard(inactive);
+        await keyboardMove(screen.getByRole('button', { name: 'b verschieben' }), 'ArrowDown');
+        // Der Zug hat stattgefunden, er blieb nur folgenlos.
+        expect(p.onDraggingChange.mock.calls).toEqual([[true], [false]]);
+        expect(p.onDeactivate).not.toHaveBeenCalled();
+        expect(p.onReorderActive).not.toHaveBeenCalled();
+        expect(screen.queryByText('Hier ablegen zum Deaktivieren')).toBeNull();
+      },
+    );
+
+    it('verschiebt die erste Zeile nicht nach oben aus der Liste', async () => {
+      const p = renderKeyboardBoard(['x']);
+      await keyboardMove(screen.getByRole('button', { name: 'a verschieben' }), 'ArrowUp');
+      expect(document.body).not.toHaveTextContent('a ist jetzt auf Aktiv.');
+      expect(p.onDraggingChange.mock.calls).toEqual([[true], [false]]);
+    });
+
+    it('sortiert weiterhin', async () => {
+      const p = renderKeyboardBoard(['x']);
+      await keyboardMove(screen.getByRole('button', { name: 'a verschieben' }), 'ArrowDown');
+      expect(p.onReorderActive).toHaveBeenCalledWith(['b', 'a']);
+    });
+
+    it('bietet im mobilen Sortiermodus keine Ablagefläche an', async () => {
+      const onDeactivateDrop = vi.fn();
+      render(
+        <SortableQueueList
+          ids={['a', 'b']}
+          sensors={useKeyboardSensors()}
+          onReorder={vi.fn()}
+          itemClassName=""
+          getLabel={(id) => id}
+          deactivateZoneLabel="Hier ablegen zum Deaktivieren"
+          onDeactivateDrop={onDeactivateDrop}
+          renderItem={(id, _, handle) => (
+            <button type="button" {...handle}>
+              {id} verschieben
+            </button>
+          )}
+        />,
+      );
+      await keyboardMove(screen.getByRole('button', { name: 'b verschieben' }), 'ArrowDown');
+      expect(onDeactivateDrop).not.toHaveBeenCalled();
+    });
   });
 
   it('nimmt den Griff unter „Inaktiv“ aus der Tastaturbedienung (dort bleibt „Aktivieren“)', async () => {
     const p = props();
-    const sensors = renderHook(() => useSensors(useSensor(KeyboardSensor))).result.current;
-    render(<AdminQueueDndBoard {...p} sensors={sensors} inactiveIds={['x']} />);
-    const handle = screen.getByRole('button', { name: 'x verschieben' });
+    render(<AdminQueueDndBoard {...p} sensors={useKeyboardSensors()} inactiveIds={['x']} />);
+    expect(screen.queryByRole('button', { name: 'x verschieben' })).toBeNull();
+    const handle = screen.getByText('x verschieben', { selector: 'button' });
+    expect(handle).toHaveAttribute('aria-hidden', 'true');
     expect(handle).toHaveAttribute('tabindex', '-1');
     fireEvent.keyDown(handle, { code: 'Space' });
     fireEvent.keyDown(handle, { code: 'Enter' });
@@ -337,8 +446,8 @@ describe('Admin: Ziehen zwischen „Aktiv“ und „Inaktiv“', () => {
 
   it('startet für unfertige Beiträge kein Ziehen und speichert nichts', async () => {
     renderAdmin();
-    await screen.findByRole('button', { name: 'Fertiger verschieben' });
-    expect(screen.queryByRole('button', { name: 'Wartender verschieben' })).toBeNull();
+    await screen.findByLabelText('Fertiger verschieben');
+    expect(screen.queryByLabelText('Wartender verschieben')).toBeNull();
     // Selbst ein erzwungenes Ablegen bleibt folgenlos.
     await drag('b-wait', AKTIV_DROP_ID);
     expect(api.putQueue).not.toHaveBeenCalled();
@@ -349,7 +458,7 @@ describe('Admin: Ziehen zwischen „Aktiv“ und „Inaktiv“', () => {
     let finish!: () => void;
     vi.mocked(api.putQueue).mockImplementation(() => new Promise<object>((done) => (finish = () => done({}))));
     renderAdmin();
-    await screen.findByRole('button', { name: 'Fertiger verschieben' });
+    await screen.findByLabelText('Fertiger verschieben');
 
     await drag('b-ok', 'b-q2');
 
@@ -358,6 +467,44 @@ describe('Admin: Ziehen zwischen „Aktiv“ und „Inaktiv“', () => {
     // Schon während des Speicherns steht der Beitrag an seinem neuen Platz.
     expect(titles(aktiv())).toEqual(['Erster', 'Fertiger', 'Zweiter']);
     await act(async () => finish());
+    expect(await screen.findByText('„Fertiger“ aktiviert.')).toBeInTheDocument();
+    expect(screen.queryByText('Reihenfolge gespeichert.')).toBeNull();
+  });
+
+  it('nimmt einen per Ziehen deaktivierten Beitrag sofort aus „Aktiv“', async () => {
+    let finish!: () => void;
+    vi.mocked(api.removeFromQueue).mockImplementation(() => new Promise<object>((done) => (finish = () => done({}))));
+    renderAdmin();
+    await screen.findByRole('button', { name: 'Erster verschieben' });
+
+    // Der Server meldet noch den alten Stand, bis das Deaktivieren durch ist.
+    await drag('b-q1', INAKTIV_DROP_ID);
+
+    expect(titles(aktiv())).toEqual(['Zweiter']);
+    expect(within(screen.getByRole('list', { name: 'Inaktive Beiträge' })).getByText('Erster')).toBeInTheDocument();
+    vi.mocked(api.getDashboard).mockResolvedValue(dashboardWith([q2], [q1, ready, pending]));
+    await act(async () => finish());
+    expect(await screen.findByText('„Erster“ deaktiviert.')).toBeInTheDocument();
+    expect(titles(aktiv())).toEqual(['Zweiter']);
+  });
+
+  it('stellt „Aktiv“ wieder her, wenn das Deaktivieren scheitert', async () => {
+    vi.mocked(api.removeFromQueue).mockRejectedValue(new api.ApiError(500, 'Ging schief.'));
+    renderAdmin();
+    await screen.findByRole('button', { name: 'Erster verschieben' });
+
+    await drag('b-q1', INAKTIV_DROP_ID);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ging schief.');
+    expect(titles(aktiv())).toEqual(['Erster', 'Zweiter']);
+  });
+
+  it('lässt inaktive Zeilen dunkler als aktive', async () => {
+    renderAdmin();
+    const row = (await screen.findByText('Fertiger')).closest('li')!;
+    expect(row).toHaveClass('bg-[#09090b]');
+    expect(row).not.toHaveClass('bg-[#111114]');
+    expect(screen.getByText('Erster', { selector: 'li strong' }).closest('li')).toHaveClass('bg-[#111114]');
   });
 
   describe('mobiler Sortiermodus', () => {

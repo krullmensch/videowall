@@ -45,7 +45,7 @@ interface SortableQueueListProps {
   label?: string;
   /** Human-readable name of an item for screen-reader announcements. */
   getLabel: (id: string) => string;
-  /** With `onDeactivateDrop`: a drop zone below the list, shown while dragging. */
+  /** With `onDeactivateDrop`: a drop zone below the list, shown during pointer drags (keyboard only sorts). */
   deactivateZoneLabel?: string;
   onDeactivateDrop?: (id: string) => void;
 }
@@ -128,6 +128,7 @@ export function SortableQueueList({
   onDeactivateDrop,
 }: SortableQueueListProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [keyboardDrag, setKeyboardDrag] = useState(false);
   const draggingRef = useRef(false);
   const notifyRef = useRef(onDraggingChange);
   notifyRef.current = onDraggingChange;
@@ -179,7 +180,8 @@ export function SortableQueueList({
       sensors={sensors}
       collisionDetection={sortableCollision}
       accessibility={{ announcements, screenReaderInstructions: INSTRUCTIONS }}
-      onDragStart={({ active }) => {
+      onDragStart={({ active, activatorEvent }) => {
+        setKeyboardDrag(activatorEvent instanceof KeyboardEvent);
         setDragging(String(active.id));
         onDraggingChange?.(true);
       }}
@@ -195,7 +197,9 @@ export function SortableQueueList({
           ))}
         </ol>
       </SortableContext>
-      {activeId && onDeactivateDrop && deactivateZoneLabel && <DeactivateZone label={deactivateZoneLabel} />}
+      {activeId && !keyboardDrag && onDeactivateDrop && deactivateZoneLabel && (
+        <DeactivateZone label={deactivateZoneLabel} />
+      )}
       {createPortal(
         <DragOverlay dropAnimation={{ duration: 200, easing: EASING }}>
           {activeId && (

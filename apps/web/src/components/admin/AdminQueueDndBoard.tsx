@@ -60,18 +60,15 @@ export function resolveQueueDrop({
 
 /**
  * Pointer: only what is under it counts, so a drop outside both groups does nothing; a row wins over its
- * group. Keyboard (no pointer): the closest target, but none for a row from „Inaktiv“ — it has no droppable
- * of its own, so the arrow keys could not move it and the closest target would be an arbitrary one.
+ * group. Keyboard (no pointer): the closest target (the groups are switched off then, so it only sorts),
+ * but none for a row from „Inaktiv“ — it has no droppable of its own, so the arrow keys could not move it
+ * and the closest target would be an arbitrary one.
  */
 export function queueCollision(source: Source | null, activeIds: string[]): CollisionDetection {
   return (args) => {
     const pointer = args.pointerCoordinates;
     if (!pointer) {
-      if (source === 'inaktiv') return [];
-      const droppableContainers = args.droppableContainers.filter(
-        (c) => source !== 'aktiv' || c.id !== AKTIV_DROP_ID,
-      );
-      return closestCorners({ ...args, droppableContainers });
+      return source === 'inaktiv' ? [] : closestCorners(args);
     }
     const within = pointerWithin(args);
     const row = within.find((c) => activeIds.includes(String(c.id)));
@@ -111,6 +108,8 @@ interface AdminQueueDndBoardProps {
   inactiveHeading: ReactNode;
   activeEmpty: ReactNode;
   itemClassName: string;
+  /** Added to the rows under „Inaktiv“. */
+  inactiveItemClassName?: string;
   renderActiveItem: (id: string, index: number, handle: DragHandleProps, lifted: boolean) => ReactNode;
   /** `handle` is null for a Beitrag that may not be activated. */
   renderInactiveItem: (id: string, handle: DragHandleProps | null, lifted: boolean) => ReactNode;
@@ -139,7 +138,7 @@ function InactiveItem({
       {/* Pointer only; with the keyboard a Beitrag is activated through „Aktivieren“. */}
       {children(
         draggable
-          ? { ...listeners, onKeyDown: undefined, tabIndex: -1, ref: setActivatorNodeRef }
+          ? { ...listeners, onKeyDown: undefined, tabIndex: -1, 'aria-hidden': true, ref: setActivatorNodeRef }
           : null,
       )}
     </li>
@@ -148,18 +147,20 @@ function InactiveItem({
 
 function DropGroup({
   id,
+  disabled,
   highlight,
   labelledBy,
   className,
   children,
 }: {
   id: string;
+  disabled: boolean;
   highlight: boolean;
   labelledBy: string;
   className: string;
   children: ReactNode;
 }) {
-  const { setNodeRef } = useDroppable({ id });
+  const { setNodeRef } = useDroppable({ id, disabled });
   return (
     <div
       ref={setNodeRef}
@@ -187,11 +188,13 @@ export function AdminQueueDndBoard({
   inactiveHeading,
   activeEmpty,
   itemClassName,
+  inactiveItemClassName,
   renderActiveItem,
   renderInactiveItem,
   getLabel,
 }: AdminQueueDndBoardProps) {
-  const [drag, setDrag] = useState<{ id: string; source: Source } | null>(null);
+  /** `keyboard` drags only sort; „Deaktivieren“ and „Aktivieren“ are the keyboard routes across. */
+  const [drag, setDrag] = useState<{ id: string; source: Source; keyboard: boolean } | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const draggingRef = useRef(false);
   const notifyRef = useRef(onDraggingChange);
@@ -258,10 +261,14 @@ export function AdminQueueDndBoard({
       sensors={sensors}
       collisionDetection={queueCollision(drag?.source ?? null, activeIds)}
       accessibility={{ announcements, screenReaderInstructions: INSTRUCTIONS }}
-      onDragStart={({ active }) => {
+      onDragStart={({ active, activatorEvent }) => {
         const id = String(active.id);
         draggingRef.current = true;
-        setDrag({ id, source: activeIds.includes(id) ? 'aktiv' : 'inaktiv' });
+        setDrag({
+          id,
+          source: activeIds.includes(id) ? 'aktiv' : 'inaktiv',
+          keyboard: activatorEvent instanceof KeyboardEvent,
+        });
         onDraggingChange?.(true);
       }}
       onDragOver={({ over }) => setOverId(over ? String(over.id) : null)}
@@ -270,6 +277,7 @@ export function AdminQueueDndBoard({
     >
       <DropGroup
         id={AKTIV_DROP_ID}
+        disabled={drag?.keyboard ?? false}
         highlight={overActive}
         labelledBy="grp-aktiv"
         className="flex flex-col gap-3 rounded-xl border border-emerald-400/30 bg-emerald-400/[0.06] p-3"
@@ -296,9 +304,10 @@ export function AdminQueueDndBoard({
         </SortableContext>
       </DropGroup>
 
-      {(inactiveIds.length > 0 || drag?.source === 'aktiv') && (
+      {(inactiveIds.length > 0 || (drag?.source === 'aktiv' && !drag.keyboard)) && (
         <DropGroup
           id={INAKTIV_DROP_ID}
+          disabled={drag?.keyboard ?? false}
           highlight={overInactive}
           labelledBy="grp-inaktiv"
           className="mt-2 flex flex-col gap-3 rounded-xl border border-dashed border-white/15 p-3"
@@ -316,7 +325,7 @@ export function AdminQueueDndBoard({
                   id={id}
                   draggable={canActivate(id)}
                   disabled={isDisabled?.(id) ?? false}
-                  className={itemClassName}
+                  className={cn(itemClassName, inactiveItemClassName)}
                 >
                   {(handle) => renderInactiveItem(id, handle, false)}
                 </InactiveItem>

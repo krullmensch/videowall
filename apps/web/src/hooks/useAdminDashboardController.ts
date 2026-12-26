@@ -388,17 +388,14 @@ export function useAdminDashboardController() {
     setReorderingActive(dragging);
   };
 
-  /** Sortiert die aktiven Beiträge sofort um und speichert in EINEM `putQueue`; bei Fehler zurück. */
-  /** `knownIds`: Stand, auf dem die neue Reihenfolge beruht (Standard: die geladene Reihenfolge). */
-  const handleReorderIds = async (orderedIds: string[], knownIds?: string[]): Promise<boolean> => {
+  /** Zeigt `next` sofort als „Aktiv“, speichert mit `save` und rollt bei einem Fehler zurück. */
+  const saveQueueOptimistically = async (
+    next: AdminDashboardResponse['queue'],
+    save: () => Promise<unknown>,
+    okMessage: string,
+  ): Promise<boolean> => {
     if (!dashboard) return false;
     const previous = dashboard.queue;
-    // Aus `renderListe` kommt, wer gerade erst aktiviert wird; so steht er schon beim Speichern am Platz.
-    const byId = new Map([
-      ...dashboard.renderListe.map((beitrag) => [beitrag.id, beitrag] as const),
-      ...previous.map((q) => [q.beitrag.id, q.beitrag] as const),
-    ]);
-    const next = orderedIds.flatMap((id) => byId.get(id) ?? []).map((beitrag, position) => ({ position, beitrag }));
     setReorderingActive(true);
     epochRef.current += 1;
     setDashboard((cur) => (cur ? { ...cur, queue: next } : cur));
@@ -407,11 +404,11 @@ export function useAdminDashboardController() {
     setNotice(null);
     let ok = false;
     try {
-      await putQueue(orderedIds, knownIds ?? previous.map((q) => q.beitrag.id));
+      await save();
       // Der folgende Abruf deckt alles bis hierher Vorgemerkte ab.
       pendingReloadRef.current = false;
       await loadDashboard({ silent: true });
-      setNotice('Reihenfolge gespeichert.');
+      setNotice(okMessage);
       ok = true;
     } catch (err) {
       epochRef.current += 1;
@@ -424,6 +421,32 @@ export function useAdminDashboardController() {
     }
     return ok;
   };
+
+  /** Sortiert die aktiven Beiträge sofort um und speichert in EINEM `putQueue`; bei Fehler zurück. */
+  /** `knownIds`: Stand, auf dem die neue Reihenfolge beruht (Standard: die geladene Reihenfolge). */
+  const handleReorderIds = async (
+    orderedIds: string[],
+    knownIds?: string[],
+    okMessage = 'Reihenfolge gespeichert.',
+  ): Promise<boolean> => {
+    if (!dashboard) return false;
+    const previous = dashboard.queue;
+    // Aus `renderListe` kommt, wer gerade erst aktiviert wird; so steht er schon beim Speichern am Platz.
+    const byId = new Map([
+      ...dashboard.renderListe.map((beitrag) => [beitrag.id, beitrag] as const),
+      ...previous.map((q) => [q.beitrag.id, q.beitrag] as const),
+    ]);
+    const next = orderedIds.flatMap((id) => byId.get(id) ?? []).map((beitrag, position) => ({ position, beitrag }));
+    return saveQueueOptimistically(
+      next,
+      () => putQueue(orderedIds, knownIds ?? previous.map((q) => q.beitrag.id)),
+      okMessage,
+    );
+  };
+
+  /** Aktivieren durch Ziehen: `orderedIds` ist die neue Reihenfolge samt `id`. */
+  const handleActivateAt = (id: string, orderedIds: string[]) =>
+    handleReorderIds(orderedIds, undefined, `„${titleOf(id)}“ aktiviert.`);
 
   const handleReorder = async (fromIdx: number, toIdx: number): Promise<boolean> => {
     if (!dashboard || fromIdx === toIdx || toIdx < 0 || toIdx >= dashboard.queue.length) return false;
@@ -571,13 +594,17 @@ export function useAdminDashboardController() {
     runAction(() => playNow(id), `„${titleOf(id)}“ wird sofort abgespielt.`);
   const handleSofortRendern = (id: string) =>
     runAction(() => sofortRendern(id), `„${titleOf(id)}“ für sofortiges Rendern vorgemerkt.`);
-  const handleRemoveFromQueue = (id: string) => {
+  const deactivatedMessage = (id: string) => {
     const fertig = dashboard?.queue.find((q) => q.beitrag.id === id)?.beitrag.renderStatus === 'fertig';
     // Nach jedem Rendern nimmt der Server den Beitrag von selbst wieder auf.
-    return runAction(
-      () => removeFromQueue(id),
-      `„${titleOf(id)}“ deaktiviert.${fertig ? '' : ' Nach dem Rendern wird er automatisch wieder aktiv.'}`,
-    );
+    return `„${titleOf(id)}“ deaktiviert.${fertig ? '' : ' Nach dem Rendern wird er automatisch wieder aktiv.'}`;
+  };
+  const handleRemoveFromQueue = (id: string) => runAction(() => removeFromQueue(id), deactivatedMessage(id));
+  /** Deaktivieren durch Ziehen: nimmt die Zeile sofort heraus, damit sie nicht zurückspringt. */
+  const handleDragDeactivate = async (id: string): Promise<boolean> => {
+    if (!dashboard) return false;
+    const next = dashboard.queue.filter((q) => q.beitrag.id !== id).map((q, position) => ({ ...q, position }));
+    return saveQueueOptimistically(next, () => removeFromQueue(id), deactivatedMessage(id));
   };
   const handleAddToQueue = (id: string) => {
     const currentIds = dashboard?.queue.map((q) => q.beitrag.id) ?? [];
@@ -732,6 +759,8 @@ export function useAdminDashboardController() {
     handlePlayNow,
     handleSofortRendern,
     handleRemoveFromQueue,
+    handleDragDeactivate,
+    handleActivateAt,
     handleAddToQueue,
     handleArchive,
     handleDeleteBeitrag,
