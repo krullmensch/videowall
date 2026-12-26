@@ -60,12 +60,14 @@ export function resolveQueueDrop({
 
 /**
  * Pointer: only what is under it counts, so a drop outside both groups does nothing; a row wins over its
- * group. Keyboard (no pointer): the closest target.
+ * group. Keyboard (no pointer): the closest target, but none for a row from „Inaktiv“ — it has no droppable
+ * of its own, so the arrow keys could not move it and the closest target would be an arbitrary one.
  */
 export function queueCollision(source: Source | null, activeIds: string[]): CollisionDetection {
   return (args) => {
     const pointer = args.pointerCoordinates;
     if (!pointer) {
+      if (source === 'inaktiv') return [];
       const droppableContainers = args.droppableContainers.filter(
         (c) => source !== 'aktiv' || c.id !== AKTIV_DROP_ID,
       );
@@ -128,13 +130,18 @@ function InactiveItem({
   className: string;
   children: (handle: DragHandleProps | null) => ReactNode;
 }) {
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
+  const { listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
     id,
     disabled: !draggable || disabled,
   });
   return (
     <li ref={setNodeRef} className={cn(className, isDragging && 'border-dashed border-white/25 opacity-30')}>
-      {children(draggable ? { ...attributes, ...listeners, ref: setActivatorNodeRef } : null)}
+      {/* Pointer only; with the keyboard a Beitrag is activated through „Aktivieren“. */}
+      {children(
+        draggable
+          ? { ...listeners, onKeyDown: undefined, tabIndex: -1, ref: setActivatorNodeRef }
+          : null,
+      )}
     </li>
   );
 }

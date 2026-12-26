@@ -1,8 +1,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import type { CollisionDetection, DndContextProps } from '@dnd-kit/core';
+import { KeyboardSensor, useSensor, useSensors, type CollisionDetection, type DndContextProps } from '@dnd-kit/core';
 import { type AdminDashboardResponse, type Beitrag } from '@videowand/shared';
 import * as api from '../src/api/client';
 import { App } from '../src/App';
@@ -153,6 +153,11 @@ describe('queueCollision', () => {
   it('nimmt mit der Tastatur das nächstgelegene Ziel', () => {
     expect(hit('aktiv', null, 140)).toBe('b');
   });
+
+  it('aktiviert nicht per Tastatur: ohne Zeiger trifft ein Beitrag aus „Inaktiv“ nichts', () => {
+    const tall: Record<string, [number, number]> = { ...boxes, [INAKTIV_DROP_ID]: [270, 500] };
+    expect(queueCollision('inaktiv', ['a', 'b'])(collisionArgs(tall, null, [315, 80]))).toEqual([]);
+  });
 });
 
 describe('sortableCollision (Sortiermodus)', () => {
@@ -205,6 +210,17 @@ describe('AdminQueueDndBoard', () => {
     render(<AdminQueueDndBoard {...props()} inactiveIds={['fertig', 'unfertig']} />);
     expect(screen.getByRole('button', { name: 'fertig verschieben' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'unfertig verschieben' })).toBeNull();
+  });
+
+  it('nimmt den Griff unter „Inaktiv“ aus der Tastaturbedienung (dort bleibt „Aktivieren“)', async () => {
+    const p = props();
+    const sensors = renderHook(() => useSensors(useSensor(KeyboardSensor))).result.current;
+    render(<AdminQueueDndBoard {...p} sensors={sensors} inactiveIds={['x']} />);
+    const handle = screen.getByRole('button', { name: 'x verschieben' });
+    expect(handle).toHaveAttribute('tabindex', '-1');
+    fireEvent.keyDown(handle, { code: 'Space' });
+    fireEvent.keyDown(handle, { code: 'Enter' });
+    expect(p.onDraggingChange).not.toHaveBeenCalled();
   });
 
   it('lässt das Nachladen gesperrt, bis Sortieren oder Aktivieren gespeichert ist', async () => {
