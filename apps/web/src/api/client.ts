@@ -14,6 +14,7 @@ import type {
   CreateInstagramChannelRequest,
   Einstellungen,
   InstagramChannel,
+  InstagramSessionResponse,
   InstagramSettings,
   InstagramStory,
   PublicEinstellungenResponse,
@@ -21,6 +22,7 @@ import type {
   UpdateEinstellungenRequest,
   UpdateInstagramChannelRequest,
   UpdateInstagramSettingsRequest,
+  SaveInstagramSessionRequest,
 } from '@videowand/shared';
 import { TUTORIAL_DEMO_POSTER_URL, TUTORIAL_DEMO_VIDEO_URL, isTutorialDemoAsset } from '../tutorial/demoIds';
 
@@ -208,6 +210,8 @@ export interface InstagramSyncChannelResult {
   channelId: string;
   status: 'synced' | 'failed' | 'skipped';
   skippedReason?: string;
+  /** Dummy-Account-Modus: Der Fehler betrifft die gemeinsame Session, nicht nur diesen Kanal. */
+  sessionFailure?: string;
   newStories: number;
   expiredStories: number;
   error?: string;
@@ -237,6 +241,12 @@ export const syncInstagramNow = () =>
   request<InstagramSyncResult>('POST', '/api/admin/instagram/sync');
 export const updateInstagramSettings = (body: UpdateInstagramSettingsRequest) =>
   request<{ settings: InstagramSettings }>('PATCH', '/api/admin/instagram/settings', body);
+export const saveInstagramSession = (cookie: string) =>
+  request<InstagramSessionResponse>('PUT', '/api/admin/instagram/session', { cookie } satisfies SaveInstagramSessionRequest);
+export const testInstagramSession = () =>
+  request<InstagramSessionResponse>('POST', '/api/admin/instagram/session/test');
+export const deleteInstagramSession = () =>
+  request<InstagramSessionResponse>('DELETE', '/api/admin/instagram/session');
 export const blockInstagramStory = (id: string) =>
   request<{ story: InstagramStory }>('POST', `/api/admin/instagram/stories/${enc(id)}/block`);
 export const unblockInstagramStory = (id: string) =>
