@@ -30,15 +30,18 @@ import { instagramOAuthStartUrl, instagramStoryPreviewUrl } from '../../../api/c
 import {
   SETTING_RANGES,
   ZOOM_ERROR,
+  canSyncInstagram,
   connectionBadge,
   formatRemaining,
   mediaLabel,
+  pendingActionTexts,
   useInstagramStoriesController,
 } from '../../../hooks/useInstagramStoriesController';
 import type { AdminDashboardController } from '../../../hooks/useAdminDashboardController';
 import { formatTime } from '../../../lib/adminFormat';
 import { cn } from '../../../lib/ui';
 import { MobileBottomSheet } from '../../mobile/MobileBottomSheet';
+import { InstagramModeSwitch, InstagramSessionPanel } from '../../InstagramSessionPanel';
 import { RenderFehler } from '../../RenderFehler';
 import { AdminActionSheet, AdminConfirmSheet } from './AdminMobileSheets';
 import { adminMobileUi } from './adminMobileUi';
@@ -317,6 +320,8 @@ function StoryCard({
 
 interface ChannelCardProps {
   channel: InstagramChannel;
+  /** Im Dummy-Account-Modus entfallen Verbindungsstatus und OAuth-Aktionen des Kanals. */
+  sessionMode: boolean;
   configured: boolean;
   busy: boolean;
   onUpdate: (channel: InstagramChannel, body: UpdateInstagramChannelRequest) => void;
@@ -324,7 +329,7 @@ interface ChannelCardProps {
   onError: (message: string | null) => void;
 }
 
-function ChannelCard({ channel, configured, busy, onUpdate, onRequestAction, onError }: ChannelCardProps) {
+function ChannelCard({ channel, sessionMode, configured, busy, onUpdate, onRequestAction, onError }: ChannelCardProps) {
   const [detailOpen, setDetailOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [zoomDraft, setZoomDraft] = useState('');
@@ -371,10 +376,12 @@ function ChannelCard({ channel, configured, busy, onUpdate, onRequestAction, onE
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <h4 className="text-[14px] font-semibold text-zinc-100">@{channel.handle}</h4>
-            <span className={badgeCls}>
-              <span className={cn('size-1.5 rounded-full', badge.dot)} aria-hidden="true" />
-              <span className="truncate">{badge.label}</span>
-            </span>
+            {!sessionMode && (
+              <span className={badgeCls}>
+                <span className={cn('size-1.5 rounded-full', badge.dot)} aria-hidden="true" />
+                <span className="truncate">{badge.label}</span>
+              </span>
+            )}
           </div>
           <p className="mt-0.5 font-mono text-[12px] text-zinc-500">
             {channel.lastSyncAt
@@ -403,7 +410,7 @@ function ChannelCard({ channel, configured, busy, onUpdate, onRequestAction, onE
           disabled={busy}
           onChange={(active) => onUpdate(channel, { enabled: active })}
         />
-        {channel.connectionStatus !== 'connected' && (
+        {!sessionMode && channel.connectionStatus !== 'connected' && (
           <>
             <a
               href={configured ? instagramOAuthStartUrl(channel.id) : undefined}
@@ -518,7 +525,7 @@ function ChannelCard({ channel, configured, busy, onUpdate, onRequestAction, onE
         title={`@${channel.handle}`}
         items={
           [
-            channel.connectionStatus !== 'disconnected'
+            !sessionMode && channel.connectionStatus !== 'disconnected'
               ? {
                   id: 'disconnect',
                   label: 'Verbindung trennen',
@@ -570,19 +577,25 @@ export function AdminMobileStories({ controller }: AdminMobileStoriesProps) {
     setPreviewOpen(true);
   };
 
-  const setupNeeded = (channels.length === 0 || !overview?.configured) && segment === 'kanaele';
+  const sessionMode = overview?.settings.providerMode === 'session';
+  const setupNeeded = !sessionMode && (channels.length === 0 || !overview?.metaConfigured) && segment === 'kanaele';
+  const dialog = pendingActionTexts(stories.pendingAction, 'löschen');
 
   return (
     <div className="flex flex-col gap-3">
       <button
         type="button"
-        disabled={busy || !overview?.configured}
+        disabled={busy || !overview || !canSyncInstagram(overview)}
         onClick={stories.handleSync}
         className={cn(adminMobileUi.btnPrimary, 'min-h-[44px] w-full')}
       >
         <Refresh className="size-4" aria-hidden="true" />
         <span>Jetzt synchronisieren</span>
       </button>
+
+      {overview && (
+        <InstagramModeSwitch overview={overview} busy={busy} onChange={stories.handleSetProviderMode} variant="mobile" />
+      )}
 
       <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#111114] p-1" role="tablist" aria-label="Instagram-Bereiche">
         {SEGMENTS.map(({ id, label }) => (
@@ -627,6 +640,9 @@ export function AdminMobileStories({ controller }: AdminMobileStoriesProps) {
 
       {segment === 'kanaele' && (
         <div className="flex flex-col gap-2.5">
+          {overview && sessionMode && (
+            <InstagramSessionPanel overview={overview} busy={busy} controller={stories} variant="mobile" />
+          )}
           {setupNeeded && (
             <Disclosure open={setupOpen} onToggle={setSetupOpen} title="Einrichtung: Meta App & OAuth">
               <ol className="list-decimal space-y-1.5 pl-5 text-[13px] leading-snug text-zinc-400">
@@ -649,7 +665,8 @@ export function AdminMobileStories({ controller }: AdminMobileStoriesProps) {
               <ChannelCard
                 key={channel.id}
                 channel={channel}
-                configured={Boolean(overview?.configured)}
+                sessionMode={sessionMode}
+                configured={Boolean(overview?.metaConfigured)}
                 busy={busy}
                 onUpdate={(c, body) => void stories.handleUpdate(c, body)}
                 onRequestAction={(kind, c) => stories.setPendingAction({ kind, channel: c })}
@@ -746,18 +763,10 @@ export function AdminMobileStories({ controller }: AdminMobileStoriesProps) {
         onOpenChange={(open) => {
           if (!open) stories.setPendingAction(null);
         }}
-        title={
-          stories.pendingAction?.kind === 'disconnect'
-            ? `Verbindung zu @${stories.pendingAction.channel.handle} trennen?`
-            : `Kanal @${stories.pendingAction?.channel.handle ?? ''} löschen?`
-        }
-        description={
-          stories.pendingAction?.kind === 'disconnect'
-            ? 'Der Kanal wird deaktiviert und gespeicherte Zugriffs-Tokens werden verworfen.'
-            : 'Der Kanal und alle synchronisierten Stories werden entfernt.'
-        }
-        confirmLabel={stories.pendingAction?.kind === 'disconnect' ? 'Verbindung trennen' : 'Kanal löschen'}
-        destructive={stories.pendingAction?.kind === 'delete'}
+        title={dialog.title}
+        description={dialog.description}
+        confirmLabel={dialog.confirmLabel}
+        destructive={stories.pendingAction?.kind !== 'disconnect'}
         busy={busy}
         onConfirm={stories.executePendingAction}
       />

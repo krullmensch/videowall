@@ -15,7 +15,7 @@ const GRAPH_VERSION = 'v22.0';
 const SCOPE = 'instagram_business_basic';
 const SUAT_FALLBACK_EXPIRES_SEC = 10 * 365 * 24 * 60 * 60;
 const STORY_FIELDS = 'id,media_type,media_url,thumbnail_url,timestamp';
-const API_TIMEOUT_MS = 20_000;
+export const API_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const MAX_PAGES = 20;
 /** Safety cap for a single downloaded story file (typical stories are 1–15 MB). */
@@ -97,6 +97,81 @@ const retryableStatus = (status: number) => status === 429 || status >= 500;
 
 function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** `fetch` with a timeout; network failures become retryable, sanitized `InstagramApiError`s. */
+export async function sendRequest(
+  fetchImpl: typeof fetch,
+  label: string,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  secrets: readonly string[],
+): Promise<Response> {
+  try {
+    return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    const cause = error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : 'unbekannt';
+    throw new InstagramApiError(
+      `${label}: Netzwerkfehler (${sanitizeSecrets(cause, secrets).slice(0, 200)}).`,
+      { status: 0, retryable: true },
+    );
+  }
+}
+
+/** Stream an https medium to disk, capped at `maxBytes`; the target only appears once it is complete. */
+export async function downloadMediaToFile(args: {
+  fetchImpl: typeof fetch;
+  url: string;
+  targetPath: string;
+  maxBytes: number;
+}): Promise<void> {
+  const { fetchImpl, url, targetPath, maxBytes } = args;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new InstagramApiError('Download: ungültige Medien-URL.', { status: 0, retryable: false });
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new InstagramApiError('Download: Medien-URL muss https verwenden.', { status: 0, retryable: false });
+  }
+  const response = await sendRequest(fetchImpl, 'Download', url, {}, DOWNLOAD_TIMEOUT_MS, []);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new InstagramApiError(`Download fehlgeschlagen (HTTP ${response.status}).`, {
+      status: response.status,
+      retryable: retryableStatus(response.status),
+    });
+  }
+  const tooLarge = () => new InstagramApiError(
+    `Download abgebrochen: Datei größer als ${Math.round(maxBytes / 1024 / 1024)} MB.`,
+    { status: response.status, retryable: false },
+  );
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!response.body) throw new InstagramApiError('Download: leere Antwort.', { status: response.status, retryable: true });
+
+  const tmpPath = `${targetPath}.tmp`;
+  let received = 0;
+  const limiter = new Transform({
+    transform: (chunk: Buffer, _encoding, callback) => {
+      received += chunk.length;
+      if (received > maxBytes) callback(tooLarge());
+      else callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>), limiter, createWriteStream(tmpPath));
+    await rename(tmpPath, targetPath);
+  } catch (error) {
+    await rm(tmpPath, { force: true });
+    if (error instanceof InstagramApiError) throw error;
+    throw new InstagramApiError('Download unterbrochen (Netzwerkfehler).', { status: 0, retryable: true });
+  }
 }
 
 export class MetaInstagramProvider implements InstagramStoryProvider {
@@ -256,52 +331,8 @@ export class MetaInstagramProvider implements InstagramStoryProvider {
     return stories;
   }
 
-  async downloadMedia(url: string, targetPath: string): Promise<void> {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new InstagramApiError('Download: ungültige Medien-URL.', { status: 0, retryable: false });
-    }
-    if (parsed.protocol !== 'https:') {
-      throw new InstagramApiError('Download: Medien-URL muss https verwenden.', { status: 0, retryable: false });
-    }
-    const response = await this.send('Download', url, {}, DOWNLOAD_TIMEOUT_MS, []);
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new InstagramApiError(`Download fehlgeschlagen (HTTP ${response.status}).`, {
-        status: response.status,
-        retryable: retryableStatus(response.status),
-      });
-    }
-    const tooLarge = () => new InstagramApiError(
-      `Download abgebrochen: Datei größer als ${Math.round(this.maxDownloadBytes / 1024 / 1024)} MB.`,
-      { status: response.status, retryable: false },
-    );
-    const declared = Number(response.headers.get('content-length'));
-    if (Number.isFinite(declared) && declared > this.maxDownloadBytes) {
-      await response.body?.cancel().catch(() => undefined);
-      throw tooLarge();
-    }
-    if (!response.body) throw new InstagramApiError('Download: leere Antwort.', { status: response.status, retryable: true });
-
-    const tmpPath = `${targetPath}.tmp`;
-    let received = 0;
-    const limiter = new Transform({
-      transform: (chunk: Buffer, _encoding, callback) => {
-        received += chunk.length;
-        if (received > this.maxDownloadBytes) callback(tooLarge());
-        else callback(null, chunk);
-      },
-    });
-    try {
-      await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>), limiter, createWriteStream(tmpPath));
-      await rename(tmpPath, targetPath);
-    } catch (error) {
-      await rm(tmpPath, { force: true });
-      if (error instanceof InstagramApiError) throw error;
-      throw new InstagramApiError('Download unterbrochen (Netzwerkfehler).', { status: 0, retryable: true });
-    }
+  downloadMedia(url: string, targetPath: string): Promise<void> {
+    return downloadMediaToFile({ fetchImpl: this.fetchImpl, url, targetPath, maxBytes: this.maxDownloadBytes });
   }
 
   // ------------------------------------------------------------------ helpers
@@ -335,31 +366,13 @@ export class MetaInstagramProvider implements InstagramStoryProvider {
     return new InstagramApiError(`${label}: unerwartete Antwort von Instagram.`, { status: 200, retryable: true });
   }
 
-  private async send(
-    label: string,
-    url: string,
-    init: RequestInit,
-    timeoutMs: number,
-    secrets: readonly string[],
-  ): Promise<Response> {
-    try {
-      return await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-    } catch (error) {
-      const cause = error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : 'unbekannt';
-      throw new InstagramApiError(
-        `${label}: Netzwerkfehler (${sanitizeSecrets(cause, secrets).slice(0, 200)}).`,
-        { status: 0, retryable: true },
-      );
-    }
-  }
-
   private async requestJson(
     label: string,
     url: string,
     init: RequestInit,
     secrets: readonly string[],
   ): Promise<Record<string, unknown>> {
-    const response = await this.send(label, url, init, API_TIMEOUT_MS, secrets);
+    const response = await sendRequest(this.fetchImpl, label, url, init, API_TIMEOUT_MS, secrets);
     let body: unknown = null;
     try {
       body = await response.json();

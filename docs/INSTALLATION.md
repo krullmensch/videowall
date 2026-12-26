@@ -71,7 +71,7 @@ Danach `.env` bearbeiten. Die wichtigsten Variablen:
 | `TRUST_PROXY` | hinter Proxy | Adresse des Reverse Proxys (IP, CIDR oder eines der Schlüsselwörter `loopback`, `linklocal`, `uniquelocal`), dessen `X-Forwarded-For` der Server für die Anmeldesperre im Admin-Bereich glaubt. Standard: aus. `true` vermeiden, Hop-Anzahlen wie `1` brechen den Serverstart ab (siehe 2.3) |
 | `ARCHIVE_HOST_DIR` | nein | Host-Ordner (lokal oder NAS-Mount), der im Container unter `/archive` liegt; Standard `./archive` |
 | `FILEBROWSER_INDEX_URL`, `FILEBROWSER_INDEX_TOKEN` | nein | Optionaler Webhook, der nach einem Archiv-Export ein Reindexieren anstößt |
-| `PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY` | nur Instagram | Müssen **gemeinsam** gesetzt sein oder gar nicht. Eine Teilkonfiguration bricht den Serverstart ab. |
+| `PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY` | nur Instagram | Für die Meta API **gemeinsam** setzen; eine Teilkonfiguration bricht den Serverstart ab. Nur `IG_TOKEN_ENCRYPTION_KEY` allein ist erlaubt und schaltet den Dummy-Account-Modus frei (siehe 2.4) |
 | `IG_CONFIG_ID` | nein | Schaltet die Instagram-Anbindung auf Meta **Unified Login** um (siehe 2.4) |
 
 Ein Token erzeugen:
@@ -107,7 +107,12 @@ Für den Betrieb im Netz gehört ein Reverse Proxy mit TLS vor den Container. Da
 
 ### 2.4 Optional: Instagram Stories
 
-Sind alle vier Instagram-Variablen gesetzt, erscheint im Admin-Bereich der Tab **Instagram Stories**. Ohne sie läuft der Server normal, der Tab zeigt dann nur einen Einrichtungshinweis.
+Im Admin-Tab **Instagram Stories** lässt sich zwischen zwei Anbindungen umschalten. Ohne Instagram-Variablen läuft der Server normal, der Tab zeigt dann nur einen Einrichtungshinweis.
+
+- **Meta API (Offiziell):** braucht alle vier Variablen, jeder Kanal wird per OAuth verbunden.
+- **Dummy-Account (Session-Cookie):** braucht nur `IG_TOKEN_ENCRYPTION_KEY`. Im Admin-Bereich wird der `sessionid`-Cookie eines eigens dafür angelegten Instagram-Kontos gespeichert (verschlüsselt, nie wieder angezeigt). Das ist keine offizielle Schnittstelle: Instagram kann die Session jederzeit sperren oder eine Bestätigung verlangen. Dann hält der Abruf an, bis ein neuer Cookie gespeichert ist; geladene Stories laufen bis zu ihrem Ablauf weiter. Empfohlen ist ein Abruf-Intervall von mindestens 10 Minuten.
+
+Für die Meta API gilt:
 
 - In der Meta-App muss als OAuth-Redirect-URI `<PUBLIC_BASE_URL>/api/admin/instagram/oauth/callback` hinterlegt sein.
 - `IG_TOKEN_ENCRYPTION_KEY` ist ein 32-Byte-Schlüssel (64 Hex-Zeichen, z. B. `openssl rand -hex 32`). Die Tokens werden damit per AES-256-GCM verschlüsselt. **Nach dem Setzen nicht mehr ändern**, sonst müssen alle Kanäle neu verbunden werden.

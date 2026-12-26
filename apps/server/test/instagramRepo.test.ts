@@ -454,6 +454,11 @@ describe('InstagramRepo stories', () => {
     expect(repo.getStoryById(gone.id)?.status).toBe('expired');
     expect(repo.getStoryById(kept.id)?.status).toBe('active');
     expect(repo.getStoryById(untouched.id)?.status).toBe('active');
+    // A blocked story keeps its decision while Instagram (or the other provider) does not list it.
+    const blocked = repo.upsertDiscoveredStory(story(channel.id, 'blocked')).story;
+    repo.blockStory(blocked.id);
+    expect(repo.markMissingStoriesExpired(channel.id, ['keep'], nowIso)).toEqual([]);
+    expect(repo.getStoryById(blocked.id)?.status).toBe('blocked');
     // Idempotent: already expired stories are not reported again.
     expect(repo.markMissingStoriesExpired(channel.id, ['keep'], nowIso)).toEqual([]);
     // An empty seen list expires everything still active for the channel.

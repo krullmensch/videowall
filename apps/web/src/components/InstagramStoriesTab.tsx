@@ -30,14 +30,17 @@ import { instagramOAuthStartUrl, instagramStoryPreviewUrl } from '../api/client'
 import {
   SETTING_RANGES,
   ZOOM_ERROR,
+  canSyncInstagram,
   connectionBadge,
   formatRemaining,
   mediaLabel,
+  pendingActionTexts,
   useInstagramStoriesController,
 } from '../hooks/useInstagramStoriesController';
 import { cn, ui } from '../lib/ui';
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { InstagramModeSwitch, InstagramSessionPanel } from './InstagramSessionPanel';
 import { RenderFehler } from './RenderFehler';
 
 export interface InstagramStoriesTabProps {
@@ -113,6 +116,8 @@ function MonitorPreview({ channel }: { channel: InstagramChannel }) {
 
 interface ChannelCardProps {
   channel: InstagramChannel;
+  /** Im Dummy-Account-Modus entfallen Verbindungsstatus und OAuth-Aktionen des Kanals. */
+  sessionMode: boolean;
   configured: boolean;
   busy: boolean;
   onUpdate: (channel: InstagramChannel, body: UpdateInstagramChannelRequest) => void;
@@ -123,6 +128,7 @@ interface ChannelCardProps {
 
 function ChannelCard({
   channel,
+  sessionMode,
   configured,
   busy,
   onUpdate,
@@ -168,7 +174,7 @@ function ChannelCard({
   const connectLabelClass = connectLabelLong ? ui.srLabel : undefined;
 
   const menuItems: ActionMenuItem[] = [];
-  if (channel.connectionStatus !== 'disconnected') {
+  if (!sessionMode && channel.connectionStatus !== 'disconnected') {
     menuItems.push({
       id: 'disconnect',
       label: 'Verbindung trennen',
@@ -193,10 +199,12 @@ function ChannelCard({
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[14px] font-semibold text-zinc-100">@{channel.handle}</h3>
-            <span className={ui.badge}>
-              <span className={cn('size-1.5 rounded-full', badge.dot)} aria-hidden="true" />
-              <span>{badge.label}</span>
-            </span>
+            {!sessionMode && (
+              <span className={ui.badge}>
+                <span className={cn('size-1.5 rounded-full', badge.dot)} aria-hidden="true" />
+                <span>{badge.label}</span>
+              </span>
+            )}
             <a
               className="inline-flex min-h-8 items-center gap-1 text-[11px] text-zinc-400 hover:text-white sm:min-h-0"
               href={channel.profileUrl}
@@ -230,7 +238,7 @@ function ChannelCard({
             <span>Aktiv</span>
           </label>
 
-          {channel.connectionStatus !== 'connected' &&
+          {!sessionMode && channel.connectionStatus !== 'connected' &&
             (configured ? (
               <a
                 className={ui.primary}
@@ -371,6 +379,14 @@ export function InstagramStoriesTab({
   refreshToken,
   sseConnected,
 }: InstagramStoriesTabProps) {
+  const controller = useInstagramStoriesController({
+    disabled: busy,
+    onBusyChange: onBusy,
+    onError,
+    onNotice,
+    refreshToken,
+    sseConnected,
+  });
   const {
     overview,
     draft,
@@ -390,14 +406,7 @@ export function InstagramStoriesTab({
     handleSync,
     handleBlock,
     handleSaveSettings,
-  } = useInstagramStoriesController({
-    disabled: busy,
-    onBusyChange: onBusy,
-    onError,
-    onNotice,
-    refreshToken,
-    sseConnected,
-  });
+  } = controller;
 
   if (!overview || !draft) {
     return (
@@ -407,6 +416,9 @@ export function InstagramStoriesTab({
       </section>
     );
   }
+
+  const sessionMode = overview.settings.providerMode === 'session';
+  const dialog = pendingActionTexts(pendingAction, 'entfernen');
 
   return (
     <div className="flex flex-col gap-5">
@@ -418,7 +430,7 @@ export function InstagramStoriesTab({
         <button
           type="button"
           className={ui.primary}
-          disabled={busy || !overview.configured}
+          disabled={busy || !canSyncInstagram(overview)}
           onClick={handleSync}
         >
           <Refresh className="size-3.5" aria-hidden="true" />
@@ -426,11 +438,15 @@ export function InstagramStoriesTab({
         </button>
       </div>
 
-      {!overview.configured && (
+      <InstagramModeSwitch overview={overview} busy={busy} onChange={controller.handleSetProviderMode} variant="desktop" />
+
+      {sessionMode && <InstagramSessionPanel overview={overview} busy={busy} controller={controller} variant="desktop" />}
+
+      {!sessionMode && !overview.metaConfigured && (
         <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-4 text-[12px] text-amber-200">
           <p className="font-semibold">Einrichtung erforderlich</p>
           <p className="mt-1 text-amber-200/80">
-            Instagram ist auf dem Server noch nicht konfiguriert. Bis dahin sind Verbindung und Abruf nicht möglich.
+            Die Meta API ist auf dem Server noch nicht konfiguriert. Bis dahin sind Verbindung und Abruf nicht möglich.
           </p>
           <ol className="mt-2 list-decimal space-y-1 pl-5 text-amber-100/90">
             <li>Meta App anlegen und IG_APP_ID, IG_APP_SECRET, IG_TOKEN_ENCRYPTION_KEY sowie PUBLIC_BASE_URL auf dem Server setzen.</li>
@@ -473,7 +489,8 @@ export function InstagramStoriesTab({
             <ChannelCard
               key={channel.id}
               channel={channel}
-              configured={overview.configured}
+              sessionMode={sessionMode}
+              configured={overview.metaConfigured}
               busy={busy}
               onUpdate={(c, body) => void handleUpdate(c, body)}
               onRequestDisconnect={(c) => setPendingAction({ kind: 'disconnect', channel: c })}
@@ -566,17 +583,9 @@ export function InstagramStoriesTab({
         onOpenChange={(open) => {
           if (!open) setPendingAction(null);
         }}
-        title={
-          pendingAction?.kind === 'disconnect'
-            ? `Verbindung zu @${pendingAction.channel.handle} trennen?`
-            : `Kanal @${pendingAction?.channel.handle ?? ''} entfernen?`
-        }
-        description={
-          pendingAction?.kind === 'disconnect'
-            ? 'Der Kanal wird deaktiviert und gespeicherte Zugriffs-Tokens werden verworfen.'
-            : 'Der Kanal und alle synchronisierten Stories werden entfernt.'
-        }
-        confirmLabel={pendingAction?.kind === 'disconnect' ? 'Verbindung trennen' : 'Kanal entfernen'}
+        title={dialog.title}
+        description={dialog.description}
+        confirmLabel={dialog.confirmLabel}
         busy={busy}
         onConfirm={executePendingAction}
       />

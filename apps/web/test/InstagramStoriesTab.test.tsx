@@ -74,6 +74,9 @@ function makeStory(overrides: Partial<InstagramStory>): InstagramStory {
 function makeOverview(overrides: Partial<AdminInstagramOverviewResponse> = {}): AdminInstagramOverviewResponse {
   return {
     configured: true,
+    metaConfigured: true,
+    sessionConfigured: true,
+    dummySession: { configured: false, status: 'disconnected', username: null, updatedAt: null, error: null },
     presets: [...STORY_PRESETS],
     channels: [
       makeChannel({}),
@@ -149,7 +152,7 @@ describe('InstagramStoriesTab', () => {
   });
 
   it('zeigt die Einrichtungs-Checkliste, wenn Instagram nicht konfiguriert ist', async () => {
-    setup(makeOverview({ configured: false }));
+    setup(makeOverview({ configured: false, metaConfigured: false, sessionConfigured: false }));
     expect(await screen.findByText(/Meta App/)).toBeInTheDocument();
     expect(screen.getByText(/Creator/)).toBeInTheDocument();
     expect(screen.getByText(/Tester/)).toBeInTheDocument();
@@ -501,9 +504,10 @@ describe('InstagramStoriesTab', () => {
     await user.click(screen.getByLabelText('Musik-Stories als Standbild anzeigen'));
     await user.click(screen.getByRole('button', { name: 'Story-Einstellungen speichern' }));
 
+    const { providerMode: _notPartOfTheForm, ...formDefaults } = DEFAULT_INSTAGRAM_SETTINGS;
     await waitFor(() =>
       expect(api.updateInstagramSettings).toHaveBeenCalledWith({
-        ...DEFAULT_INSTAGRAM_SETTINGS,
+        ...formDefaults,
         minVideoDurationSec: 30,
         musicFallbackAsImage: false,
       }),

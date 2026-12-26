@@ -1,5 +1,5 @@
 import { existsSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstagramStory } from '@videowand/shared';
 import type { InstagramServerConfig } from '../src/config.js';
 import {
@@ -17,10 +17,8 @@ const HOUR = 3_600_000;
 const ENC_KEY = 'a'.repeat(64);
 const PLAIN_TOKEN = 'IGAAplainTOKEN1234567890abcdefXYZ';
 const CONFIG: InstagramServerConfig = {
-  appId: 'test-app-id',
-  appSecret: 'test-app-secret',
   encryptionKey: ENC_KEY,
-  publicBaseUrl: 'https://wall.example.org',
+  meta: { appId: 'test-app-id', appSecret: 'test-app-secret', publicBaseUrl: 'https://wall.example.org' },
 };
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake')]);
 
@@ -451,7 +449,7 @@ describe('admin instagram routes', () => {
       const first = await startOAuth(cookie);
       const second = await startOAuth(cookie);
       expect(first.location.origin + first.location.pathname).toBe('https://api.instagram.com/oauth/authorize');
-      expect(first.location.searchParams.get('client_id')).toBe(CONFIG.appId);
+      expect(first.location.searchParams.get('client_id')).toBe(CONFIG.meta!.appId);
       expect(first.location.searchParams.get('redirect_uri')).toBe('https://wall.example.org/api/admin/instagram/oauth/callback');
       expect(first.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(first.state).not.toBe(second.state);
@@ -569,7 +567,7 @@ describe('admin instagram routes', () => {
       expect(res.headers.location).toBe('/admin?tab=instagram&oauth=ok');
       expect(exchangeCalls[0]).toMatchObject({
         code: 'the-code#_',
-        clientId: CONFIG.appId,
+        clientId: CONFIG.meta!.appId,
         redirectUri: 'https://wall.example.org/api/admin/instagram/oauth/callback',
       });
 
@@ -602,6 +600,20 @@ describe('admin instagram routes', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(syncedChannels).toEqual([]);
       expect(ig().findChannelByHandle('design_hsbi')!.connectionStatus).toBe('connected');
+    });
+
+    it('does not start a sync while the dummy-account mode is active', async () => {
+      const cookie = await t.loginAdmin();
+      const channel = channelByHandle('design_hsbi');
+      ig().updateChannel(channel.id, { enabled: true });
+      ig().updateSettings({ providerMode: 'session' });
+      const syncChannel = vi.spyOn(t.app.ctx.instagramSync, 'syncChannel');
+      const started = await req(cookie, 'GET', `/api/admin/instagram/channels/${channel.id}/oauth/start`);
+      const state = new URL(started.headers.location as string).searchParams.get('state')!;
+      const res = await req(cookie, 'GET', `${CALLBACK}?code=abc&state=${state}`);
+      expect(res.headers.location).toBe('/admin?tab=instagram&oauth=ok');
+      expect(ig().findChannelByHandle('design_hsbi')!.connectionStatus).toBe('connected');
+      expect(syncChannel).not.toHaveBeenCalled();
     });
   });
 });

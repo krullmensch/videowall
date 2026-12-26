@@ -36,9 +36,9 @@ mkdir -p archive && sudo chown 1000:1000 archive   # falls Archiv-Mount genutzt 
 | `IG_APP_ID` | nur IG | – | Meta-App-ID (Instagram API with Instagram Login) |
 | `IG_APP_SECRET` | nur IG | – | Meta-App-Secret |
 | `IG_CONFIG_ID` | nein | – | Optional: Konfigurations-ID für Meta **Unified Login**. Gesetzt → Autorisierung über `facebook.com/dialog/oauth` und API über `graph.facebook.com`; leer → klassisches Instagram Login (`graph.instagram.com`) |
-| `IG_TOKEN_ENCRYPTION_KEY` | nur IG | – | 32-Byte-Schlüssel (64 Hex-Zeichen) für Token-Verschlüsselung (AES-256-GCM); nach dem Setzen nicht mehr ändern |
+| `IG_TOKEN_ENCRYPTION_KEY` | nur IG | – | 32-Byte-Schlüssel (64 Hex-Zeichen) für die Verschlüsselung von Tokens und Dummy-Account-Session (AES-256-GCM); nach dem Setzen nicht mehr ändern |
 
-Die vier Instagram-Variablen (`PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET`, `IG_TOKEN_ENCRYPTION_KEY`) müssen entweder gemeinsam oder gar nicht gesetzt sein. Ohne sie läuft der Server regulär ohne Instagram-Anbindung; eine Teilkonfiguration bricht den Start ab. `IG_CONFIG_ID` ist zusätzlich optional. Die OAuth-Redirect-URI für die Meta-App lautet `<PUBLIC_BASE_URL>/api/admin/instagram/oauth/callback`.
+Für die offizielle Meta API müssen `PUBLIC_BASE_URL`, `IG_APP_ID`, `IG_APP_SECRET` und `IG_TOKEN_ENCRYPTION_KEY` gemeinsam gesetzt sein; eine Teilkonfiguration bricht den Start ab. Ist nur `IG_TOKEN_ENCRYPTION_KEY` gesetzt, steht allein der Dummy-Account-Modus (Session-Cookie) zur Verfügung. Ohne alle vier läuft der Server regulär ohne Instagram-Anbindung. `IG_CONFIG_ID` ist zusätzlich optional. Die OAuth-Redirect-URI für die Meta-App lautet `<PUBLIC_BASE_URL>/api/admin/instagram/oauth/callback`.
 
 ### `ADMIN_PASSWORD` gilt nur beim Erststart
 

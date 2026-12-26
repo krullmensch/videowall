@@ -154,6 +154,9 @@ const SAMPLE_DASHBOARD: AdminDashboardResponse = {
 
 const SAMPLE_INSTAGRAM: AdminInstagramOverviewResponse = {
   configured: true,
+  metaConfigured: true,
+  sessionConfigured: true,
+  dummySession: { configured: false, status: 'disconnected', username: null, updatedAt: null, error: null },
   presets: [...STORY_PRESETS],
   channels: [],
   settings: { ...DEFAULT_INSTAGRAM_SETTINGS },

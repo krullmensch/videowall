@@ -475,7 +475,7 @@ describe('instagram device routes', () => {
 
 describe('instagram background schedulers', () => {
   const ENC_KEY = 'a'.repeat(64);
-  const instagram = { appId: 'app', appSecret: 'secret', encryptionKey: ENC_KEY, publicBaseUrl: 'https://wall.example.org' };
+  const instagram = { encryptionKey: ENC_KEY, meta: { appId: 'app', appSecret: 'secret', publicBaseUrl: 'https://wall.example.org' } };
 
   function makeProvider() {
     const provider = {

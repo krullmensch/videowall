@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type SetState
 import type {
   AdminInstagramOverviewResponse,
   InstagramChannel,
+  InstagramDummySessionInfo,
+  InstagramProviderMode,
   InstagramSettings,
   InstagramStory,
 } from '@videowand/shared';
@@ -10,20 +12,26 @@ import {
   blockInstagramStory,
   createInstagramChannel,
   deleteInstagramChannel,
+  deleteInstagramSession,
   disconnectInstagramChannel,
   getInstagramOverview,
+  saveInstagramSession,
   syncInstagramNow,
+  testInstagramSession,
   unblockInstagramStory,
   updateInstagramChannel,
   updateInstagramSettings,
 } from '../api/client';
 
-export type SettingsDraft = Record<Exclude<keyof InstagramSettings, 'musicFallbackAsImage'>, string> & {
+/** Zahlenfelder des Einstellungsformulars; der Anbieter-Modus hat seinen eigenen Umschalter. */
+type NumericSettingKey = Exclude<keyof InstagramSettings, 'musicFallbackAsImage' | 'providerMode'>;
+
+export type SettingsDraft = Record<NumericSettingKey, string> & {
   musicFallbackAsImage: boolean;
 };
 
 export const SETTING_RANGES: ReadonlyArray<{
-  key: Exclude<keyof InstagramSettings, 'musicFallbackAsImage'>;
+  key: NumericSettingKey;
   min: number;
   max: number;
   label: string;
@@ -70,6 +78,9 @@ const RENDER_POLL_MS = 5_000;
 /** Ohne Ereignisstrom: neu synchronisierte Stories trotzdem sehen. */
 const DISCONNECTED_POLL_MS = 12_000;
 
+/** Empfohlenes Mindestintervall im Dummy-Account-Modus. */
+export const SESSION_MIN_POLL_MINUTES = 10;
+
 export const ZOOM_ERROR = 'Zoom-Faktor muss zwischen 1,5 und 3,5 liegen.';
 
 export function toDraft(settings: InstagramSettings): SettingsDraft {
@@ -110,6 +121,58 @@ export function connectionBadge(channel: InstagramChannel): { label: string; dot
   }
 }
 
+export function dummySessionBadge(session: InstagramDummySessionInfo): { label: string; dot: string } {
+  switch (session.status) {
+    case 'connected':
+      return { label: 'Verbunden', dot: 'bg-emerald-400' };
+    case 'checkpoint':
+      return { label: 'Checkpoint', dot: 'bg-amber-400' };
+    case 'expired':
+      return { label: 'Abgelaufen', dot: 'bg-red-400' };
+    case 'error':
+      return { label: 'Fehler', dot: 'bg-red-400' };
+    default:
+      return { label: 'Nicht eingerichtet', dot: 'bg-zinc-500' };
+  }
+}
+
+/** Ob der aktive Anbieter überhaupt abrufen kann. */
+export function canSyncInstagram(overview: AdminInstagramOverviewResponse): boolean {
+  return overview.settings.providerMode === 'session'
+    ? overview.sessionConfigured && overview.dummySession.configured
+    : overview.metaConfigured;
+}
+
+export type InstagramPendingAction =
+  | { kind: 'disconnect' | 'delete'; channel: InstagramChannel }
+  | { kind: 'delete-session' };
+
+/** Texte des Bestätigungsdialogs; `deleteLabel` ist je Ansicht „Kanal entfernen“ oder „Kanal löschen“. */
+export function pendingActionTexts(
+  action: InstagramPendingAction | null,
+  deleteLabel: 'entfernen' | 'löschen',
+): { title: string; description: string; confirmLabel: string } {
+  if (action?.kind === 'delete-session') {
+    return {
+      title: 'Session löschen?',
+      description: 'Der gespeicherte Cookie wird entfernt. Neue Stories werden erst nach dem Speichern eines neuen Cookies abgerufen.',
+      confirmLabel: 'Session löschen',
+    };
+  }
+  if (action?.kind === 'disconnect') {
+    return {
+      title: `Verbindung zu @${action.channel.handle} trennen?`,
+      description: 'Der Kanal wird deaktiviert und gespeicherte Zugriffs-Tokens werden verworfen.',
+      confirmLabel: 'Verbindung trennen',
+    };
+  }
+  return {
+    title: `Kanal @${action?.channel.handle ?? ''} ${deleteLabel}?`,
+    description: 'Der Kanal und alle synchronisierten Stories werden entfernt.',
+    confirmLabel: `Kanal ${deleteLabel}`,
+  };
+}
+
 export function formatRemaining(expiresAt: string, nowMs: number): string {
   const ms = Date.parse(expiresAt) - nowMs;
   if (!Number.isFinite(ms) || ms <= 0) return 'abgelaufen';
@@ -148,10 +211,7 @@ export function useInstagramStoriesController({
   const [newHandle, setNewHandle] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [settingsOpen, setSettingsOpen] = useState(true);
-  const [pendingAction, setPendingAction] = useState<{
-    kind: 'disconnect' | 'delete';
-    channel: InstagramChannel;
-  } | null>(null);
+  const [pendingAction, setPendingAction] = useState<InstagramPendingAction | null>(null);
 
   const callbacks = useRef({ onBusyChange, onError, onNotice });
   callbacks.current = { onBusyChange, onError, onNotice };
@@ -280,10 +340,55 @@ export function useInstagramStoriesController({
       }
     });
 
+  const handleSetProviderMode = (providerMode: InstagramProviderMode) => {
+    if (overview?.settings.providerMode === providerMode) return;
+    void act(async () => {
+      const { settings } = await updateInstagramSettings({ providerMode });
+      setOverview((prev) => (prev ? { ...prev, settings } : prev));
+      onNotice(providerMode === 'session' ? 'Dummy-Account-Modus aktiv.' : 'Meta API aktiv.');
+    });
+  };
+
+  const replaceSession = (dummySession: InstagramDummySessionInfo) =>
+    setOverview((prev) => (prev ? { ...prev, dummySession } : prev));
+
+  const reportSession = (session: InstagramDummySessionInfo, prefix: string) => {
+    replaceSession(session);
+    if (session.status === 'connected') {
+      onNotice(`${prefix} Verbunden${session.username ? ` als @${session.username}` : ''}.`);
+    } else {
+      onError(`${prefix} ${session.error ?? 'Die Verbindung konnte nicht bestätigt werden.'}`);
+    }
+  };
+
+  /** `true`, sobald der Server den Cookie gespeichert hat – auch wenn Instagram ihn danach ablehnt. */
+  const handleSaveDummySession = async (cookie: string): Promise<boolean> => {
+    let saved = false;
+    await act(async () => {
+      const res = await saveInstagramSession(cookie);
+      saved = true;
+      reportSession(res.dummySession, 'Session gespeichert.');
+    });
+    return saved;
+  };
+
+  const handleTestDummySession = () =>
+    void act(async () => reportSession((await testInstagramSession()).dummySession, 'Verbindungstest:'));
+
+  const handleDeleteDummySession = () =>
+    void act(async () => {
+      replaceSession((await deleteInstagramSession()).dummySession);
+      onNotice('Session gelöscht.');
+    });
+
   const executePendingAction = () => {
     if (!pendingAction) return;
-    const { kind, channel } = pendingAction;
     setPendingAction(null);
+    if (pendingAction.kind === 'delete-session') {
+      handleDeleteDummySession();
+      return;
+    }
+    const { kind, channel } = pendingAction;
     if (kind === 'disconnect') {
       void act(async () => {
         const res = await disconnectInstagramChannel(channel.id);
@@ -326,6 +431,11 @@ export function useInstagramStoriesController({
     void act(async () => {
       const result = await syncInstagramNow();
       await load();
+      const blocked = result.channels.find((c) => c.sessionFailure || c.skippedReason === 'session_unavailable');
+      if (blocked) {
+        onError(blocked.error ?? 'Kein Abruf: Die Dummy-Account-Session ist nicht nutzbar. Bitte einen neuen Session-Cookie speichern.');
+        return;
+      }
       const newStories = result.channels.reduce((sum, c) => sum + c.newStories, 0);
       const expiredStories = result.channels.reduce((sum, c) => sum + c.expiredStories, 0);
       const stories = newStories === 1 ? '1 neue Story' : `${newStories} neue Stories`;
@@ -342,7 +452,7 @@ export function useInstagramStoriesController({
   const handleSaveSettings = (e: FormEvent) => {
     e.preventDefault();
     if (!draft) return;
-    const values: Partial<Record<keyof InstagramSettings, number>> = {};
+    const values: Partial<Record<NumericSettingKey, number>> = {};
     for (const range of SETTING_RANGES) {
       const raw = draft[range.key].trim();
       const value = Number(raw);
@@ -352,7 +462,8 @@ export function useInstagramStoriesController({
       }
       values[range.key] = value;
     }
-    const body: InstagramSettings = {
+    // Ohne `providerMode`: Speichern darf einen Moduswechsel aus einem anderen Fenster nicht zurückdrehen.
+    const body: Omit<InstagramSettings, 'providerMode'> = {
       pollIntervalMinutes: values.pollIntervalMinutes!,
       minVideoDurationSec: values.minVideoDurationSec!,
       imageDurationSec: values.imageDurationSec!,
@@ -391,6 +502,10 @@ export function useInstagramStoriesController({
     setPendingAction,
     load,
     handleUpdate,
+    handleSetProviderMode,
+    handleSaveDummySession,
+    handleTestDummySession,
+    handleDeleteDummySession,
     executePendingAction,
     handleAddChannel,
     handleSync,

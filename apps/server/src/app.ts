@@ -18,6 +18,7 @@ import { VideoPreviewService } from './media/videoPreview.js';
 import { runCleanup } from './media/cleanupService.js';
 import type { InstagramServerConfig, TrustProxy } from './config.js';
 import { MetaInstagramProvider, type InstagramStoryProvider } from './instagram/provider.js';
+import { DummySessionInstagramProvider, type DummySessionProvider } from './instagram/dummySessionProvider.js';
 import { InstagramSyncService } from './instagram/syncService.js';
 import { TokenCrypto } from './instagram/tokenCrypto.js';
 import { TokenRefreshService } from './instagram/tokenRefreshService.js';
@@ -40,9 +41,13 @@ export interface BuildAppOptions {
   now?: () => Date;
   logger?: boolean;
   mediaProber?: MediaProber;
-  /** Instagram OAuth/crypto configuration; `null`/absent disables connecting channels. */
+  /** Instagram key and optional Meta app; `null`/absent disables both providers. */
   instagram?: InstagramServerConfig | null;
   instagramProvider?: InstagramStoryProvider;
+  /** Dummy-account provider of the session mode (default: Instagram's web API). */
+  instagramDummyProvider?: DummySessionProvider;
+  /** Pause in ms between two channels in session mode (default: random 1.5–3 s). */
+  instagramSessionDelayMs?: () => number;
   /** Start the background story sync and token refresh timers (default `false`, keeps tests deterministic). */
   enableInstagramSchedulers?: boolean;
   /** Root directory for archived contribution exports (`null`/absent disables export). */
@@ -81,6 +86,7 @@ export interface AppContext {
   instagramTokenRefresh: TokenRefreshService;
   instagramConfig: InstagramServerConfig | null;
   instagramProvider: InstagramStoryProvider;
+  instagramDummyProvider: DummySessionProvider;
   instagramTokenCrypto: TokenCrypto | null;
   instagramOAuthStates: InstagramOAuthStates;
   archiveRoot: string | null;
@@ -98,7 +104,9 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
     const now = options.now ?? (() => new Date());
     const instagramConfig = options.instagram ?? null;
     const instagramTokenCrypto = instagramConfig ? new TokenCrypto(instagramConfig.encryptionKey) : null;
-    const instagramProvider = options.instagramProvider ?? new MetaInstagramProvider({ configId: instagramConfig?.configId });
+    const instagramProvider = options.instagramProvider ?? new MetaInstagramProvider({ configId: instagramConfig?.meta?.configId });
+    const instagramDummyProvider = options.instagramDummyProvider ?? new DummySessionInstagramProvider();
+    const metaConfigured = Boolean(instagramConfig?.meta);
     const instagram = new InstagramRepo(db, now);
     const storage = new MediaStorage(options.dataDir);
     const einstellungen = new EinstellungenRepo(db);
@@ -121,10 +129,23 @@ export async function buildApp(options: BuildAppOptions): Promise<ServerApp> {
       now,
       mediaProber,
       instagram,
-      instagramSync: new InstagramSyncService({ instagram, einstellungen, provider: instagramProvider, crypto: serviceCrypto, storage, prober: mediaProber, now, log }),
-      instagramTokenRefresh: new TokenRefreshService({ instagram, provider: instagramProvider, crypto: serviceCrypto, now, log }),
+      instagramSync: new InstagramSyncService({
+        instagram,
+        einstellungen,
+        provider: instagramProvider,
+        metaConfigured,
+        dummyProvider: instagramDummyProvider,
+        sessionDelayMs: options.instagramSessionDelayMs,
+        crypto: serviceCrypto,
+        storage,
+        prober: mediaProber,
+        now,
+        log,
+      }),
+      instagramTokenRefresh: new TokenRefreshService({ instagram, provider: instagramProvider, metaConfigured, crypto: serviceCrypto, now, log }),
       instagramConfig,
       instagramProvider,
+      instagramDummyProvider,
       instagramTokenCrypto,
       instagramOAuthStates: new Map(),
       archiveRoot: options.archiveRoot ?? null,

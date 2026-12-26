@@ -12,6 +12,8 @@ const REFRESH_WINDOW_MS = 20 * DAY_MS;
 export interface TokenRefreshDeps {
   instagram: InstagramRepo;
   provider: InstagramStoryProvider;
+  /** `false` = no Meta app configured: nothing is refreshed (default `true`). */
+  metaConfigured?: boolean;
   crypto: TokenCrypto;
   now?: () => Date;
   log?: (message: string) => void;
@@ -32,7 +34,8 @@ export class TokenRefreshService {
   }
 
   async refreshDueTokens(): Promise<{ refreshed: number; errors: number }> {
-    const { instagram, provider, crypto } = this.deps;
+    const { instagram, provider, crypto, metaConfigured = true } = this.deps;
+    if (!metaConfigured || instagram.getSettings().providerMode !== 'meta') return { refreshed: 0, errors: 0 };
     const nowMs = this.now().getTime();
     let refreshed = 0;
     let errors = 0;
