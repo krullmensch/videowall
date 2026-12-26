@@ -32,7 +32,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
-import { SortableQueueList } from './SortableQueueList';
+import { AdminQueueDndBoard } from './AdminQueueDndBoard';
 import { LiveWallPreview } from './LiveWallPreview';
 import { assetFileUrl, assetVideoPosterUrl } from '../../api/client';
 import type { AdminDashboardController } from '../../hooks/useAdminDashboardController';
@@ -100,6 +100,9 @@ function EingangThumbnail({ entry }: { entry: BeitragDetailResponse }) {
     </span>
   );
 }
+
+const dragHandleClass =
+  '-m-1 mt-[-2px] shrink-0 cursor-grab touch-none rounded p-1 text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default';
 
 export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps) {
   const queueSensors = useSensors(
@@ -884,147 +887,157 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                   )}
                 </ul>
 
-                <div
-                  role="group"
-                  aria-labelledby="grp-aktiv"
-                  className="flex flex-col gap-3 rounded-xl border border-emerald-400/30 bg-emerald-400/[0.06] p-3"
-                >
-                  {groupHeading('grp-aktiv', Play, 'Aktiv', dashboard.queue.length, 'Läuft in dieser Reihenfolge auf der Wand.', true)}
-                  {dashboard.queue.length === 0 ? (
+                <AdminQueueDndBoard
+                  activeIds={dashboard.queue.map((q) => q.beitrag.id)}
+                  inactiveIds={notInQueue.map((b) => b.id)}
+                  canActivate={(id) =>
+                    notInQueue.some((b) => b.id === id && b.status === 'freigegeben' && b.renderStatus === 'fertig')
+                  }
+                  isDisabled={(id) => busy || editingDateItem?.id === id}
+                  sensors={queueSensors}
+                  onReorderActive={(ids) => void handleReorderIds(ids)}
+                  onDeactivate={(id) => void handleRemoveFromQueue(id)}
+                  onActivateAt={(_, orderedIds) => void handleReorderIds(orderedIds)}
+                  onDraggingChange={setQueueDragging}
+                  getLabel={(id) =>
+                    dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag.titel ??
+                    notInQueue.find((b) => b.id === id)?.titel ??
+                    'Beitrag'
+                  }
+                  activeHeading={groupHeading('grp-aktiv', Play, 'Aktiv', dashboard.queue.length, 'Läuft in dieser Reihenfolge auf der Wand.', true)}
+                  inactiveHeading={groupHeading('grp-inaktiv', Pause, 'Inaktiv', notInQueue.length, 'Läuft derzeit nicht auf der Wand.', false)}
+                  activeEmpty={
                     <p className="rounded-lg border border-dashed border-white/10 p-4 text-[13px] text-zinc-400">
                       Kein aktiver Beitrag. Freigegebene Beiträge werden nach dem Rendern automatisch aktiv.
                     </p>
-                  ) : (
-                    <SortableQueueList
-                      ids={dashboard.queue.map((q) => q.beitrag.id)}
-                      sensors={queueSensors}
-                      isDisabled={(id) => busy || editingDateItem?.id === id}
-                      onReorder={(ids) => void handleReorderIds(ids)}
-                      onDraggingChange={setQueueDragging}
-                      getLabel={(id) => dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag.titel ?? 'Beitrag'}
-                      label="Aktive Beiträge in Wiedergabe-Reihenfolge"
-                      className="flex flex-col gap-2"
-                      itemClassName={cn(ui.card, 'flex flex-wrap items-center justify-between gap-3')}
-                      renderItem={(id, index, handle, lifted) => {
-                        const beitrag = dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag;
-                        if (!beitrag) return null;
-                        const inaktiv = abspielStatusById.get(beitrag.id) !== 'aktiv';
-                        return (
+                  }
+                  itemClassName={cn(ui.card, 'flex flex-wrap items-center justify-between gap-3')}
+                  renderActiveItem={(id, index, handle, lifted) => {
+                    const beitrag = dashboard.queue.find((q) => q.beitrag.id === id)?.beitrag;
+                    if (!beitrag) return null;
+                    const inaktiv = abspielStatusById.get(beitrag.id) !== 'aktiv';
+                    return (
+                      <>
+                        <div className="flex min-w-0 items-start gap-3 sm:flex-1">
+                          <button
+                            type="button"
+                            {...handle}
+                            aria-label={`${beitrag.titel} verschieben`}
+                            title="Ziehen zum Sortieren"
+                            disabled={busy || editingDateItem?.id === beitrag.id}
+                            className={dragHandleClass}
+                          >
+                            <Menu className="size-4" aria-hidden="true" />
+                          </button>
+                          <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
+                            {index + 1}.
+                          </span>
+                          <div className="flex min-w-0 flex-col gap-1.5">
+                            <div>
+                              <strong className="truncate text-[13px] text-zinc-100">{beitrag.titel}</strong>
+                              <p className="text-[11px] text-zinc-400">
+                                Von {beitrag.einreicherName} ·{' '}
+                                <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
+                              </p>
+                            </div>
+                            {renderPipeline(beitrag, true)}
+                          </div>
+                        </div>
+
+                        {!lifted && (
                           <>
-                            <div className="flex min-w-0 items-start gap-3 sm:flex-1">
+                            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                              {renderActionButton(beitrag)}
+                              {renderDateEditButton(beitrag)}
                               <button
                                 type="button"
-                                {...handle}
-                                aria-label={`${beitrag.titel} verschieben`}
-                                title="Ziehen zum Sortieren"
-                                disabled={busy || editingDateItem?.id === beitrag.id}
-                                className="-m-1 mt-[-2px] shrink-0 cursor-grab touch-none rounded p-1 text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default"
+                                aria-label={`${beitrag.titel} nach oben`}
+                                title="Nach oben"
+                                disabled={busy || index === 0}
+                                onClick={() => void handleReorder(index, index - 1)}
+                                className={ui.icon}
                               >
-                                <Menu className="size-4" aria-hidden="true" />
+                                <ArrowUp className="size-3.5" aria-hidden="true" />
                               </button>
-                              <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
-                                {index + 1}.
-                              </span>
-                              <div className="flex min-w-0 flex-col gap-1.5">
-                                <div>
-                                  <strong className="truncate text-[13px] text-zinc-100">{beitrag.titel}</strong>
-                                  <p className="text-[11px] text-zinc-400">
-                                    Von {beitrag.einreicherName} ·{' '}
-                                    <span className="font-mono tabular-nums">{beitrag.dauer.toFixed(1)} s</span>
-                                  </p>
-                                </div>
-                                {renderPipeline(beitrag, true)}
-                              </div>
+                              <button
+                                type="button"
+                                aria-label={`${beitrag.titel} nach unten`}
+                                title="Nach unten"
+                                disabled={busy || index === dashboard.queue.length - 1}
+                                onClick={() => void handleReorder(index, index + 1)}
+                                className={ui.icon}
+                              >
+                                <ArrowDown className="size-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Jetzt abspielen"
+                                title={inaktiv ? ABSPIEL_INACTIVE_HINT : 'Jetzt abspielen'}
+                                className={ui.secondary}
+                                disabled={busy || inaktiv}
+                                onClick={() => setPlayTarget(beitrag)}
+                              >
+                                <Play className="size-3.5" aria-hidden="true" />
+                                <span className={ui.srLabel}>Jetzt abspielen</span>
+                              </button>
+                              <ActionMenu
+                                triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
+                                triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
+                                disabled={busy}
+                                items={[
+                                  {
+                                    id: 'remove',
+                                    label: 'Deaktivieren',
+                                    icon: <Pause className="size-3.5" aria-hidden="true" />,
+                                    onSelect: () => void handleRemoveFromQueue(beitrag.id),
+                                  },
+                                  {
+                                    id: 'archive',
+                                    label: 'Archivieren',
+                                    icon: <Archive className="size-3.5" aria-hidden="true" />,
+                                    onSelect: () => setArchiveTarget(beitrag),
+                                  },
+                                  {
+                                    id: 'delete',
+                                    label: 'Löschen',
+                                    icon: <Trash className="size-3.5" aria-hidden="true" />,
+                                    destructive: true,
+                                    separatorBefore: true,
+                                    onSelect: () => setDeleteTarget(beitrag),
+                                  },
+                                ]}
+                              />
                             </div>
-
-                            {!lifted && (
-                              <>
-                                <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                                  {renderActionButton(beitrag)}
-                                  {renderDateEditButton(beitrag)}
-                                  <button
-                                    type="button"
-                                    aria-label={`${beitrag.titel} nach oben`}
-                                    title="Nach oben"
-                                    disabled={busy || index === 0}
-                                    onClick={() => void handleReorder(index, index - 1)}
-                                    className={ui.icon}
-                                  >
-                                    <ArrowUp className="size-3.5" aria-hidden="true" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label={`${beitrag.titel} nach unten`}
-                                    title="Nach unten"
-                                    disabled={busy || index === dashboard.queue.length - 1}
-                                    onClick={() => void handleReorder(index, index + 1)}
-                                    className={ui.icon}
-                                  >
-                                    <ArrowDown className="size-3.5" aria-hidden="true" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label="Jetzt abspielen"
-                                    title={inaktiv ? ABSPIEL_INACTIVE_HINT : 'Jetzt abspielen'}
-                                    className={ui.secondary}
-                                    disabled={busy || inaktiv}
-                                    onClick={() => setPlayTarget(beitrag)}
-                                  >
-                                    <Play className="size-3.5" aria-hidden="true" />
-                                    <span className={ui.srLabel}>Jetzt abspielen</span>
-                                  </button>
-                                  <ActionMenu
-                                    triggerLabel={`Weitere Aktionen für ${beitrag.titel}`}
-                                    triggerContent={<MoreHoriz className="size-4" aria-hidden="true" />}
-                                    disabled={busy}
-                                    items={[
-                                      {
-                                        id: 'remove',
-                                        label: 'Deaktivieren',
-                                        icon: <Pause className="size-3.5" aria-hidden="true" />,
-                                        onSelect: () => void handleRemoveFromQueue(beitrag.id),
-                                      },
-                                      {
-                                        id: 'archive',
-                                        label: 'Archivieren',
-                                        icon: <Archive className="size-3.5" aria-hidden="true" />,
-                                        onSelect: () => setArchiveTarget(beitrag),
-                                      },
-                                      {
-                                        id: 'delete',
-                                        label: 'Löschen',
-                                        icon: <Trash className="size-3.5" aria-hidden="true" />,
-                                        destructive: true,
-                                        separatorBefore: true,
-                                        onSelect: () => setDeleteTarget(beitrag),
-                                      },
-                                    ]}
-                                  />
-                                </div>
-                                {renderDateEditor(beitrag)}
-                              </>
-                            )}
-                            <RenderProgress beitrag={beitrag} />
+                            {renderDateEditor(beitrag)}
                           </>
-                        );
-                      }}
-                    />
-                  )}
-                </div>
-
-                {notInQueue.length > 0 && (
-                  <div
-                    role="group"
-                    aria-labelledby="grp-inaktiv"
-                    className="mt-2 flex flex-col gap-3 rounded-xl border border-dashed border-white/15 p-3"
-                  >
-                    {groupHeading('grp-inaktiv', Pause, 'Inaktiv', notInQueue.length, 'Läuft derzeit nicht auf der Wand.', false)}
-                    <ul className="flex flex-col gap-2" aria-label="Inaktive Beiträge">
-                      {notInQueue.map((b) => (
-                        <li
-                          key={b.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#09090b] p-3"
-                        >
+                        )}
+                        <RenderProgress beitrag={beitrag} />
+                      </>
+                    );
+                  }}
+                  renderInactiveItem={(id, handle, lifted) => {
+                    const b = notInQueue.find((x) => x.id === id);
+                    if (!b) return null;
+                    return (
+                      <>
+                        <div className="flex min-w-0 items-start gap-3 sm:flex-1">
+                          {handle ? (
+                            <button
+                              type="button"
+                              {...handle}
+                              aria-label={`${b.titel} verschieben`}
+                              title="Nach „Aktiv“ ziehen"
+                              disabled={busy || editingDateItem?.id === b.id}
+                              className={dragHandleClass}
+                            >
+                              <Menu className="size-4" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            // Unfertige Beiträge lassen sich nicht aktivieren.
+                            <span className="mt-0.5 shrink-0 text-zinc-700" title="Erst nach dem Rendern verschiebbar">
+                              <Menu className="size-4" aria-hidden="true" />
+                            </span>
+                          )}
                           <div className="flex min-w-0 flex-col gap-1.5">
                             <div>
                               <strong className="text-[13px] text-zinc-100">{b.titel}</strong>
@@ -1035,6 +1048,8 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                             </div>
                             {renderPipeline(b, false)}
                           </div>
+                        </div>
+                        {!lifted && (
                           <div className="ml-auto flex shrink-0 items-center gap-1.5">
                             {renderActionButton(b)}
                             {renderDateEditButton(b)}
@@ -1073,13 +1088,13 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                               ]}
                             />
                           </div>
-                          <RenderProgress beitrag={b} />
-                          {renderDateEditor(b)}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                        )}
+                        <RenderProgress beitrag={b} />
+                        {!lifted && renderDateEditor(b)}
+                      </>
+                    );
+                  }}
+                />
               </section>
             </div>
           )}

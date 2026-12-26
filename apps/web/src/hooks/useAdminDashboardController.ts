@@ -393,8 +393,12 @@ export function useAdminDashboardController() {
   const handleReorderIds = async (orderedIds: string[], knownIds?: string[]): Promise<boolean> => {
     if (!dashboard) return false;
     const previous = dashboard.queue;
-    const byId = new Map(previous.map((q) => [q.beitrag.id, q]));
-    const next = orderedIds.flatMap((id) => byId.get(id) ?? []).map((q, position) => ({ ...q, position }));
+    // Aus `renderListe` kommt, wer gerade erst aktiviert wird; so steht er schon beim Speichern am Platz.
+    const byId = new Map([
+      ...dashboard.renderListe.map((beitrag) => [beitrag.id, beitrag] as const),
+      ...previous.map((q) => [q.beitrag.id, q.beitrag] as const),
+    ]);
+    const next = orderedIds.flatMap((id) => byId.get(id) ?? []).map((beitrag, position) => ({ position, beitrag }));
     setReorderingActive(true);
     epochRef.current += 1;
     setDashboard((cur) => (cur ? { ...cur, queue: next } : cur));

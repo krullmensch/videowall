@@ -1089,7 +1089,9 @@ describe('AdminDashboardPage', () => {
     });
     const two = { ...SAMPLE_DASHBOARD, queue: [entry('q1', 'Erster', 0), entry('q2', 'Zweiter', 1)] };
     const order = () =>
-      screen.getAllByRole('button', { name: / verschieben$/ }).map((b) => b.getAttribute('aria-label'));
+      within(screen.getByRole('list', { name: 'Aktive Beiträge in Wiedergabe-Reihenfolge' }))
+        .getAllByRole('button', { name: / verschieben$/ })
+        .map((b) => b.getAttribute('aria-label'));
 
     beforeEach(() => {
       vi.mocked(api.adminMe).mockResolvedValue({ authenticated: true });
