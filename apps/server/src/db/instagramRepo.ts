@@ -3,7 +3,10 @@ import type Database from 'better-sqlite3';
 import type {
   InstagramChannel,
   InstagramConnectionStatus,
+  InstagramDummySessionInfo,
+  InstagramDummySessionStatus,
   InstagramMediaType,
+  InstagramProviderMode,
   InstagramSettings,
   InstagramSourceKind,
   InstagramStory,
@@ -23,7 +26,7 @@ type ChannelRow = {
   preset_id: string; preset_config_json: string; ig_user_id: string | null;
   access_token_enc: string | null; token_expires_at: string | null; token_refreshed_at: string | null;
   connection_status: string; last_sync_at: string | null; last_sync_error: string | null;
-  created_at: string; updated_at: string;
+  web_user_id: string | null; created_at: string; updated_at: string;
 };
 
 type StoryRow = {
@@ -39,6 +42,8 @@ type StoryRow = {
 type SettingsRow = {
   poll_interval_minutes: number; min_video_duration_sec: number; image_duration_sec: number;
   insert_every_n_beitraege: number; stories_per_slot: number; music_fallback_as_image: number;
+  provider_mode: string; dummy_session_enc: string | null; dummy_session_username: string | null;
+  dummy_session_status: string; dummy_session_error: string | null; dummy_session_updated_at: string | null;
 };
 
 const STORY_SELECT = `
@@ -104,6 +109,20 @@ export interface SetChannelTokenInput {
   accessTokenEnc: string;
   tokenExpiresAt: string;
   tokenRefreshedAt: string;
+}
+
+/** Stored dummy-account session; `sessionEnc` is server-internal, only `info` may reach the admin UI. */
+export interface DummySessionRecord {
+  sessionEnc: string | null;
+  info: InstagramDummySessionInfo;
+}
+
+export interface UpdateDummySessionStatusInput {
+  status: InstagramDummySessionStatus;
+  /** Omitted = keep the known account name. */
+  username?: string | null;
+  /** Omitted = no error. */
+  error?: string | null;
 }
 
 export interface UpsertDiscoveredStoryInput {
@@ -336,11 +355,82 @@ export class InstagramRepo {
     `).run(syncedAt, errorMessage, this.now().toISOString(), id);
   }
 
+  /**
+   * Outcome of a session-mode poll (`error === null` = success). Leaves `connection_status` alone:
+   * that column describes the Meta connection, which must survive a stay in session mode unchanged.
+   */
+  recordSessionSync(id: string, syncedAt: string, error: string | null): void {
+    this.db
+      .prepare('UPDATE instagram_channels SET last_sync_at = ?, last_sync_error = ?, updated_at = ? WHERE id = ?')
+      .run(syncedAt, error, this.now().toISOString(), id);
+  }
+
+  /** Cached Instagram Web user id (session mode); independent of Meta's `ig_user_id`. */
+  getChannelWebUserId(channelId: string): string | null {
+    return this.channelRow(channelId)?.web_user_id ?? null;
+  }
+
+  setChannelWebUserId(channelId: string, webUserId: string): void {
+    this.db.prepare('UPDATE instagram_channels SET web_user_id = ?, updated_at = ? WHERE id = ?')
+      .run(webUserId, this.now().toISOString(), channelId);
+  }
+
+  // ----------------------------------------------------------- dummy session
+
+  getDummySessionRecord(): DummySessionRecord {
+    const row = this.settingsRow();
+    return {
+      sessionEnc: row.dummy_session_enc,
+      info: {
+        configured: row.dummy_session_enc !== null,
+        status: row.dummy_session_status as InstagramDummySessionStatus,
+        username: row.dummy_session_username,
+        updatedAt: row.dummy_session_updated_at,
+        error: row.dummy_session_error,
+      },
+    };
+  }
+
+  /** Store a new encrypted session, replacing the previous one and everything known about it. */
+  saveDummySession(input: UpdateDummySessionStatusInput & { sessionEnc: string }): InstagramDummySessionInfo {
+    return this.writeDummySession(input.sessionEnc, input.status, input.username ?? null, input.error ?? null);
+  }
+
+  updateDummySessionStatus(input: UpdateDummySessionStatusInput): InstagramDummySessionInfo {
+    const { sessionEnc, info } = this.getDummySessionRecord();
+    const username = input.username === undefined ? info.username : input.username;
+    return this.writeDummySession(sessionEnc, input.status, username, input.error ?? null);
+  }
+
+  clearDummySession(): InstagramDummySessionInfo {
+    return this.writeDummySession(null, 'disconnected', null, null);
+  }
+
+  private writeDummySession(
+    sessionEnc: string | null,
+    status: InstagramDummySessionStatus,
+    username: string | null,
+    error: string | null,
+  ): InstagramDummySessionInfo {
+    this.db.prepare(`
+      UPDATE instagram_settings
+      SET dummy_session_enc = ?, dummy_session_status = ?, dummy_session_username = ?, dummy_session_error = ?,
+          dummy_session_updated_at = ?
+      WHERE singleton = 1
+    `).run(sessionEnc, status, username, error, this.now().toISOString());
+    return this.getDummySessionRecord().info;
+  }
+
   // ---------------------------------------------------------------- settings
 
+  private settingsRow(): SettingsRow {
+    return this.db.prepare('SELECT * FROM instagram_settings WHERE singleton = 1').get() as SettingsRow;
+  }
+
   getSettings(): InstagramSettings {
-    const row = this.db.prepare('SELECT * FROM instagram_settings WHERE singleton = 1').get() as SettingsRow;
+    const row = this.settingsRow();
     return {
+      providerMode: row.provider_mode as InstagramProviderMode,
       pollIntervalMinutes: row.poll_interval_minutes,
       minVideoDurationSec: row.min_video_duration_sec,
       imageDurationSec: row.image_duration_sec,
@@ -352,6 +442,7 @@ export class InstagramRepo {
 
   updateSettings(patch: Partial<InstagramSettings>): InstagramSettings {
     const columns: Array<[keyof InstagramSettings, string]> = [
+      ['providerMode', 'provider_mode'],
       ['pollIntervalMinutes', 'poll_interval_minutes'],
       ['minVideoDurationSec', 'min_video_duration_sec'],
       ['imageDurationSec', 'image_duration_sec'],

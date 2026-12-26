@@ -25,6 +25,7 @@ describe('constants and registry', () => {
       zoomFactor: 2.2,
     });
     expect(DEFAULT_INSTAGRAM_SETTINGS).toEqual({
+      providerMode: 'meta',
       pollIntervalMinutes: 3,
       minVideoDurationSec: 20,
       imageDurationSec: 12,

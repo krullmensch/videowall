@@ -17,10 +17,8 @@ const HOUR = 3_600_000;
 const ENC_KEY = 'a'.repeat(64);
 const PLAIN_TOKEN = 'IGAAplainTOKEN1234567890abcdefXYZ';
 const CONFIG: InstagramServerConfig = {
-  appId: 'test-app-id',
-  appSecret: 'test-app-secret',
   encryptionKey: ENC_KEY,
-  publicBaseUrl: 'https://wall.example.org',
+  meta: { appId: 'test-app-id', appSecret: 'test-app-secret', publicBaseUrl: 'https://wall.example.org' },
 };
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake')]);
 
@@ -451,7 +449,7 @@ describe('admin instagram routes', () => {
       const first = await startOAuth(cookie);
       const second = await startOAuth(cookie);
       expect(first.location.origin + first.location.pathname).toBe('https://api.instagram.com/oauth/authorize');
-      expect(first.location.searchParams.get('client_id')).toBe(CONFIG.appId);
+      expect(first.location.searchParams.get('client_id')).toBe(CONFIG.meta!.appId);
       expect(first.location.searchParams.get('redirect_uri')).toBe('https://wall.example.org/api/admin/instagram/oauth/callback');
       expect(first.state).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(first.state).not.toBe(second.state);
@@ -569,7 +567,7 @@ describe('admin instagram routes', () => {
       expect(res.headers.location).toBe('/admin?tab=instagram&oauth=ok');
       expect(exchangeCalls[0]).toMatchObject({
         code: 'the-code#_',
-        clientId: CONFIG.appId,
+        clientId: CONFIG.meta!.appId,
         redirectUri: 'https://wall.example.org/api/admin/instagram/oauth/callback',
       });
 

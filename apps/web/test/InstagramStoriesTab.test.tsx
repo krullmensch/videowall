@@ -501,9 +501,10 @@ describe('InstagramStoriesTab', () => {
     await user.click(screen.getByLabelText('Musik-Stories als Standbild anzeigen'));
     await user.click(screen.getByRole('button', { name: 'Story-Einstellungen speichern' }));
 
+    const { providerMode: _notPartOfTheForm, ...formDefaults } = DEFAULT_INSTAGRAM_SETTINGS;
     await waitFor(() =>
       expect(api.updateInstagramSettings).toHaveBeenCalledWith({
-        ...DEFAULT_INSTAGRAM_SETTINGS,
+        ...formDefaults,
         minVideoDurationSec: 30,
         musicFallbackAsImage: false,
       }),

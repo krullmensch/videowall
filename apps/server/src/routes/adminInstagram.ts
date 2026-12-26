@@ -180,7 +180,8 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
   // --------------------------------------------------------------------- OAuth
 
   app.get('/api/admin/instagram/channels/:id/oauth/start', { preHandler }, async (request, reply) => {
-    if (!ctx.instagramConfig || !ctx.instagramTokenCrypto) return notConfigured(reply);
+    const config = ctx.instagramConfig?.meta;
+    if (!config) return notConfigured(reply);
     const { id } = request.params as { id: string };
     const channel = instagram.findChannelById(id);
     if (!channel) return reply.code(404).send({ error: 'Kanal nicht gefunden.' });
@@ -195,8 +196,8 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     const sessionHash = sha256(request.cookies[ADMIN_COOKIE_NAME] ?? '').toString('hex');
     states.set(state, { channelId: id, sessionHash, expiresAt: nowMs + OAUTH_STATE_TTL_MS });
 
-    const redirectUri = `${ctx.instagramConfig.publicBaseUrl.replace(/\/+$/, '')}${CALLBACK_PATH}`;
-    const url = ctx.instagramProvider.buildAuthorizeUrl({ clientId: ctx.instagramConfig.appId, redirectUri, state });
+    const redirectUri = `${config.publicBaseUrl.replace(/\/+$/, '')}${CALLBACK_PATH}`;
+    const url = ctx.instagramProvider.buildAuthorizeUrl({ clientId: config.appId, redirectUri, state });
     return reply.header('Cache-Control', 'no-store').redirect(url);
   });
 
@@ -216,7 +217,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     if (typeof query.error === 'string') return finish('access_denied');
     const code = typeof query.code === 'string' ? query.code : '';
     if (!code) return finish('missing_code');
-    const config = ctx.instagramConfig;
+    const config = ctx.instagramConfig?.meta;
     const crypto = ctx.instagramTokenCrypto;
     if (!config || !crypto) return finish('not_configured');
     const channel = instagram.findChannelById(entry.channelId);
@@ -271,7 +272,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     const body = isRecord(request.body) ? request.body : {};
     const bad = (error: string) => reply.code(400).send({ error });
     const patch: Partial<InstagramSettings> = {};
-    const ranges: Array<[keyof Omit<InstagramSettings, 'musicFallbackAsImage'>, number, number, string]> = [
+    const ranges: Array<[keyof Omit<InstagramSettings, 'musicFallbackAsImage' | 'providerMode'>, number, number, string]> = [
       ['pollIntervalMinutes', 1, 60, 'Abruf-Intervall muss eine ganze Zahl von 1–60 Minuten sein.'],
       ['minVideoDurationSec', 5, 120, 'Mindestdauer für Video-Stories muss eine ganze Zahl von 5–120 Sekunden sein.'],
       ['imageDurationSec', 5, 60, 'Dauer für Foto-Stories muss eine ganze Zahl von 5–60 Sekunden sein.'],

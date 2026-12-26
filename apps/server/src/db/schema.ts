@@ -196,6 +196,15 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
   // Off by default, also on existing installations: jobs render at once unless an admin turns the window on.
   ensureColumn(db, 'einstellungen', 'render_fenster_aktiv', 'INTEGER NOT NULL DEFAULT 0 CHECK (render_fenster_aktiv IN (0, 1))');
 
+  ensureColumn(db, 'instagram_settings', 'provider_mode', "TEXT NOT NULL DEFAULT 'meta' CHECK (provider_mode IN ('meta', 'session'))");
+  ensureColumn(db, 'instagram_settings', 'dummy_session_enc', 'TEXT');
+  ensureColumn(db, 'instagram_settings', 'dummy_session_username', 'TEXT');
+  ensureColumn(db, 'instagram_settings', 'dummy_session_status', "TEXT NOT NULL DEFAULT 'disconnected' CHECK (dummy_session_status IN ('disconnected', 'connected', 'checkpoint', 'expired', 'error'))");
+  ensureColumn(db, 'instagram_settings', 'dummy_session_error', 'TEXT');
+  ensureColumn(db, 'instagram_settings', 'dummy_session_updated_at', 'TEXT');
+  // Instagram's web user id (session mode); never mixed with Meta's `ig_user_id`, whose id space differs.
+  ensureColumn(db, 'instagram_channels', 'web_user_id', 'TEXT');
+
   ensureColumn(db, 'player_status', 'position_age_ms', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'player_status', 'simulation', 'INTEGER NOT NULL DEFAULT 0');
 

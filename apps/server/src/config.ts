@@ -1,13 +1,19 @@
 import { resolve, join } from 'node:path';
 import { parseEncryptionKey } from './instagram/tokenCrypto.js';
 
-export interface InstagramServerConfig {
+export interface InstagramMetaConfig {
   appId: string;
   appSecret: string;
-  encryptionKey: string;
   publicBaseUrl: string;
   /** Optional Facebook Login for Business configuration ID (enables Meta Unified Login on graph.facebook.com). */
   configId?: string;
+}
+
+export interface InstagramServerConfig {
+  /** Encrypts Meta tokens and the dummy-account session; sufficient on its own for the session mode. */
+  encryptionKey: string;
+  /** null when only the encryption key is set (session mode only). */
+  meta: InstagramMetaConfig | null;
 }
 
 /** Fastify `trustProxy`: which proxies may set the client IP via `X-Forwarded-For`. */
@@ -28,17 +34,23 @@ export interface ServerConfig {
   trustProxy: TrustProxy;
 }
 
-const INSTAGRAM_VARIABLES = ['IG_APP_ID', 'IG_APP_SECRET', 'IG_TOKEN_ENCRYPTION_KEY', 'PUBLIC_BASE_URL'] as const;
+const META_VARIABLES = ['IG_APP_ID', 'IG_APP_SECRET', 'PUBLIC_BASE_URL'] as const;
 
+/** The encryption key alone enables the session mode; the Meta variables are all-or-nothing and need the key too. */
 function readInstagramConfig(env: NodeJS.ProcessEnv): InstagramServerConfig | null {
-  const values = INSTAGRAM_VARIABLES.map((name) => env[name]?.trim() ?? '');
-  const missing = INSTAGRAM_VARIABLES.filter((_, index) => !values[index]);
-  if (missing.length === INSTAGRAM_VARIABLES.length) return null;
-  if (missing.length > 0) {
-    throw new Error(`Instagram is only partially configured; missing: ${missing.join(', ')}`);
+  const encryptionKey = env.IG_TOKEN_ENCRYPTION_KEY?.trim() ?? '';
+  const values = META_VARIABLES.map((name) => env[name]?.trim() ?? '');
+  const missing: string[] = META_VARIABLES.filter((_, index) => !values[index]);
+  const withoutMeta = missing.length === META_VARIABLES.length;
+  if (withoutMeta && !encryptionKey) return null;
+  if (!withoutMeta) {
+    if (!encryptionKey) missing.push('IG_TOKEN_ENCRYPTION_KEY');
+    if (missing.length > 0) throw new Error(`Instagram is only partially configured; missing: ${missing.join(', ')}`);
   }
-  const [appId, appSecret, encryptionKey, publicBaseUrl] = values as [string, string, string, string];
   parseEncryptionKey(encryptionKey);
+  if (withoutMeta) return { encryptionKey, meta: null };
+
+  const [appId, appSecret, publicBaseUrl] = values as [string, string, string];
   let protocol: string;
   try {
     protocol = new URL(publicBaseUrl).protocol;
@@ -47,7 +59,7 @@ function readInstagramConfig(env: NodeJS.ProcessEnv): InstagramServerConfig | nu
   }
   if (protocol !== 'https:') throw new Error('PUBLIC_BASE_URL must use https');
   const configId = env.IG_CONFIG_ID?.trim() || undefined;
-  return { appId, appSecret, encryptionKey, publicBaseUrl, ...(configId ? { configId } : {}) };
+  return { encryptionKey, meta: { appId, appSecret, publicBaseUrl, ...(configId ? { configId } : {}) } };
 }
 
 /**

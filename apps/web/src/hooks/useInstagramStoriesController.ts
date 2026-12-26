@@ -18,12 +18,15 @@ import {
   updateInstagramSettings,
 } from '../api/client';
 
-export type SettingsDraft = Record<Exclude<keyof InstagramSettings, 'musicFallbackAsImage'>, string> & {
+/** Zahlenfelder des Einstellungsformulars; der Anbieter-Modus hat seinen eigenen Umschalter. */
+type NumericSettingKey = Exclude<keyof InstagramSettings, 'musicFallbackAsImage' | 'providerMode'>;
+
+export type SettingsDraft = Record<NumericSettingKey, string> & {
   musicFallbackAsImage: boolean;
 };
 
 export const SETTING_RANGES: ReadonlyArray<{
-  key: Exclude<keyof InstagramSettings, 'musicFallbackAsImage'>;
+  key: NumericSettingKey;
   min: number;
   max: number;
   label: string;
@@ -342,7 +345,7 @@ export function useInstagramStoriesController({
   const handleSaveSettings = (e: FormEvent) => {
     e.preventDefault();
     if (!draft) return;
-    const values: Partial<Record<keyof InstagramSettings, number>> = {};
+    const values: Partial<Record<NumericSettingKey, number>> = {};
     for (const range of SETTING_RANGES) {
       const raw = draft[range.key].trim();
       const value = Number(raw);
@@ -352,7 +355,8 @@ export function useInstagramStoriesController({
       }
       values[range.key] = value;
     }
-    const body: InstagramSettings = {
+    // Ohne `providerMode`: Speichern darf einen Moduswechsel aus einem anderen Fenster nicht zurückdrehen.
+    const body: Omit<InstagramSettings, 'providerMode'> = {
       pollIntervalMinutes: values.pollIntervalMinutes!,
       minVideoDurationSec: values.minVideoDurationSec!,
       imageDurationSec: values.imageDurationSec!,

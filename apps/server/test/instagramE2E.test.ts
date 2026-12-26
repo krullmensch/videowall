@@ -25,10 +25,8 @@ if (!toolsAvailable) console.warn('Instagram-E2E: ffmpeg/ffprobe fehlen - Test w
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const CONFIG: InstagramServerConfig = {
-  appId: 'test-app-id',
-  appSecret: 'test-app-secret',
   encryptionKey: 'c'.repeat(64),
-  publicBaseUrl: 'https://wall.example.org',
+  meta: { appId: 'test-app-id', appSecret: 'test-app-secret', publicBaseUrl: 'https://wall.example.org' },
 };
 const IG_MEDIA_ID = 'ig-story-e2e-1';
 const SILENT = { info: () => undefined, warn: () => undefined, error: () => undefined };

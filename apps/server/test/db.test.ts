@@ -64,10 +64,8 @@ describe('server configuration', () => {
   it('reads a complete Instagram configuration', () => {
     const config = readConfig({ ...igEnv });
     expect(config.instagram).toEqual({
-      appId: 'app-id',
-      appSecret: 'app-secret',
       encryptionKey: 'a'.repeat(64),
-      publicBaseUrl: 'https://wall.example.test',
+      meta: { appId: 'app-id', appSecret: 'app-secret', publicBaseUrl: 'https://wall.example.test' },
     });
   });
 

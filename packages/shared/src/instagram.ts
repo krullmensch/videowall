@@ -8,6 +8,19 @@ export type InstagramConnectionStatus = 'disconnected' | 'connected' | 'expiring
 export type InstagramMediaType = 'VIDEO' | 'IMAGE';
 export type InstagramSourceKind = 'video' | 'image' | 'music_thumbnail_fallback';
 export type InstagramStoryStatus = 'active' | 'blocked' | 'expired';
+/** `meta` = official Graph API per channel; `session` = one dummy account's browser session for all channels. */
+export type InstagramProviderMode = 'meta' | 'session';
+export type InstagramDummySessionStatus = 'disconnected' | 'connected' | 'checkpoint' | 'expired' | 'error';
+
+/** Dummy-account session as exposed to the admin UI (never contains the cookie). */
+export interface InstagramDummySessionInfo {
+  /** True when an encrypted session cookie is stored, whatever its status. */
+  configured: boolean;
+  status: InstagramDummySessionStatus;
+  username: string | null;
+  updatedAt: string | null;
+  error: string | null;
+}
 
 export type StoryPresetId = 'sync_3x' | 'center_blur_qr';
 export type Sync3xConfig = Record<string, never>;
@@ -72,6 +85,7 @@ export interface InstagramStory {
 }
 
 export interface InstagramSettings {
+  providerMode: InstagramProviderMode;
   pollIntervalMinutes: number;
   minVideoDurationSec: number;
   imageDurationSec: number;
@@ -97,6 +111,7 @@ export const DEFAULT_CENTER_BLUR_QR_CONFIG: CenterBlurQrConfig = {
 };
 
 export const DEFAULT_INSTAGRAM_SETTINGS: InstagramSettings = {
+  providerMode: 'meta',
   pollIntervalMinutes: 3,
   minVideoDurationSec: 20,
   imageDurationSec: 12,
