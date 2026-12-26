@@ -118,8 +118,9 @@ describe('MobileTopBar templates trigger', () => {
     expect(onOpenTemplates).toHaveBeenCalledTimes(2);
   });
 
-  // jsdom has no layout: with five icons, 375–429 px screens only fit with these two rules.
-  it('makes room for the duration and save status on narrow phones', () => {
+  // jsdom has no layout: below 430 px the „?“ button makes way, so every visible button stays 44 × 44.
+  it('keeps 44 px touch targets and drops the tutorial button below 430 px', async () => {
+    const user = userEvent.setup();
     render(
       <MobileTopBar
         {...baseProps}
@@ -132,10 +133,15 @@ describe('MobileTopBar templates trigger', () => {
       />,
     );
     for (const name of ['Menü', 'Tutorial starten', 'Vorlagen', 'Rückgängig', 'Wiederholen']) {
-      expect(screen.getByRole('button', { name })).toHaveClass('max-[429px]:w-9', 'h-11');
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveClass('size-11');
+      expect(button.className).not.toMatch(/(^| )max-\[\d+px\]:w-/);
     }
+    expect(screen.getByRole('button', { name: 'Tutorial starten' })).toHaveClass('max-[429px]:hidden');
     expect(screen.getByText('> 60s').parentElement).toHaveClass('whitespace-nowrap');
     expect(screen.getByText('Gespeichert')).toHaveClass('whitespace-nowrap');
+    await user.click(screen.getByRole('button', { name: 'Menü' }));
+    expect(await screen.findByRole('menuitem', { name: 'Tutorial starten' })).toBeInTheDocument();
   });
 
   it('shows neither without a handler', async () => {

@@ -48,6 +48,6 @@ export const WALL_TEMPLATE_ITEMS: readonly TemplateDownloadItem[] = [
     title: 'Ebenenvorlage (PSD)',
     software: 'Adobe / Affinity / DaVinci',
     path: '/templates/videowand-3438x1920-vorlage.psd',
-    description: 'Getrennte Ebenen und Hilfslinien an den Monitorkanten.',
+    description: 'Getrennte Ebenen und Hilfslinien an den Monitorkanten. Für DaVinci-Overlay besser das PNG verwenden.',
   },
 ];

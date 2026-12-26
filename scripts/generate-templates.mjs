@@ -138,9 +138,9 @@ function drawStrips(image) {
         image.data.set((x + y) % 32 < 10 ? STRIP_HATCH : STRIP_FILL, (y * image.width + x) * 4);
       }
     }
-    // The labels leave the middle of the strip free.
-    drawText(image, 'STEG (99 PX)', left + BEZEL / 2, 480, 5, WHITE, { vertical: true });
-    drawText(image, 'KEIN WICHTIGER INHALT', left + BEZEL / 2, 1440, 5, WHITE, { vertical: true });
+    // The labels leave the middle of the strip free; rotated text reads bottom-up, so the first one sits below.
+    drawText(image, 'STEG (99 PX)', left + BEZEL / 2, 1440, 5, WHITE, { vertical: true });
+    drawText(image, 'KEIN WICHTIGER INHALT', left + BEZEL / 2, 480, 5, WHITE, { vertical: true });
   }
 }
 

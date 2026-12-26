@@ -184,6 +184,27 @@ describe('videowand-3438x1920-overlay.png', () => {
   });
 });
 
+describe('strip labels', () => {
+  it('read bottom-up: „STEG (99 PX)“ below, „KEIN WICHTIGER INHALT“ above', () => {
+    const png = decodePng(read('videowand-3438x1920-overlay.png'));
+    const inkHeight = (left: number, y0: number, y1: number) => {
+      const rows: number[] = [];
+      for (let y = y0; y < y1; y++) {
+        for (let x = left; x < left + 99; x++) {
+          const { g, a } = png.pixel(x, y);
+          if (a === 255 && g === 255) {
+            rows.push(y);
+            break;
+          }
+        }
+      }
+      return rows[rows.length - 1] - rows[0];
+    };
+    // The longer text is the second one in reading order, so it sits on top.
+    for (const left of [1080, 2259]) expect(inkHeight(left, 960, 1920)).toBeLessThan(inkHeight(left, 0, 960));
+  });
+});
+
 describe('videowand-einzelmonitor-1080x1920.png', () => {
   it('is a transparent 1080×1920 RGBA PNG with border and safe margin', () => {
     const png = decodePng(read('videowand-einzelmonitor-1080x1920.png'));

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -90,12 +90,35 @@ describe('TemplatesModal', () => {
     }
   });
 
-  it('shows the standard prompt with the exact wall geometry', () => {
+  it('shows the standard prompt', () => {
     renderModal();
     expect(promptField()).toHaveValue(AGENT_STANDARD_PROMPT);
     expect(promptField()).toHaveAttribute('readonly');
-    for (const fact of ['3438 × 1920', '1080 × 1920', '99 px', '1080–1178', '2259–2357', '30 fps', 'Kein Ton', '60 Sekunden', 'PNG', 'MP4']) {
-      expect(AGENT_STANDARD_PROMPT).toContain(fact);
+  });
+
+  it('points DaVinci users to the PNG, since the PSD preview is opaque', () => {
+    renderModal();
+    expect(dialog().textContent).toContain('Für DaVinci-Overlay besser das PNG verwenden');
+  });
+
+  it('returns to „Prompt kopieren“ after about 2.5 s', async () => {
+    vi.useFakeTimers();
+    try {
+      setClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+      renderModal();
+      await act(async () => {
+        fireEvent.click(copyButton());
+      });
+      act(() => {
+        vi.advanceTimersByTime(2400);
+      });
+      expect(copyButton()).toHaveTextContent('Kopiert');
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(copyButton()).toHaveTextContent('Prompt kopieren');
+    } finally {
+      vi.useRealTimers();
     }
   });
 

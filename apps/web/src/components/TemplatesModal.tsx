@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Check, Copy, Download, Xmark } from 'iconoir-react';
 import { AGENT_STANDARD_PROMPT } from '../config/agentPrompt';
@@ -33,11 +33,18 @@ const SOFTWARE_HINTS = [
 ];
 
 const heading = 'text-[13px] font-semibold text-zinc-100';
+const COPIED_LABEL_MS = 2500;
 
 /** Read-only prompt with copy button; mounted with the popup, so its status resets on close. */
 function PromptSection() {
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+
+  useEffect(() => {
+    if (status !== 'copied') return;
+    const timer = setTimeout(() => setStatus('idle'), COPIED_LABEL_MS);
+    return () => clearTimeout(timer);
+  }, [status]);
 
   /** For plain HTTP or a denied permission: copy the selection of the visible field. */
   const copySelection = () => {
