@@ -15,8 +15,6 @@ const API_BASE = `${WEB_BASE}/api/v1`;
 const WEB_APP_ID = '936619743392459';
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
-/** Always-existing public profile used to probe the session when the account endpoint is unavailable. */
-const PROBE_HANDLE = 'instagram';
 const MAX_INPUT_LENGTH = 16_384;
 const MAX_SESSION_ID_LENGTH = 1024;
 const RELOGIN_HINT = 'Bitte einen neuen Session-Cookie speichern.';
@@ -31,10 +29,11 @@ export interface DummySessionCredentials {
 }
 
 /**
- * `expired`/`checkpoint`: the session is unusable until an admin acts. `rate_limited`/`transient`: try again
- * later. `not_found`: only the requested profile is affected.
+ * `expired`/`checkpoint`: the session is unusable until an admin acts. `rate_limited`/`transient` (outage,
+ * network): Instagram as a whole should be left alone for a while. `not_found`/`unexpected` (refused or
+ * malformed answer): says something about this one request only, other profiles may still work.
  */
-export type DummySessionErrorKind = 'expired' | 'checkpoint' | 'rate_limited' | 'not_found' | 'transient';
+export type DummySessionErrorKind = 'expired' | 'checkpoint' | 'rate_limited' | 'transient' | 'not_found' | 'unexpected';
 
 export class DummySessionError extends InstagramApiError {
   readonly kind: DummySessionErrorKind;
@@ -183,10 +182,11 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
     } catch (error) {
       // Only a refusal of this particular endpoint (e.g. "useragent mismatch") says nothing about the session.
       const endpointRefused = error instanceof DummySessionError
-        && (error.kind === 'not_found' || (error.kind === 'transient' && error.status >= 400 && error.status < 500));
-      if (!endpointRefused) throw error;
-      await this.resolveUserId(PROBE_HANDLE, creds);
-      return creds.dsUserId ? { userId: creds.dsUserId } : {};
+        && (error.kind === 'not_found' || error.kind === 'unexpected') && error.status >= 400;
+      if (!endpointRefused || !creds.dsUserId) throw error;
+      // Stories require a login, unlike public profiles, so a well-formed answer proves the session.
+      await this.fetchReelItems(label, creds.dsUserId, creds);
+      return { userId: creds.dsUserId };
     }
     if (!isRecord(body.user)) throw this.unexpected(label);
     const result: { username?: string; userId?: string } = {};
@@ -221,19 +221,26 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
   ): Promise<{ webUserId: string; stories: RemoteInstagramStory[] }> {
     const label = 'Story-Abruf';
     const webUserId = cachedWebUserId ?? (await this.resolveUserId(handle, creds));
-    const body = await this.requestJson(label, `/feed/reels_media/?reel_ids=${encodeURIComponent(webUserId)}`, creds);
+    const items = await this.fetchReelItems(label, webUserId, creds);
+    const stories = items.map(toRemoteStory).filter((story) => story !== null);
+    // Not one readable item means the format changed, not that the stories are gone.
+    if (items.length > 0 && stories.length === 0) throw this.unexpected(label);
+    return { webUserId, stories };
+  }
 
-    // Missing stories are expired by the caller, so anything but a well-formed answer must throw, not yield [].
+  /** Raw story items of a user; missing stories are expired by the caller, so malformed answers throw, never yield []. */
+  private async fetchReelItems(label: string, webUserId: string, creds: DummySessionCredentials): Promise<unknown[]> {
+    const body = await this.requestJson(label, `/feed/reels_media/?reel_ids=${encodeURIComponent(webUserId)}`, creds);
     const reels = isRecord(body.reels)
       ? Object.entries(body.reels)
       : Array.isArray(body.reels_media)
         ? body.reels_media.map((reel): [string, unknown] => [isRecord(reel) ? String(reel.id) : '', reel])
         : null;
     if (!reels) throw this.unexpected(label);
-    if (reels.length === 0) return { webUserId, stories: [] };
+    if (reels.length === 0) return [];
     const reel = reels.find(([id]) => id === webUserId)?.[1];
     if (!isRecord(reel) || !Array.isArray(reel.items)) throw this.unexpected(label);
-    return { webUserId, stories: reel.items.map(toRemoteStory).filter((story) => story !== null) };
+    return reel.items;
   }
 
   /** Media live on Instagram's CDN with signed URLs; the session cookie is deliberately not sent there. */
@@ -260,7 +267,7 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
   }
 
   private unexpected(label: string, status = 200): DummySessionError {
-    return new DummySessionError('transient', `${label}: unerwartete Antwort von Instagram.`, status);
+    return new DummySessionError('unexpected', `${label}: unerwartete Antwort von Instagram.`, status);
   }
 
   private async requestJson(label: string, path: string, creds: DummySessionCredentials): Promise<Record<string, unknown>> {
@@ -301,6 +308,7 @@ const KIND_MESSAGES: Record<DummySessionErrorKind, string> = {
   rate_limited: 'Instagram drosselt die Abfragen',
   not_found: 'Nicht gefunden',
   transient: 'Instagram ist vorübergehend nicht erreichbar',
+  unexpected: 'Instagram hat die Anfrage abgelehnt',
 };
 
 /** Failure class of a response, `null` when it is usable. Explicit markers beat the bare HTTP status. */
@@ -309,7 +317,7 @@ function classify(response: Response, body: Record<string, unknown> | null, text
   if (status >= 300 && status < 400) {
     const location = response.headers.get('location') ?? '';
     if (/\/(?:challenge|checkpoint|accounts\/suspended)\b/.test(location)) return 'checkpoint';
-    return /\/accounts\/login\b/.test(location) ? 'expired' : 'transient';
+    return /\/accounts\/login\b/.test(location) ? 'expired' : 'unexpected';
   }
   const failed = !response.ok || body?.status === 'fail';
   if (body && failed) {
@@ -322,6 +330,7 @@ function classify(response: Response, body: Record<string, unknown> | null, text
   if (status === 429) return 'rate_limited';
   if (status === 401 || status === 403) return 'expired';
   if (status === 404) return 'not_found';
-  if (failed) return 'transient';
+  if (status >= 500 || status === 408) return 'transient';
+  if (failed) return 'unexpected';
   return !body && /\/accounts\/login\b/.test(text) ? 'expired' : null;
 }

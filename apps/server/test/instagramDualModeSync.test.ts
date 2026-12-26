@@ -1,3 +1,4 @@
+import { existsSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstagramServerConfig } from '../src/config.js';
 import type { MediaProber } from '../src/media/probe.js';
@@ -79,7 +80,7 @@ describe('Instagram dual-mode sync and session routes', () => {
     exchangeCodeForLongLivedToken: async () => { throw new Error('not used'); },
     refreshLongLivedToken: async () => { refreshCalls += 1; return { accessToken: 'new', expiresInSec: 5_000_000 }; },
     fetchActiveStories: async (igUserId) => { metaCalls.push(igUserId); return metaStories(); },
-    downloadMedia: async () => { throw new Error('not used'); },
+    downloadMedia: async (_url, targetPath) => { writeFileSync(targetPath, 'video'); },
   };
 
   async function start(instagram: InstagramServerConfig | null) {
@@ -232,7 +233,6 @@ describe('Instagram dual-mode sync and session routes', () => {
       ['HTTP 429', THROTTLED],
       ['HTTP 503', () => json({}, 503)],
       ['a network failure', () => { throw new TypeError('fetch failed'); }],
-      ['a malformed answer', () => json({ status: 'ok' })],
     ] as const)('backs off globally 5/15/30/60 min on %s without expiring session or stories', async (_name, reply) => {
       useSession();
       enable('design_hsbi', 'digital_hsbi');
@@ -283,6 +283,34 @@ describe('Instagram dual-mode sync and session routes', () => {
       expect(channel('design_hsbi').lastSyncError).toBeNull();
       expect(activeIds('design_hsbi')).toEqual(['901']);
       expect(session()).toMatchObject({ status: 'connected', error: null });
+    });
+
+    it.each([
+      ['HTTP 400', () => json({ message: `invalid reel ${COOKIE}`, status: 'fail' }, 400)],
+      ['a malformed answer', () => json({ status: 'ok' })],
+      ['unreadable items', () => json({ reels: { 1002: { items: [{ pk: '801', media_type: 2 }] } }, status: 'ok' })],
+    ] as const)('keeps polling the other channels when one answers with %s', async (_name, reply) => {
+      useSession();
+      enable('digital_hsbi', 'design_hsbi'); // digital_hsbi (1002) is polled first
+      ig.stories['1002'] = [story('801')];
+      await sync().syncAll();
+
+      ig.stories['1001'] = [story('901')];
+      ig.api = (url) => (url.searchParams.get('reel_ids') === '1002' ? reply() : null);
+      const summary = await sync().syncAll();
+      expect(summary).toMatchObject({ synced: 1, failed: 1, skipped: 0 });
+      expect(summary.channels[0]).not.toHaveProperty('sessionFailure');
+      expect(activeIds('design_hsbi')).toEqual(['901']);
+      expect(activeIds('digital_hsbi')).toEqual(['801']); // a failed poll never expires stories
+      expect(channel('digital_hsbi').lastSyncError).toContain('Story-Abruf');
+      expect(channel('digital_hsbi').lastSyncError).not.toContain('topSECRET');
+      expect(channel('design_hsbi').lastSyncError).toBeNull();
+      expect(session()).toMatchObject({ status: 'connected', error: null });
+
+      // No global pause either: the very next cycle asks both channels again.
+      ig.api = null;
+      expect((await sync().syncAll()).synced).toBe(2);
+      expect(channel('digital_hsbi').lastSyncError).toBeNull();
     });
 
     it('sends nothing without a stored session', async () => {
@@ -352,6 +380,75 @@ describe('Instagram dual-mode sync and session routes', () => {
 
       repo().disconnectChannel(id);
       expect(repo().getChannelWebUserId(id)).toBe('1001');
+    });
+
+    it('meta → session → meta within 24 h brings the live stories back and keeps blocked ones blocked', async () => {
+      connectMeta('design_hsbi');
+      enable('design_hsbi');
+      const posted = new Date(START.getTime() - HOUR).toISOString();
+      const remote = (id: string) => ({ id, mediaType: 'VIDEO' as const, mediaUrl: `https://cdn.example/${id}.mp4`, timestamp: posted });
+      metaStories = async () => [remote('m1'), remote('m2'), remote('m3')];
+      await sync().syncAll();
+      const record = (id: string) => repo().findStoryByIgMediaId(id)!;
+      const { id: storyId, targetConfigHash, localMediaPath, expiresAt } = record('m1');
+      repo().promoteRenderedStory(storyId, { outputId: 'story_x_deadbeef', configHash: targetConfigHash, dauer: 20, vorschauBild: '/p.jpg' });
+      repo().setStoryRenderState(record('m2').id, { renderStatus: 'fehler', renderFehler: 'kaputt' });
+      repo().blockStory(record('m3').id);
+
+      useSession();
+      ig.stories['1001'] = [story('901')];
+      await sync().syncAll();
+      expect(activeIds('design_hsbi')).toEqual(['901']);
+      expect(record('m1').status).toBe('expired');
+      expect(existsSync(localMediaPath!)).toBe(false);
+      expect(record('m3').status).toBe('blocked');
+
+      advance(HOUR);
+      repo().updateSettings({ providerMode: 'meta' });
+      const back = (await sync().syncAll()).channels[0]!;
+      expect(back).toMatchObject({ newStories: 2, expiredStories: 1, itemErrors: [] });
+      expect(activeIds('design_hsbi').sort()).toEqual(['m1', 'm2']);
+      expect(record('m1')).toMatchObject({
+        id: storyId, expiresAt, renderStatus: 'geplant', activeRenderId: null, renderedConfigHash: null, renderedDauer: null, localMediaPath,
+      });
+      expect(record('m1').vorschauBild).toBeUndefined();
+      expect(existsSync(localMediaPath!)).toBe(true);
+      expect(record('m2')).toMatchObject({ status: 'active', renderStatus: 'geplant' });
+      expect(record('m2').renderFehler).toBeUndefined();
+      expect(repo().listPendingStoryRenderJobs().map((job) => job.igMediaId).sort()).toEqual(['m1', 'm2']);
+      expect(record('m3').status).toBe('blocked');
+
+      // Same in the other direction, and nothing is downloaded twice while a story simply stays.
+      repo().updateSettings({ providerMode: 'session' });
+      expect((await sync().syncAll()).channels[0]).toMatchObject({ newStories: 1, expiredStories: 2 });
+      expect((await sync().syncAll()).channels[0]).toMatchObject({ newStories: 0, expiredStories: 0 });
+      expect(activeIds('design_hsbi')).toEqual(['901']);
+      expect(record('m3').status).toBe('blocked');
+
+      // The 24 h limit still ends blocked stories and is never extended by a reactivation.
+      advance(24 * HOUR);
+      await sync().syncAll();
+      expect(record('m3').status).toBe('expired');
+      repo().updateSettings({ providerMode: 'meta' });
+      expect((await sync().syncAll()).channels[0]).toMatchObject({ newStories: 0 });
+      expect(activeIds('design_hsbi')).toEqual([]);
+    });
+
+    it('leaves a story expired when its reactivation download fails, and retries it', async () => {
+      useSession();
+      enable('design_hsbi');
+      ig.stories['1001'] = [story('901')];
+      await sync().syncAll();
+      ig.stories['1001'] = [];
+      await sync().syncAll();
+      expect(activeIds('design_hsbi')).toEqual([]);
+
+      ig.stories['1001'] = [{ ...story('901'), video_versions: [{ width: 1, url: 'http://cdn.example/901.mp4' }] }];
+      expect((await sync().syncAll()).channels[0]!.itemErrors).toHaveLength(1);
+      expect(activeIds('design_hsbi')).toEqual([]);
+      ig.stories['1001'] = [story('901')];
+      expect((await sync().syncAll()).channels[0]).toMatchObject({ newStories: 1, itemErrors: [] });
+      expect(activeIds('design_hsbi')).toEqual(['901']);
     });
 
     it('discards a poll that was overtaken by a provider switch', async () => {

@@ -229,7 +229,7 @@ export class InstagramSyncService {
       });
     } catch (error) {
       const message = this.describe(error, secrets);
-      if (!(error instanceof DummySessionError) || error.kind === 'not_found') {
+      if (!(error instanceof DummySessionError) || error.kind === 'not_found' || error.kind === 'unexpected') {
         instagram.recordSessionSync(channelId, this.now().toISOString(), message.slice(0, MAX_ERROR_LENGTH));
         return this.sessionFailed(channelId, message);
       }
@@ -367,7 +367,7 @@ export class InstagramSyncService {
     return { channelId, status: 'synced', newStories, expiredStories: expired.length, itemErrors, skippedStories };
   }
 
-  /** Returns true when a new story was downloaded and registered. */
+  /** Returns true when a new or returning story was downloaded and registered. */
   private async processStory(
     channelId: string,
     story: RemoteInstagramStory,
@@ -379,8 +379,11 @@ export class InstagramSyncService {
     const nowIso = this.now().toISOString();
 
     const known = instagram.findStoryByIgMediaId(story.id);
-    if (known) {
-      // Already stored (also blocked/expired ones): just refresh `last_seen_at`; never download again.
+    // Expired before its time: it had vanished from the feed, typically because the other provider was active
+    // (its ids differ). Its files are gone, so it is fetched and rendered again. Blocked stories stay blocked.
+    const returning = known?.status === 'expired' && known.channelId === channelId && known.expiresAt > nowIso;
+    if (known && !returning) {
+      // Already stored: just refresh `last_seen_at`; never download again.
       instagram.upsertDiscoveredStory({
         channelId,
         igMediaId: story.id,
@@ -410,20 +413,28 @@ export class InstagramSyncService {
     try {
       await download(plan.url, targetPath);
       const probe = await prober.probe(targetPath);
-      instagram.upsertDiscoveredStory({
-        channelId,
-        igMediaId: story.id,
-        mediaType: story.mediaType,
+      const media = {
         sourceKind: plan.sourceKind,
-        postedAt,
-        expiresAt,
-        seenAt: nowIso,
         localMediaPath: targetPath,
         mimeType: probe.mimeType,
         breite: probe.breite,
         hoehe: probe.hoehe,
         sourceDauer: probe.typ === 'video' ? probe.dauer ?? null : null,
         targetConfigHash,
+      };
+      if (known) {
+        const reactivated = instagram.reactivateExpiredStory(known.id, { ...media, seenAt: nowIso });
+        if (!reactivated) this.deleteQuietly(targetPath); // the channel was removed during the download
+        return reactivated;
+      }
+      instagram.upsertDiscoveredStory({
+        ...media,
+        channelId,
+        igMediaId: story.id,
+        mediaType: story.mediaType,
+        postedAt,
+        expiresAt,
+        seenAt: nowIso,
       });
       return true;
     } catch (error) {

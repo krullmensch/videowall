@@ -141,6 +141,14 @@ export interface UpsertDiscoveredStoryInput {
   targetConfigHash: string;
 }
 
+export type ReactivateStoryInput = Pick<UpsertDiscoveredStoryInput, 'sourceKind' | 'seenAt' | 'targetConfigHash'> & {
+  localMediaPath: string;
+  mimeType: string | null;
+  breite: number | null;
+  hoehe: number | null;
+  sourceDauer: number | null;
+};
+
 export interface StoryRenderStatePatch {
   renderStatus?: RenderStatus;
   renderFortschritt?: number | null;
@@ -565,6 +573,24 @@ export class InstagramRepo {
     return { story: this.publicById(id)!, created };
   }
 
+  /**
+   * Put an expired story back on the wall with freshly downloaded media. Everything about the old render is
+   * cleared because its files were deleted on expiry; `expires_at` stays. Returns `false` unless it was `expired`.
+   */
+  reactivateExpiredStory(id: string, input: ReactivateStoryInput): boolean {
+    return this.db.prepare(`
+      UPDATE instagram_stories
+      SET status = 'active', source_kind = ?, last_seen_at = ?, local_media_path = ?, mime_type = ?, breite = ?,
+          hoehe = ?, source_dauer = ?, target_config_hash = ?, render_status = 'geplant', render_fortschritt = NULL,
+          render_fehler = NULL, rendered_config_hash = NULL, active_render_id = NULL, rendered_dauer = NULL,
+          vorschau_bild = NULL, updated_at = ?
+      WHERE id = ? AND status = 'expired'
+    `).run(
+      input.sourceKind, input.seenAt, input.localMediaPath, input.mimeType, input.breite, input.hoehe,
+      input.sourceDauer, input.targetConfigHash, this.now().toISOString(), id,
+    ).changes > 0;
+  }
+
   getStoryById(id: string): InstagramStory | null {
     return this.publicById(id);
   }
@@ -661,12 +687,15 @@ export class InstagramRepo {
     }));
   }
 
-  /** Expire the channel's stories that Instagram no longer returns. */
+  /**
+   * Expire the channel's active stories that Instagram no longer returns. Blocked ones are not on the wall anyway
+   * and stay blocked until their 24 h are over, so the admin's decision holds if they are listed again.
+   */
   markMissingStoriesExpired(channelId: string, seenIgMediaIds: string[], _nowIso: string): ExpiredStoryInfo[] {
     const seen = new Set(seenIgMediaIds);
     return this.db.transaction(() => {
       const rows = (this.db
-        .prepare(`${STORY_SELECT} WHERE s.channel_id = ? AND s.status != 'expired' ORDER BY s.posted_at ASC, s.id ASC`)
+        .prepare(`${STORY_SELECT} WHERE s.channel_id = ? AND s.status = 'active' ORDER BY s.posted_at ASC, s.id ASC`)
         .all(channelId) as StoryRow[]).filter((row) => !seen.has(row.ig_media_id));
       return this.expireRows(rows);
     })();

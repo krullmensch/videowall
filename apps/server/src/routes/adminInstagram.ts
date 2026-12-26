@@ -257,7 +257,7 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
       app.log.warn(`Instagram-OAuth fehlgeschlagen (${error instanceof Error ? error.name : 'Fehler'}).`);
       return finish('oauth_failed');
     }
-    if (channel.enabled) {
+    if (channel.enabled && instagram.getSettings().providerMode === 'meta') {
       // The first sync outlives this redirect; notify again once its stories are there.
       void ctx.instagramSync.syncChannel(channel.id, { force: true })
         .then(() => ctx.events.emitAdmin('instagram'))

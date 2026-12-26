@@ -114,13 +114,26 @@ describe('DummySessionInstagramProvider.verifySession', () => {
     expect(calls[0]!.headers.get('cookie')).toBe(`sessionid=${SESSION_ID}`);
   });
 
-  it('falls back to a profile lookup when the account endpoint is refused for other reasons', async () => {
-    const { provider, calls } = setup(
-      json({ message: 'useragent mismatch', status: 'fail' }, 400),
-      json({ data: { user: { id: '25025320' } }, status: 'ok' }),
-    );
+  const REFUSED = () => json({ message: 'useragent mismatch', status: 'fail' }, 400);
+
+  it('falls back to the login-only story endpoint when the account endpoint is refused for other reasons', async () => {
+    const { provider, calls } = setup(REFUSED(), json({ reels: {}, reels_media: [], status: 'ok' }));
     expect(await provider.verifySession(CREDS)).toEqual({ userId: '12345678' });
-    expect(calls[1]!.url.pathname).toBe('/api/v1/users/web_profile_info/');
+    expect(calls[1]!.url.pathname + calls[1]!.url.search).toBe('/api/v1/feed/reels_media/?reel_ids=12345678');
+  });
+
+  it.each<[string, Reply, string]>([
+    ['a logged-out session', json({ message: 'login_required', status: 'fail' }, 401), 'expired'],
+    ['a malformed answer', json({ status: 'ok' }), 'unexpected'],
+  ])('does not confirm %s through the fallback', async (_name, reply, kind) => {
+    const { provider } = setup(REFUSED(), reply);
+    expect((await failure(provider.verifySession(CREDS))).kind).toBe(kind);
+  });
+
+  it('reports the refusal when no user id is known for the fallback', async () => {
+    const { provider, calls } = setup(REFUSED());
+    expect((await failure(provider.verifySession({ sessionId: SESSION_ID, csrfToken: 'csrfSECRET' }))).kind).toBe('unexpected');
+    expect(calls).toHaveLength(1);
   });
 
   it.each<[string, Reply, string]>([
@@ -216,6 +229,11 @@ describe('DummySessionInstagramProvider.fetchActiveStoriesByHandle', () => {
     expect((await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS)).stories).toHaveLength(1);
   });
 
+  it('accepts a reel whose item list is empty', async () => {
+    const { provider } = setup(reels([]));
+    expect((await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS)).stories).toEqual([]);
+  });
+
   it('returns an empty list only for a well-formed answer without a reel', async () => {
     const { provider } = setup(json({ reels: {}, reels_media: [], status: 'ok' }));
     expect(await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS)).toEqual({ webUserId: '777', stories: [] });
@@ -228,9 +246,12 @@ describe('DummySessionInstagramProvider.fetchActiveStoriesByHandle', () => {
     ['status fail', () => json({ reels: {}, status: 'fail' })],
     ['HTML', () => html('<html>Wartung</html>')],
     ['a JSON list', () => json([])],
-  ])('throws a transient error instead of reporting "no stories" for %s', async (_name, reply) => {
+    ['HTTP 400', () => json({ message: 'invalid reel', status: 'fail' }, 400)],
+    ['an unrelated redirect', () => redirect('https://www.instagram.com/')],
+    ['items of which none is readable', () => reels([{ ...video, taken_at: undefined }, { ...image, media_type: 'photo' }])],
+  ])('throws a channel-level error instead of reporting "no stories" for %s', async (_name, reply) => {
     const { provider } = setup(reply);
-    expect((await failure(provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS))).kind).toBe('transient');
+    expect(await failure(provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS))).toMatchObject({ kind: 'unexpected', retryable: false });
   });
 
   it.each<[string, () => Response]>([

@@ -1,5 +1,5 @@
 import { existsSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstagramStory } from '@videowand/shared';
 import type { InstagramServerConfig } from '../src/config.js';
 import {
@@ -600,6 +600,20 @@ describe('admin instagram routes', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(syncedChannels).toEqual([]);
       expect(ig().findChannelByHandle('design_hsbi')!.connectionStatus).toBe('connected');
+    });
+
+    it('does not start a sync while the dummy-account mode is active', async () => {
+      const cookie = await t.loginAdmin();
+      const channel = channelByHandle('design_hsbi');
+      ig().updateChannel(channel.id, { enabled: true });
+      ig().updateSettings({ providerMode: 'session' });
+      const syncChannel = vi.spyOn(t.app.ctx.instagramSync, 'syncChannel');
+      const started = await req(cookie, 'GET', `/api/admin/instagram/channels/${channel.id}/oauth/start`);
+      const state = new URL(started.headers.location as string).searchParams.get('state')!;
+      const res = await req(cookie, 'GET', `${CALLBACK}?code=abc&state=${state}`);
+      expect(res.headers.location).toBe('/admin?tab=instagram&oauth=ok');
+      expect(ig().findChannelByHandle('design_hsbi')!.connectionStatus).toBe('connected');
+      expect(syncChannel).not.toHaveBeenCalled();
     });
   });
 });
