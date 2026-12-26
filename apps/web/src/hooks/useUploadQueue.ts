@@ -5,7 +5,7 @@ import { ApiError, uploadAssetWithTus } from '../api/client';
 export const HEIC_ERROR_MESSAGE =
   "HEIC-Fotos werden nicht direkt unterstützt. Bitte als JPEG auswählen oder in den iOS-Kameraeinstellungen 'Maximale Kompatibilität' aktivieren.";
 export const PDF_ERROR_MESSAGE =
-  'PDF-Dateien werden nicht unterstützt. Tipp (z. B. Canva/PowerPoint): Als PNG (Bild) oder MP4 (Video) exportieren.';
+  'PDF-Dateien werden nicht unterstützt. Tipp: Als PNG (Bild) oder MP4 (Video) exportieren.';
 export const LARGE_FILE_WARNING = 'Große Datei – Upload kann im Mobilfunk länger dauern. App offen lassen.';
 export const LARGE_FILE_BYTES = 200 * 1024 * 1024;
 

@@ -8,7 +8,6 @@ import {
   Calendar,
   Check,
   Download,
-  Drag,
   Erase,
   Eye,
   EyeClosed,
@@ -17,6 +16,7 @@ import {
   LogOut,
   MailIn,
   MediaImage,
+  Menu,
   MoreHoriz,
   Pause,
   Play,
@@ -907,7 +907,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                                 disabled={busy || editingDateItem?.id === beitrag.id}
                                 className="-m-1 mt-[-2px] shrink-0 cursor-grab touch-none rounded p-1 text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 hover:text-zinc-300 active:cursor-grabbing disabled:cursor-default"
                               >
-                                <Drag className="size-4" aria-hidden="true" />
+                                <Menu className="size-4" aria-hidden="true" />
                               </button>
                               <span className="w-6 shrink-0 font-mono text-[12px] font-semibold text-zinc-400 tabular-nums">
                                 {index + 1}.

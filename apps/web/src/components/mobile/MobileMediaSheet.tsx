@@ -258,7 +258,7 @@ export function MobileMediaSheet({
           Foto oder Video wählen
         </button>
         <p className="-mt-2 text-center text-[12px] leading-snug text-zinc-400">
-          JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren
+          JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand
         </p>
 
         {visibleQueueItems.length > 0 && (

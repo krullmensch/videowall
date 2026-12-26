@@ -6,8 +6,8 @@ import {
   ArrowDown,
   ArrowUp,
   Calendar,
-  Drag,
   FastArrowUp,
+  Menu,
   MoreHoriz,
   NavArrowRight,
   Pause,
@@ -344,7 +344,7 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
                       aria-label={`${b.titel} verschieben`}
                       className="flex size-11 min-h-[44px] min-w-[44px] shrink-0 cursor-grab touch-none select-none items-center justify-center rounded-lg text-zinc-500 active:cursor-grabbing active:bg-white/[0.06] [-webkit-touch-callout:none]"
                     >
-                      <Drag className="size-5" aria-hidden="true" />
+                      <Menu className="size-5" aria-hidden="true" />
                     </button>
                     <span className="w-7 shrink-0 font-mono text-[13px] font-semibold tabular-nums text-zinc-400">
                       {index + 1}.

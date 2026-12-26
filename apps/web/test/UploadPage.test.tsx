@@ -966,13 +966,14 @@ describe('Studio-Seitenleiste und Fußzeile', () => {
     await waitFor(() => expect(api.deleteAsset).toHaveBeenCalled());
   });
 
-  it('nennt Formate, Größe und Canva-Export und nimmt nur unterstützte Bildtypen an', async () => {
+  it('nennt Formate und Größe ohne Canva-Hinweis und nimmt nur unterstützte Bildtypen an', async () => {
     renderAt('/beitrag/b-1');
     expect(
       await screen.findByText(
-        'JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand · Canva: als PNG/MP4 exportieren',
+        'JPG, PNG, GIF oder MP4, MOV · max. 4 GB · Kein Ton auf der Wand',
       ),
     ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/canva/i);
     expect(screen.getByLabelText('Dateien hochladen')).toHaveAttribute(
       'accept',
       'image/jpeg,image/png,image/webp,image/gif,video/*',
