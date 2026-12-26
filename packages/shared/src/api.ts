@@ -44,6 +44,8 @@ export interface UpdateBeitragRequest {
 export interface AdminUpdateBeitragRequest {
   abspielVon?: string | null;
   abspielBis?: string | null;
+  /** ISO weekdays 1 (Mo) to 7 (So); `null`, `[]` or all seven days remove the restriction. */
+  abspielWochentage?: number[] | null;
 }
 
 export interface AdminFreigebenRequest {
@@ -52,6 +54,8 @@ export interface AdminFreigebenRequest {
   /** Play range to store together with the approval; an omitted side stays as it is. */
   abspielVon?: string | null;
   abspielBis?: string | null;
+  /** Weekdays to store together with the approval; same rules as in `AdminUpdateBeitragRequest`. */
+  abspielWochentage?: number[] | null;
 }
 
 export interface AdminAblehnenRequest {
@@ -146,7 +150,7 @@ export interface DevicePlaylistResponse {
   fps: number;
   calibration?: CalibrationState;
   keepArchiveIds?: string[];
-  /** Queued contributions outside their play range: not in `items`, but their rendered files must be kept. */
+  /** Queued contributions outside their play range or weekdays: not in `items`, but their rendered files must be kept. */
   keepMediaIds?: string[];
   /** Missing on older servers; treat as enabled. */
   laufzeitbalken?: boolean;

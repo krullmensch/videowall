@@ -92,6 +92,8 @@ export interface Beitrag {
   abspielVon?: string;
   /** Letzter Abspieltag (inklusive), ISO `YYYY-MM-DD`. */
   abspielBis?: string;
+  /** Wochentage, an denen gespielt wird (ISO, 1 = Mo .. 7 = So, aufsteigend); fehlt ohne Einschränkung. Nur Admins. */
+  abspielWochentage?: number[];
 }
 
 export interface QueueEintrag {

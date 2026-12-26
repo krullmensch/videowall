@@ -1,10 +1,14 @@
-/** Hilfsfunktionen für den optionalen Abspielzeitraum (`abspielVon` / `abspielBis`) eines Beitrags. */
+/** Hilfsfunktionen für Abspielzeitraum (`abspielVon` / `abspielBis`) und Wochentage (`abspielWochentage`) eines Beitrags. */
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const GERMAN_DATE = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/;
 
 export const INVALID_ABSPIELDATUM_ERROR = 'Ungültiges Datum (erwartet JJJJ-MM-TT).';
 export const INVALID_ABSPIELZEITRAUM_ERROR = 'Das Enddatum muss am oder nach dem Anfangsdatum liegen.';
+export const INVALID_ABSPIELWOCHENTAGE_ERROR = 'Ungültige Wochentage (erwartet 1–7).';
+
+/** Index 0 = Monday, i.e. ISO weekday minus one. */
+const WOCHENTAG_KURZ = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
 function isRealCalendarDate(y: number, m: number, d: number): boolean {
   const date = new Date(0);
@@ -85,4 +89,73 @@ export function isWithinAbspielzeitraum(
   todayIso: string = localIsoDate(),
 ): boolean {
   return (!von || todayIso >= von) && (!bis || todayIso <= bis);
+}
+
+export type NormalizeAbspielWochentageResult = { ok: true; value: number[] | null } | { ok: false; error: string };
+
+const sortedUnique = (days: readonly number[]): number[] => [...new Set(days)].sort((a, b) => a - b);
+
+/**
+ * Normalize a client-supplied weekday list to ascending, unique ISO weekdays. `null`, `[]` and all seven days
+ * mean "no restriction" (`null`). Callers should only normalize fields that are `!== undefined`.
+ */
+export function normalizeAbspielWochentage(value: unknown): NormalizeAbspielWochentageResult {
+  if (value === null) return { ok: true, value: null };
+  if (!Array.isArray(value) || !value.every((day) => Number.isInteger(day) && day >= 1 && day <= 7)) {
+    return { ok: false, error: INVALID_ABSPIELWOCHENTAGE_ERROR };
+  }
+  const days = sortedUnique(value as number[]);
+  return { ok: true, value: days.length === 0 || days.length === 7 ? null : days };
+}
+
+/** `isoDate` plus `days` as a UTC date; UTC has no DST, so days are never skipped, repeated or shifted. */
+function utcDate(isoDate: string, days = 0): Date {
+  const match = ISO_DATE.exec(isoDate);
+  if (!match) return new Date(NaN);
+  const date = new Date(0);
+  date.setUTCFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days);
+  return date;
+}
+
+/** ISO weekday of a `YYYY-MM-DD` date: 1 (Monday) to 7 (Sunday), `NaN` for malformed input. */
+export function isoWeekdayOf(isoDate: string): number {
+  const day = utcDate(isoDate).getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+/** Whether a contribution plays on `isoDate`: inside its play range and, if restricted, on one of its weekdays. */
+export function isScheduledForDate(
+  von?: string | null,
+  bis?: string | null,
+  wochentage?: readonly number[] | null,
+  isoDate: string = localIsoDate(),
+): boolean {
+  return isWithinAbspielzeitraum(von, bis, isoDate)
+    && (!wochentage || wochentage.length === 0 || wochentage.includes(isoWeekdayOf(isoDate)));
+}
+
+/** Short weekday text: `Mo–Fr` for one unbroken run, otherwise `Mo, Mi, Fr`; `null` when unrestricted. */
+export function formatAbspielWochentage(wochentage?: readonly number[] | null): string | null {
+  if (!wochentage || wochentage.length === 0) return null;
+  const days = sortedUnique(wochentage);
+  const first = days[0];
+  const last = days[days.length - 1];
+  const label = (day: number): string => WOCHENTAG_KURZ[day - 1];
+  if (days.length > 1 && last - first === days.length - 1) return `${label(first)}–${label(last)}`;
+  return days.map(label).join(', ');
+}
+
+/** First day on which the contribution plays within the seven days after `afterIsoDate` (exclusive), else `null`. */
+export function nextScheduledDate(
+  von?: string | null,
+  bis?: string | null,
+  wochentage?: readonly number[] | null,
+  afterIsoDate: string = localIsoDate(),
+): string | null {
+  if (!isValidIsoDate(afterIsoDate)) return null;
+  for (let days = 1; days <= 7; days += 1) {
+    const iso = utcDate(afterIsoDate, days).toISOString().slice(0, 10);
+    if (isScheduledForDate(von, bis, wochentage, iso)) return iso;
+  }
+  return null;
 }
