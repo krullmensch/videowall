@@ -118,6 +118,18 @@ describe('MobileTopBar templates trigger', () => {
     expect(onOpenTemplates).toHaveBeenCalledTimes(2);
   });
 
+  // jsdom has no layout: with five icons, 375–429 px screens only fit with these two rules.
+  it('makes room for the duration and save status on narrow phones', () => {
+    render(
+      <MobileTopBar {...baseProps} totalDuration={75} saveStatus="saved" onStartTutorial={() => {}} onOpenTemplates={() => {}} />,
+    );
+    for (const name of ['Tutorial starten', 'Vorlagen']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('max-[429px]:w-9', 'h-11');
+    }
+    expect(screen.getByText('> 60s').parentElement).toHaveClass('whitespace-nowrap');
+    expect(screen.getByText('Gespeichert')).toHaveClass('whitespace-nowrap');
+  });
+
   it('shows neither without a handler', async () => {
     const user = userEvent.setup();
     render(<MobileTopBar {...baseProps} />);

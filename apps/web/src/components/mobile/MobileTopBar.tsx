@@ -107,7 +107,7 @@ export function MobileTopBar({
               aria-label="Tutorial starten"
               title="Tutorial starten"
               // Auf sehr schmalen Handys braucht die Speicheranzeige den Platz; der Eintrag bleibt im Menü.
-              className="inline-flex max-[374px]:hidden size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+              className="inline-flex max-[374px]:hidden h-11 w-11 max-[429px]:w-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             >
               <HelpCircle className="size-5" aria-hidden="true" />
             </button>
@@ -118,7 +118,7 @@ export function MobileTopBar({
               onClick={onOpenTemplates}
               aria-label="Vorlagen"
               title="Vorlagen & KI-Prompt"
-              className="inline-flex max-[374px]:hidden size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+              className="inline-flex max-[374px]:hidden h-11 w-11 max-[429px]:w-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             >
               <Page className="size-5" aria-hidden="true" />
             </button>
@@ -150,7 +150,7 @@ export function MobileTopBar({
         </div>
 
         <div className="flex min-w-0 flex-col items-center justify-center gap-0.5">
-          <div className="flex items-baseline gap-1 leading-none">
+          <div className="flex items-baseline gap-1 whitespace-nowrap leading-none">
             <span
               className={cn(
                 'font-mono text-[13px] tabular-nums',
@@ -178,9 +178,9 @@ export function MobileTopBar({
                 <Refresh className="ml-1 hidden size-3 max-[374px]:inline" aria-hidden="true" />
               </button>
             ) : saveStatus === 'saving' || saveStatus === 'dirty' ? (
-              <span className="text-[12px] leading-none text-zinc-400">Speichert…</span>
+              <span className="whitespace-nowrap text-[12px] leading-none text-zinc-400">Speichert…</span>
             ) : saveStatus === 'saved' ? (
-              <span className="text-[12px] leading-none text-zinc-400">Gespeichert</span>
+              <span className="whitespace-nowrap text-[12px] leading-none text-zinc-400">Gespeichert</span>
             ) : null}
           </div>
         </div>
