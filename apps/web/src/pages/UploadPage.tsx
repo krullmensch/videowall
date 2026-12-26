@@ -7,12 +7,13 @@ import {
   type ClipBereich,
   type Timeline,
 } from '@videowand/shared';
-import { FloppyDisk, HelpCircle, SendDiagonal, Trash } from 'iconoir-react';
+import { FloppyDisk, HelpCircle, Page, SendDiagonal, Trash } from 'iconoir-react';
 import { AutosaveStatus } from '../components/AutosaveStatus';
 import { DateRangePicker } from '../components/DateRangePicker';
 import { HeaderActions } from '../components/HeaderSlot';
 import { MediaLibrary } from '../components/MediaLibrary';
 import { MobileStudio } from '../components/mobile/MobileStudio';
+import { TemplatesModal } from '../components/TemplatesModal';
 import {
   CONFLICT_MESSAGE,
   ClipInspector,
@@ -123,6 +124,7 @@ export function UploadPage() {
 
   const [resetOpen, setResetOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
 
   // `uploads`, `timeline` and `abspielzeitraum` have no field error here: they go into the banner.
   const [fieldErrors, setFieldErrors] = useState<SubmitFieldErrors & { uploads?: string }>({});
@@ -354,6 +356,18 @@ export function UploadPage() {
         >
           <HelpCircle className="size-4" aria-hidden="true" />
           <span className={ui.srLabel}>Tutorial starten</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!tourActive) setTemplatesOpen(true);
+          }}
+          aria-label="Vorlagen"
+          title="Vorlagen & KI-Prompt"
+          className={ui.ghost}
+        >
+          <Page className="size-4" aria-hidden="true" />
+          <span className={ui.srLabel}>Vorlagen</span>
         </button>
         <button
           type="button"
@@ -601,6 +615,8 @@ export function UploadPage() {
         busy={resetBusy}
         onConfirm={() => void handleConfirmReset()}
       />
+
+      <TemplatesModal open={!tourActive && templatesOpen} onClose={() => setTemplatesOpen(false)} />
 
       {tourActive && (
         <TutorialTour

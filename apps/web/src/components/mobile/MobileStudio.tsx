@@ -20,6 +20,7 @@ import {
   trimClipsTogether,
   updateClip,
 } from '../../lib/timelineOps';
+import { TemplatesModal } from '../TemplatesModal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { showToast } from '../ui/Toaster';
 import type { WallPreviewCanvasHandle } from '../WallPreviewCanvas';
@@ -131,10 +132,12 @@ export function MobileStudio({
   tourActiveRef.current = tourActive;
   const tourStepIndex = tutorial?.stepIndex ?? 0;
   const shownActiveSheet = tourActive ? null : activeSheet;
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const shownTemplatesOpen = !tourActive && templatesOpen;
 
   // Place mobile toasts below TopBar + MiniWallStrip when closed, and at the top backdrop when a sheet is open.
   const toasterTop =
-    shownActiveSheet !== null
+    shownActiveSheet !== null || shownTemplatesOpen
       ? 'calc(env(safe-area-inset-top, 0px) + 0.5rem)'
       : 'calc(env(safe-area-inset-top, 0px) + 6.5rem)';
   useMobileStudioChrome(true, toasterTop);
@@ -307,6 +310,12 @@ export function MobileStudio({
   };
   const sheetOpenChange = (sheet: SheetId) => (open: boolean) => {
     setActiveSheet((cur) => (open ? sheet : cur === sheet ? null : cur));
+  };
+
+  const openTemplates = () => {
+    if (tourActive) return;
+    clock.pause();
+    setTemplatesOpen(true);
   };
 
   // --- placement -------------------------------------------------------------------------------------
@@ -741,6 +750,7 @@ export function MobileStudio({
       isStatusPageDraft={isStatusPageDraft}
       onOpenHelp={() => openSheet('help')}
       onStartTutorial={handleStartTutorial}
+      onOpenTemplates={openTemplates}
       onUndo={tourActive ? undefined : controller.undo}
       onRedo={tourActive ? undefined : controller.redo}
       canUndo={tourActive ? false : controller.canUndo}
@@ -949,6 +959,7 @@ export function MobileStudio({
       />
       {helpSheet}
       {submitSheet}
+      <TemplatesModal open={shownTemplatesOpen} onClose={() => setTemplatesOpen(false)} />
       {resetDialog}
       {leaveDialog}
       {tour}

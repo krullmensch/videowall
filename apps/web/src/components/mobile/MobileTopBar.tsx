@@ -1,4 +1,4 @@
-import { HelpCircle, MoreHoriz, Redo, Refresh, Undo } from 'iconoir-react';
+import { HelpCircle, MoreHoriz, Page, Redo, Refresh, Undo } from 'iconoir-react';
 import { ActionMenu, type ActionMenuItem } from '../ui/ActionMenu';
 import type { SaveStatus } from '../../hooks/useStudioController';
 import { cn } from '../../lib/ui';
@@ -23,6 +23,8 @@ export interface MobileTopBarProps {
   isStatusPageDraft?: boolean;
   onOpenHelp?: () => void;
   onStartTutorial?: () => void;
+  /** Opens the „Vorlagen & KI-Prompt“ popup. */
+  onOpenTemplates?: () => void;
   /** Undo/Redo des Studio-Controllers; weggelassen (z. B. Tutorial), wenn nicht nutzbar. */
   onUndo?: () => void;
   onRedo?: () => void;
@@ -57,6 +59,7 @@ export function MobileTopBar({
   isStatusPageDraft = false,
   onOpenHelp,
   onStartTutorial,
+  onOpenTemplates,
   onUndo,
   onRedo,
   canUndo = false,
@@ -65,6 +68,7 @@ export function MobileTopBar({
   const items: ActionMenuItem[] = [];
   if (onStartTutorial) items.push({ id: 'tutorial', label: 'Tutorial starten', onSelect: onStartTutorial });
   if (onOpenHelp) items.push({ id: 'help', label: 'Kurzhilfe', onSelect: onOpenHelp });
+  if (onOpenTemplates) items.push({ id: 'templates', label: 'Vorlagen & KI-Prompt', onSelect: onOpenTemplates });
   items.push(
     { id: 'admin', label: 'Admin-Bereich', onSelect: onNavigateAdmin },
     { id: 'datenschutz', label: 'Datenschutz', onSelect: onNavigateDatenschutz },
@@ -106,6 +110,17 @@ export function MobileTopBar({
               className="inline-flex max-[374px]:hidden size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             >
               <HelpCircle className="size-5" aria-hidden="true" />
+            </button>
+          )}
+          {onOpenTemplates && (
+            <button
+              type="button"
+              onClick={onOpenTemplates}
+              aria-label="Vorlagen"
+              title="Vorlagen & KI-Prompt"
+              className="inline-flex max-[374px]:hidden size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+            >
+              <Page className="size-5" aria-hidden="true" />
             </button>
           )}
           {onUndo && onRedo && (

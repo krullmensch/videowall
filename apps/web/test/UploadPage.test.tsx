@@ -360,7 +360,7 @@ describe('UploadPage & StatusPage', () => {
     expect(screen.getByLabelText('Enddatum')).toBeInTheDocument();
     expect(screen.getByText('Ausgewähltes Medium')).toBeInTheDocument();
     expect(screen.getByText('Kein Clip ausgewählt')).toBeInTheDocument();
-    expect(screen.getByText('Vorlagen')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Vorlagen' })).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Querformat über alle drei verteilen/i })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: /Drei Hochformate nebeneinander/i })).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Layout-Vorlagen' })).not.toBeInTheDocument();
@@ -940,7 +940,7 @@ describe('Studio-Seitenleiste und Fußzeile', () => {
 
   it.each(['/', '/beitrag/b-1'])('zeigt auf %s die Vorlagen vor dem Medium, Ton-Hinweis und Admin-Link unten', async (path) => {
     renderAt(path);
-    const templates = await screen.findByText('Vorlagen');
+    const templates = await screen.findByRole('group', { name: 'Vorlagen' });
     const inspector = screen.getByText('Ausgewähltes Medium');
     expect(templates.compareDocumentPosition(inspector) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText('Hinweis: Die Videowand spielt keinen Ton ab.')).toBeInTheDocument();
