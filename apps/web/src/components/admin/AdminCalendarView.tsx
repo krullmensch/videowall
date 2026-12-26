@@ -185,7 +185,7 @@ export function AdminCalendarView({
                     )}
                   >
                     {entry.beitrag.abspielWochentage?.length ? (
-                      <Repeat className="hidden size-3 shrink-0 sm:block" aria-hidden="true" />
+                      <Repeat className="size-2.5 shrink-0 sm:size-3" aria-hidden="true" />
                     ) : null}
                     <span className="truncate">{entry.beitrag.titel}</span>
                   </span>
