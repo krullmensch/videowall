@@ -48,6 +48,7 @@ export class DummySessionError extends InstagramApiError {
 
 export interface DummySessionProvider {
   verifySession(creds: DummySessionCredentials): Promise<{ username?: string; userId?: string }>;
+  resolveUserId(handle: string, creds: DummySessionCredentials): Promise<string>;
   fetchActiveStoriesByHandle(
     handle: string,
     cachedWebUserId: string | null,

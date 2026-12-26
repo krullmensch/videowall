@@ -8,6 +8,8 @@ import {
   normalizeInstagramHandle,
   validateStoryPresetConfig,
   type AdminInstagramOverviewResponse,
+  type InstagramDummySessionInfo,
+  type InstagramSessionResponse,
   type InstagramSettings,
   type InstagramStory,
   type StoryPresetConfig,
@@ -16,6 +18,8 @@ import {
 import type { AppContext } from '../app.js';
 import { ADMIN_COOKIE_NAME, requireAdmin } from '../auth/guards.js';
 import type { UpdateChannelPatch } from '../db/instagramRepo.js';
+import { DummySessionError, parseDummySessionInput, sessionSecrets, type DummySessionCredentials } from '../instagram/dummySessionProvider.js';
+import { sanitizeSecrets } from '../instagram/provider.js';
 import { pruneLiveVideos } from '../media/liveVideos.js';
 
 const OAUTH_STATE_TTL_MS = 10 * 60_000;
@@ -34,8 +38,12 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
   const preHandler = requireAdmin(ctx.sessions);
   const { instagram, storage } = ctx;
 
-  const notConfigured = (reply: FastifyReply) =>
-    reply.code(503).send({ error: 'Instagram ist auf dem Server nicht konfiguriert (IG_APP_ID, IG_APP_SECRET, IG_TOKEN_ENCRYPTION_KEY, PUBLIC_BASE_URL).' });
+  const metaConfigured = Boolean(ctx.instagramConfig?.meta);
+  const sessionConfigured = ctx.instagramTokenCrypto !== null;
+  const META_MISSING = 'Die Meta API ist auf dem Server nicht konfiguriert (IG_APP_ID, IG_APP_SECRET, IG_TOKEN_ENCRYPTION_KEY, PUBLIC_BASE_URL).';
+  const SESSION_MISSING = 'Der Dummy-Account-Modus ist auf dem Server nicht konfiguriert (IG_TOKEN_ENCRYPTION_KEY).';
+
+  const notConfigured = (reply: FastifyReply, error = META_MISSING) => reply.code(503).send({ error });
 
   const quietly = (action: () => void): void => {
     try { action(); } catch { /* best effort: leftovers are removed by the expiry sweep or are harmless */ }
@@ -80,7 +88,10 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
   // ------------------------------------------------------------------ overview
 
   app.get('/api/admin/instagram', { preHandler }, async (): Promise<AdminInstagramOverviewResponse> => ({
-    configured: ctx.instagramConfig !== null,
+    configured: metaConfigured || sessionConfigured,
+    metaConfigured,
+    sessionConfigured,
+    dummySession: instagram.getDummySessionRecord().info,
     presets: [...STORY_PRESETS],
     channels: instagram.listChannels(),
     settings: instagram.getSettings(),
@@ -256,11 +267,77 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     return finish('ok');
   });
 
+  // ------------------------------------------------------------- dummy session
+
+  /**
+   * Ask Instagram whether the stored session works and persist the outcome. An inconclusive answer (rate limit,
+   * outage) never lifts a halt: `expired`/`checkpoint` stay until Instagram accepts the session or it is replaced.
+   */
+  const verifyDummySession = async (sessionEnc: string, creds: DummySessionCredentials): Promise<InstagramDummySessionInfo> => {
+    let outcome: Parameters<typeof instagram.updateDummySessionStatus>[0];
+    try {
+      const { username } = await ctx.instagramDummyProvider.verifySession(creds);
+      outcome = { status: 'connected', ...(username ? { username } : {}) };
+    } catch (error) {
+      const message = sanitizeSecrets(error instanceof Error ? error.message : String(error), sessionSecrets(creds)).slice(0, 500);
+      const { status } = instagram.getDummySessionRecord().info;
+      const kind = error instanceof DummySessionError ? error.kind : 'transient';
+      const rejected = kind === 'expired' || kind === 'checkpoint';
+      outcome = { status: rejected ? kind : status === 'expired' || status === 'checkpoint' ? status : 'error', error: message };
+    }
+    const current = instagram.getDummySessionRecord();
+    // Replaced or deleted while Instagram was answering: the outcome belongs to the old cookie.
+    if (current.sessionEnc !== sessionEnc) return current.info;
+    if (outcome.status === 'connected') ctx.instagramSync.resetSessionBackoff();
+    return instagram.updateDummySessionStatus(outcome);
+  };
+
+  app.put('/api/admin/instagram/session', { preHandler }, async (request, reply): Promise<InstagramSessionResponse> => {
+    const crypto = ctx.instagramTokenCrypto;
+    if (!crypto) return notConfigured(reply, SESSION_MISSING);
+    const body = isRecord(request.body) ? request.body : {};
+    const parsed = parseDummySessionInput(typeof body.cookie === 'string' ? body.cookie : '');
+    if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+
+    // Saved before it is verified, so a throttled verification can be repeated without pasting the cookie again.
+    const sessionEnc = crypto.encrypt(JSON.stringify(parsed.credentials));
+    instagram.saveDummySession({ sessionEnc, status: 'error', error: 'Die Session wurde noch nicht geprüft.' });
+    ctx.instagramSync.resetSessionBackoff();
+    const dummySession = await verifyDummySession(sessionEnc, parsed.credentials);
+    ctx.events.emitAdmin('instagram');
+    return { dummySession };
+  });
+
+  app.post('/api/admin/instagram/session/test', { preHandler }, async (_request, reply): Promise<InstagramSessionResponse> => {
+    const crypto = ctx.instagramTokenCrypto;
+    if (!crypto) return notConfigured(reply, SESSION_MISSING);
+    const { sessionEnc } = instagram.getDummySessionRecord();
+    if (!sessionEnc) return reply.code(409).send({ error: 'Es ist keine Session gespeichert.' });
+    let creds: DummySessionCredentials;
+    try {
+      creds = JSON.parse(crypto.decrypt(sessionEnc)) as DummySessionCredentials;
+    } catch {
+      const error = 'Die gespeicherte Session konnte nicht entschlüsselt werden. Bitte den Session-Cookie neu speichern.';
+      return { dummySession: instagram.updateDummySessionStatus({ status: 'error', error }) };
+    }
+    const dummySession = await verifyDummySession(sessionEnc, creds);
+    ctx.events.emitAdmin('instagram');
+    return { dummySession };
+  });
+
+  app.delete('/api/admin/instagram/session', { preHandler }, async (): Promise<InstagramSessionResponse> => {
+    const dummySession = instagram.clearDummySession();
+    ctx.instagramSync.resetSessionBackoff();
+    ctx.events.emitAdmin('instagram');
+    return { dummySession };
+  });
+
   // ---------------------------------------------------------------------- sync
 
   app.post('/api/admin/instagram/sync', { preHandler }, async (_request, reply) => {
     // Without a real key the sync service only holds a throw-away key and would misreport stored tokens.
-    if (!ctx.instagramConfig || !ctx.instagramTokenCrypto) return notConfigured(reply);
+    const sessionMode = instagram.getSettings().providerMode === 'session';
+    if (sessionMode ? !sessionConfigured : !metaConfigured) return notConfigured(reply, sessionMode ? SESSION_MISSING : META_MISSING);
     const summary = await ctx.instagramSync.syncAll({ force: true });
     ctx.events.emitAdmin('instagram');
     return summary;
@@ -287,6 +364,12 @@ export function registerAdminInstagram(app: FastifyInstance, ctx: AppContext): v
     if (body.musicFallbackAsImage !== undefined) {
       if (typeof body.musicFallbackAsImage !== 'boolean') return bad('musicFallbackAsImage muss true oder false sein.');
       patch.musicFallbackAsImage = body.musicFallbackAsImage;
+    }
+    if (body.providerMode !== undefined) {
+      if (body.providerMode !== 'meta' && body.providerMode !== 'session') return bad("providerMode muss 'meta' oder 'session' sein.");
+      if (body.providerMode === 'meta' && !metaConfigured) return bad(META_MISSING);
+      if (body.providerMode === 'session' && !sessionConfigured) return bad(SESSION_MISSING);
+      patch.providerMode = body.providerMode;
     }
 
     const before = instagram.getSettings();

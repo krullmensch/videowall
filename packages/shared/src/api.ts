@@ -9,6 +9,7 @@ import type {
 } from './types.js';
 import type {
   InstagramChannel,
+  InstagramDummySessionInfo,
   InstagramMediaType,
   InstagramSettings,
   InstagramSourceKind,
@@ -240,11 +241,25 @@ export interface DeviceRenderStatusRequest {
 }
 
 export interface AdminInstagramOverviewResponse {
+  /** At least one provider is configured on the server (`metaConfigured || sessionConfigured`). */
   configured: boolean;
+  metaConfigured: boolean;
+  sessionConfigured: boolean;
+  dummySession: InstagramDummySessionInfo;
   presets: StoryPresetDefinition[];
   channels: InstagramChannel[];
   settings: InstagramSettings;
   stories: InstagramStory[];
+}
+
+/** `cookie` is a bare `sessionid` value or a complete browser `Cookie:` header. */
+export interface SaveInstagramSessionRequest {
+  cookie: string;
+}
+
+/** Answer of all `/api/admin/instagram/session` routes; never contains the cookie. */
+export interface InstagramSessionResponse {
+  dummySession: InstagramDummySessionInfo;
 }
 
 export interface CreateInstagramChannelRequest {
