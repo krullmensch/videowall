@@ -105,7 +105,7 @@ describe('config, schema migration, repositories and storage', () => {
       const beitragCols = (migrated.prepare('PRAGMA table_info(beitraege)').all() as Array<{ name: string }>).map((c) => c.name);
       expect(beitragCols).toEqual(expect.arrayContaining([
         'archiv_status', 'archiv_pfad', 'archiv_fehler', 'archiviert_am', 'abgelehnt_am', 'rendered_pfad',
-        'abspiel_von', 'abspiel_bis',
+        'abspiel_von', 'abspiel_bis', 'abspiel_wochentage',
       ]));
       const metaCols = (migrated.prepare('PRAGMA table_info(playlist_meta)').all() as Array<{ name: string }>).map((c) => c.name);
       expect(metaCols).toContain('calibration_active');

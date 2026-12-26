@@ -12,6 +12,8 @@ export type DraftPatch = Omit<Partial<Pick<Beitrag, 'titel' | 'einreicherName' |
   kontakt?: string | null;
   abspielVon?: string | null;
   abspielBis?: string | null;
+  /** Already normalized (`normalizeAbspielWochentage`); `null` removes the restriction. */
+  abspielWochentage?: number[] | null;
 };
 export type SetStatusOptions = {
   /** Only used for `abgelehnt`. */
@@ -40,7 +42,7 @@ type BeitragRow = {
   dauer: number; vorschau_bild: string | null;
   archiv_status: ArchivStatus | null; archiv_pfad: string | null; archiv_fehler: string | null;
   archiviert_am: string | null; abgelehnt_am: string | null; rendered_pfad: string | null;
-  abspiel_von: string | null; abspiel_bis: string | null;
+  abspiel_von: string | null; abspiel_bis: string | null; abspiel_wochentage: string | null;
   eingereicht_am: string | null; ablehnungsgrund: string | null;
 };
 
@@ -77,6 +79,7 @@ function mapBeitrag(row: BeitragRow, assets: Asset[] = []): BeitragMitAssets {
     ...(row.ablehnungsgrund === null ? {} : { ablehnungsgrund: row.ablehnungsgrund }),
     ...(row.abspiel_von === null ? {} : { abspielVon: row.abspiel_von }),
     ...(row.abspiel_bis === null ? {} : { abspielBis: row.abspiel_bis }),
+    ...(row.abspiel_wochentage === null ? {} : { abspielWochentage: JSON.parse(row.abspiel_wochentage) as number[] }),
     assets,
   };
 }
@@ -118,12 +121,15 @@ export class BeitraegeRepo {
     const columns: Array<[keyof DraftPatch, string]> = [
       ['titel', 'titel'], ['einreicherName', 'einreicher_name'], ['kontakt', 'kontakt'],
       ['timeline', 'timeline_json'], ['dauer', 'dauer'],
-      ['abspielVon', 'abspiel_von'], ['abspielBis', 'abspiel_bis'],
+      ['abspielVon', 'abspiel_von'], ['abspielBis', 'abspiel_bis'], ['abspielWochentage', 'abspiel_wochentage'],
     ];
     const entries = columns.filter(([key]) => patch[key] !== undefined);
     if (entries.length === 0) return this.findById(id);
     const assignments = entries.map(([, column]) => `${column} = ?`);
-    const values = entries.map(([key]) => key === 'timeline' ? JSON.stringify(patch.timeline) : patch[key]);
+    const values = entries.map(([key]) => {
+      const value = patch[key];
+      return typeof value === 'object' && value !== null ? JSON.stringify(value) : value;
+    });
     const result = this.db.prepare(`UPDATE beitraege SET ${assignments.join(', ')}, aktualisiert_am = ? WHERE id = ?`)
       .run(...values, this.now().toISOString(), id);
     return result.changes ? this.findById(id) : null;

@@ -8,7 +8,8 @@ import { openSseStream } from '../events/eventBus.js';
 import { pruneLiveVideos } from '../media/liveVideos.js';
 import { streamFileWithRange } from './mediaUtil.js';
 
-const toDetail = ({ assets, ...beitrag }: BeitragMitAssets): BeitragDetailResponse => ({ beitrag, assets });
+/** The weekday schedule is admin-only: submitters neither set nor see it. */
+const toDetail = ({ assets, abspielWochentage: _hidden, ...beitrag }: BeitragMitAssets): BeitragDetailResponse => ({ beitrag, assets });
 /** Content is frozen once submitted, so the version an admin reviews is the version that gets approved. */
 const canEdit = (status: Beitrag['status']): boolean => status === 'entwurf';
 const canWithdraw = (status: Beitrag['status']): boolean => status === 'entwurf' || status === 'eingereicht';

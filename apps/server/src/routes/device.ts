@@ -6,7 +6,7 @@ import {
   MAX_UPLOAD_BYTES,
   buildInterleavedPlaylist,
   buildStoryRenderId,
-  isWithinAbspielzeitraum,
+  isScheduledForDate,
   localIsoDate,
   type Beitrag,
   type DeviceArchiveUploadJobResponse,
@@ -148,7 +148,7 @@ export function registerDeviceRoutes(app: FastifyInstance, ctx: AppContext, devi
     for (const id of p.items) {
       const b = ctx.beitraege.findById(id);
       if (!b) continue;
-      (isWithinAbspielzeitraum(b.abspielVon, b.abspielBis, todayIso) ? activeQueueIds : keepMediaIds).push(id);
+      (isScheduledForDate(b.abspielVon, b.abspielBis, b.abspielWochentage, todayIso) ? activeQueueIds : keepMediaIds).push(id);
     }
     const revision = ctx.queue.syncActiveItemsRevision(activeQueueIds);
     const items = buildInterleavedPlaylist(activeQueueIds, stories, ig.insertEveryNBeitraege, ig.storiesPerSlot);

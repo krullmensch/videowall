@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   isStoryRenderId,
   normalizeAbspielDatum,
+  normalizeAbspielWochentage,
   validateAbspielzeitraum,
   type AdminArchiveCleanupResult,
   type AdminDashboardResponse,
@@ -23,9 +24,11 @@ const NOT_FOUND = { error: 'Beitrag nicht gefunden.' };
 const CHANGED_MEANWHILE = { error: 'Der Beitrag wurde zwischenzeitlich geändert. Bitte Ansicht aktualisieren und erneut prüfen.' };
 const MAX_ABLEHNUNGSGRUND = 500;
 
-type AbspielPatch = { abspielVon?: string | null; abspielBis?: string | null };
+type AbspielPatch = { abspielVon?: string | null; abspielBis?: string | null; abspielWochentage?: number[] | null };
 
-/** Normalize the play dates present in `body` and check the range that results together with the stored dates. */
+const scheduleKey = (b: Beitrag): string => JSON.stringify([b.abspielVon, b.abspielBis, b.abspielWochentage]);
+
+/** Normalize the play dates and weekdays present in `body` and check the range that results together with the stored dates. */
 function parseAbspielPatch(
   body: Record<string, unknown>,
   existing: Beitrag,
@@ -36,6 +39,11 @@ function parseAbspielPatch(
     const result = normalizeAbspielDatum(body[key]);
     if (!result.ok) return { ok: false, error: result.error };
     patch[key] = result.value;
+  }
+  if (body.abspielWochentage !== undefined) {
+    const result = normalizeAbspielWochentage(body.abspielWochentage);
+    if (!result.ok) return { ok: false, error: result.error };
+    patch.abspielWochentage = result.value;
   }
   const nextVon = patch.abspielVon !== undefined ? patch.abspielVon : existing.abspielVon ?? null;
   const nextBis = patch.abspielBis !== undefined ? patch.abspielBis : existing.abspielBis ?? null;
@@ -133,8 +141,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
     if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
     const updated = ctx.beitraege.updateDraft(id, abspiel.patch);
     if (!updated) return reply.code(404).send(NOT_FOUND);
-    const rangeChanged = updated.abspielVon !== existing.abspielVon || updated.abspielBis !== existing.abspielBis;
-    if (rangeChanged && ctx.queue.list().includes(id)) ctx.queue.bumpRevision();
+    if (scheduleKey(updated) !== scheduleKey(existing) && ctx.queue.list().includes(id)) ctx.queue.bumpRevision();
     notify(id);
     return { beitrag: strip(updated) };
   });
@@ -158,7 +165,7 @@ export function registerAdminBeitraege(app: FastifyInstance, ctx: AppContext): v
       if (existing.aktualisiertAm !== expectedUpdatedAt) return reply.code(409).send(CHANGED_MEANWHILE);
     }
     let patch: AbspielPatch = {};
-    if (body.abspielVon !== undefined || body.abspielBis !== undefined) {
+    if (body.abspielVon !== undefined || body.abspielBis !== undefined || body.abspielWochentage !== undefined) {
       const abspiel = parseAbspielPatch(body, existing);
       if (!abspiel.ok) return reply.code(400).send({ error: abspiel.error });
       patch = abspiel.patch;

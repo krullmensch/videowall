@@ -48,6 +48,7 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
       rendered_pfad TEXT,
       abspiel_von TEXT,
       abspiel_bis TEXT,
+      abspiel_wochentage TEXT,
       eingereicht_am TEXT,
       ablehnungsgrund TEXT
     );
@@ -185,6 +186,7 @@ export function openDatabase(dbPath: string, initialAdminPassword: string): Data
   ensureColumn(db, 'beitraege', 'rendered_pfad', 'TEXT');
   ensureColumn(db, 'beitraege', 'abspiel_von', 'TEXT');
   ensureColumn(db, 'beitraege', 'abspiel_bis', 'TEXT');
+  ensureColumn(db, 'beitraege', 'abspiel_wochentage', 'TEXT');
   ensureColumn(db, 'beitraege', 'eingereicht_am', 'TEXT');
   ensureColumn(db, 'beitraege', 'ablehnungsgrund', 'TEXT');
   ensureColumn(db, 'playlist_meta', 'calibration_active', 'INTEGER NOT NULL DEFAULT 0 CHECK (calibration_active IN (0, 1))');
