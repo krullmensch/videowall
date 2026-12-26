@@ -32,6 +32,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { AdminCalendarView } from './AdminCalendarView';
 import { AdminQueueDndBoard } from './AdminQueueDndBoard';
 import { LiveWallPreview } from './LiveWallPreview';
 import { assetFileUrl, assetVideoPosterUrl } from '../../api/client';
@@ -269,6 +270,7 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
 
   const navItems: { key: Tab; label: string; count?: number; icon: typeof AntennaSignal }[] = [
     { key: 'uebersicht', label: TAB_LABELS.uebersicht, icon: PlaylistPlay },
+    { key: 'kalender', label: TAB_LABELS.kalender, icon: Calendar },
     { key: 'archiv', label: `${TAB_LABELS.archiv} (${archivCount})`, count: archivCount, icon: Archive },
     { key: 'instagram', label: TAB_LABELS.instagram, icon: Instagram },
     { key: 'einstellungen', label: TAB_LABELS.einstellungen, icon: Settings },
@@ -1126,6 +1128,18 @@ export function AdminDashboardDesktop({ controller }: AdminDashboardDesktopProps
                 />
               </section>
             </div>
+          )}
+
+          {tab === 'kalender' && (
+            <section aria-labelledby="sec-kalender" className="flex flex-col gap-3">
+              {sectionHeading('sec-kalender', Calendar, TAB_LABELS.kalender)}
+              <AdminCalendarView
+                activeBeitraege={dashboard.queue.map((q) => q.beitrag)}
+                inactiveBeitraege={notInQueue}
+                onEditSchedule={toggleDateEditor}
+                renderEditor={renderDateEditor}
+              />
+            </section>
           )}
 
           {/* Archiv & Abgelehnt */}

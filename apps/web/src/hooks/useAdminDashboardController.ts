@@ -292,14 +292,14 @@ export function useAdminDashboardController() {
     if (previousTab.current === tab) return;
     previousTab.current = tab;
     if (authState !== 'authenticated' || !dashboard) return;
-    if (tab === 'uebersicht' || tab === 'archiv') reloadWhenIdle();
+    if (tab === 'uebersicht' || tab === 'kalender' || tab === 'archiv') reloadWhenIdle();
   }, [tab, authState, dashboard, reloadWhenIdle]);
 
   useEffect(() => {
     if (authState !== 'authenticated') return;
     // Kein Polling, solange eine Vorschau offen ist oder mobil umsortiert wird:
     // sonst bekäme der Editor / die Liste alle 5 s neue Props.
-    if (tab !== 'uebersicht' || reloadBlocked) return;
+    if ((tab !== 'uebersicht' && tab !== 'kalender') || reloadBlocked) return;
     const timer = setInterval(() => {
       // Im Hintergrund-Tab nicht pollen (spart Akku und Traffic).
       if (typeof document !== 'undefined' && document.hidden === true) return;

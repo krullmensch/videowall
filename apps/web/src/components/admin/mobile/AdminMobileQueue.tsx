@@ -21,6 +21,7 @@ import {
 import { KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { RenderFehler } from '../../RenderFehler';
+import { AdminCalendarView } from '../AdminCalendarView';
 import { DauerAngabe } from '../DauerAngabe';
 import { RenderProgress } from '../RenderProgress';
 import { SortableQueueList } from '../SortableQueueList';
@@ -167,6 +168,7 @@ function GroupTitle({ aktiv, count }: { aktiv: boolean; count: number }) {
  */
 export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
   const [sorting, setSorting] = useState(false);
+  const [layout, setLayout] = useState<'liste' | 'kalender'>('liste');
   const [draftOrder, setDraftOrder] = useState<string[]>([]);
   /** Queue as it was when sort mode began; the draft is based on it. */
   const initialOrderRef = useRef<string[]>([]);
@@ -294,33 +296,54 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Header */}
-      <div className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
-        <h2 className="flex min-w-0 items-center gap-2 text-[15px] font-semibold text-zinc-100">
-          <PlaylistPlay className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
-          <span className="truncate">Render-Status</span>
-        </h2>
-
-        <div className="flex flex-wrap gap-1.5">
-          <StatusChip label="Wird gerendert" count={view.wirdGerendertCount} dotClass="bg-sky-400" />
-          <StatusChip label="Muss gerendert werden" count={view.mussRendernCount} dotClass="bg-amber-400" />
-          <StatusChip label="Bereit" count={view.bereitCount} dotClass="bg-emerald-400" />
-          <StatusChip label="Render-Fehler" count={view.fehlerCount} dotClass="bg-red-400" />
+      {!sorting && (
+        <div role="group" aria-label="Ansicht" className="grid grid-cols-2 gap-1.5">
+          {(['liste', 'kalender'] as const).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={layout === key}
+              onClick={() => setLayout(key)}
+              className={cn(
+                'inline-flex min-h-[44px] touch-manipulation items-center justify-center rounded-full border text-[13px] font-medium transition-colors',
+                layout === key ? adminMobileUi.pillActive : adminMobileUi.pillInactive,
+              )}
+            >
+              {key === 'liste' ? 'Liste' : 'Kalender'}
+            </button>
+          ))}
         </div>
+      )}
 
-        <button
-          type="button"
-          disabled={controller.busy || dashboard.renderListe.length === 0}
-          onClick={() => {
-            controller.setError(null);
-            setRerenderAllOpen(true);
-          }}
-          className={cn('w-full', adminMobileUi.btnSecondary)}
-        >
-          <Refresh className="size-4" aria-hidden="true" />
-          <span>Alle neu rendern</span>
-        </button>
-      </div>
+      {/* Header */}
+      {layout === 'liste' && (
+        <div className={cn(adminMobileUi.card, 'flex flex-col gap-2.5')}>
+          <h2 className="flex min-w-0 items-center gap-2 text-[15px] font-semibold text-zinc-100">
+            <PlaylistPlay className="size-4 shrink-0 text-zinc-400" aria-hidden="true" />
+            <span className="truncate">Render-Status</span>
+          </h2>
+  
+          <div className="flex flex-wrap gap-1.5">
+            <StatusChip label="Wird gerendert" count={view.wirdGerendertCount} dotClass="bg-sky-400" />
+            <StatusChip label="Muss gerendert werden" count={view.mussRendernCount} dotClass="bg-amber-400" />
+            <StatusChip label="Bereit" count={view.bereitCount} dotClass="bg-emerald-400" />
+            <StatusChip label="Render-Fehler" count={view.fehlerCount} dotClass="bg-red-400" />
+          </div>
+  
+          <button
+            type="button"
+            disabled={controller.busy || dashboard.renderListe.length === 0}
+            onClick={() => {
+              controller.setError(null);
+              setRerenderAllOpen(true);
+            }}
+            className={cn('w-full', adminMobileUi.btnSecondary)}
+          >
+            <Refresh className="size-4" aria-hidden="true" />
+            <span>Alle neu rendern</span>
+          </button>
+        </div>
+      )}
 
       {sorting ? (
         <>
@@ -427,6 +450,12 @@ export function AdminMobileQueue({ controller }: AdminMobileQueueProps) {
             </div>
           </div>
         </>
+      ) : layout === 'kalender' ? (
+        <AdminCalendarView
+          activeBeitraege={queueItems.map((q) => q.beitrag)}
+          inactiveBeitraege={view.notInQueue}
+          onEditSchedule={setDateTarget}
+        />
       ) : (
         <>
           <section

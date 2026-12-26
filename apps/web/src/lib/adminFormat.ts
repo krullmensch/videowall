@@ -14,10 +14,11 @@ import {
   type Timeline,
 } from '@videowand/shared';
 
-export type Tab = 'uebersicht' | 'archiv' | 'instagram' | 'einstellungen';
+export type Tab = 'uebersicht' | 'kalender' | 'archiv' | 'instagram' | 'einstellungen';
 
 export const TAB_LABELS: Record<Tab, string> = {
   uebersicht: 'Übersicht',
+  kalender: 'Kalender',
   archiv: 'Archiv & Abgelehnt',
   instagram: 'Instagram Stories',
   einstellungen: 'Einstellungen',
