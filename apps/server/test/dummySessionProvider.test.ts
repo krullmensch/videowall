@@ -101,16 +101,20 @@ describe('parseDummySessionInput', () => {
 });
 
 describe('DummySessionInstagramProvider.verifySession', () => {
-  it('returns the account and sends browser-like headers with the session cookie', async () => {
-    const { provider, calls } = setup(json({ user: { username: 'dummy_hsbi', pk: '12345' }, status: 'ok' }));
-    expect(await provider.verifySession(CREDS)).toEqual({ username: 'dummy_hsbi', userId: '12345' });
+  it('checks reels_tray with browser XHR headers and the session cookie', async () => {
+    const { provider, calls } = setup(json({ tray: [], status: 'ok' }));
+    expect(await provider.verifySession(CREDS)).toEqual({ userId: '12345678' });
     expect(calls).toHaveLength(1);
     const { url, init, headers } = calls[0]!;
-    expect(url.origin + url.pathname).toBe('https://www.instagram.com/api/v1/accounts/current_user/');
+    expect(url.origin + url.pathname).toBe('https://www.instagram.com/api/v1/feed/reels_tray/');
     expect(init.redirect).toBe('manual');
     expect(headers.get('cookie')).toBe(`sessionid=${SESSION_ID}; ds_user_id=12345678; csrftoken=csrfSECRET`);
     expect(headers.get('x-ig-app-id')).toBe('936619743392459');
+    expect(headers.get('x-asbd-id')).toBe('129477');
     expect(headers.get('x-requested-with')).toBe('XMLHttpRequest');
+    expect(headers.get('sec-fetch-dest')).toBe('empty');
+    expect(headers.get('sec-fetch-mode')).toBe('cors');
+    expect(headers.get('sec-fetch-site')).toBe('same-origin');
     expect(headers.get('x-csrftoken')).toBe('csrfSECRET');
     expect(headers.get('referer')).toBe('https://www.instagram.com/');
     expect(headers.get('user-agent')).toMatch(/Chrome\//);
@@ -118,24 +122,11 @@ describe('DummySessionInstagramProvider.verifySession', () => {
   });
 
   it('honours a stored user agent and omits x-csrftoken without a token', async () => {
-    const { provider, calls } = setup(json({ user: { username: 'x', pk: 5 } }));
+    const { provider, calls } = setup(json({ tray: [], user: { username: 'x', pk: 5 } }));
     expect(await provider.verifySession({ sessionId: SESSION_ID, userAgent: 'My UA' })).toEqual({ username: 'x', userId: '5' });
     expect(calls[0]!.headers.get('user-agent')).toBe('My UA');
     expect(calls[0]!.headers.has('x-csrftoken')).toBe(false);
     expect(calls[0]!.headers.get('cookie')).toBe(`sessionid=${SESSION_ID}`);
-  });
-
-  const REFUSED = () => json({ message: 'useragent mismatch', status: 'fail' }, 400);
-
-  it('falls back to i.instagram.com reels_media when current_user is refused with HTTP 400 or HTTP 302 to homepage', async () => {
-    for (const firstReply of [REFUSED(), redirect('https://www.instagram.com/')]) {
-      const { provider, calls } = setup(firstReply, json({ reels: {}, reels_media: [], status: 'ok' }));
-      expect(await provider.verifySession(CREDS)).toEqual({ userId: '12345678' });
-      expect(calls[1]!.url.origin + calls[1]!.url.pathname + calls[1]!.url.search).toBe(
-        'https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=12345678',
-      );
-      expect(calls[1]!.headers.get('user-agent')).toMatch(/^Instagram /);
-    }
   });
 
   it('sends companion cookies and scrubs them from error messages', async () => {
@@ -151,26 +142,13 @@ describe('DummySessionInstagramProvider.verifySession', () => {
   });
 
   it.each<[string, Reply, string]>([
-    ['a logged-out session', json({ message: 'login_required', status: 'fail' }, 401), 'expired'],
-    ['a malformed answer', json({ status: 'ok' }), 'unexpected'],
-  ])('does not confirm %s through the fallback', async (_name, reply, kind) => {
-    const { provider } = setup(REFUSED(), reply);
-    expect((await failure(provider.verifySession(CREDS))).kind).toBe(kind);
-  });
-
-  it('reports the refusal when no user id is known for the fallback', async () => {
-    const { provider, calls } = setup(REFUSED());
-    expect((await failure(provider.verifySession({ sessionId: SESSION_ID, csrfToken: 'csrfSECRET' }))).kind).toBe('unexpected');
-    expect(calls).toHaveLength(1);
-  });
-
-  it.each<[string, Reply, string]>([
     ['HTTP 401', json({ message: 'x', status: 'fail' }, 401), 'expired'],
     ['HTTP 403', json({ status: 'fail' }, 403), 'expired'],
     ['login_required with HTTP 400', json({ message: 'login_required', status: 'fail' }, 400), 'expired'],
     ['login_required with HTTP 200', json({ message: 'login_required', status: 'fail' }), 'expired'],
     ['require_login flag', json({ require_login: true, status: 'fail' }, 400), 'expired'],
     ['redirect to the login page', redirect('https://www.instagram.com/accounts/login/?next=/'), 'expired'],
+    ['redirect to root homepage', redirect('https://www.instagram.com/'), 'expired'],
     ['relative login redirect', redirect('/accounts/login/'), 'expired'],
     ['login page as HTTP 200 HTML', html('<html><a href="/accounts/login/">Log in</a></html>'), 'expired'],
     ['checkpoint_required', json({ message: 'checkpoint_required', status: 'fail' }, 400), 'checkpoint'],
@@ -181,6 +159,7 @@ describe('DummySessionInstagramProvider.verifySession', () => {
     ['"please wait" with HTTP 400', json({ message: 'Please wait a few minutes before you try again.', status: 'fail' }, 400), 'rate_limited'],
     ['HTTP 502', html('<html>Bad gateway</html>', 502), 'transient'],
     ['network failure', new TypeError(`fetch failed ${SESSION_ID} ${DECODED}`), 'transient'],
+    ['malformed tray body', json({ status: 'ok' }), 'unexpected'],
   ])('classifies %s', async (_name, reply, kind) => {
     const { provider, calls } = setup(reply);
     const error = await failure(provider.verifySession(CREDS));
@@ -205,7 +184,13 @@ const video = {
     { width: 1080, height: 1920, url: 'https://cdn.example/v1080.mp4' },
     { width: 720, height: 1280, url: 'https://cdn.example/v720.mp4' },
   ],
-  image_versions2: { candidates: [{ width: 320, height: 568, url: 'https://cdn.example/t320.jpg' }, { width: 1080, height: 1920, url: 'https://cdn.example/t1080.jpg' }] },
+  image_versions2: {
+    candidates: [
+      { width: 1080, height: 1080, url: 'https://cdn.example/square1080.jpg' },
+      { width: 320, height: 568, url: 'https://cdn.example/t320.jpg' },
+      { width: 1080, height: 1920, url: 'https://cdn.example/t1080.jpg' },
+    ],
+  },
 };
 const image = {
   pk: '3400000000000000002',
@@ -214,15 +199,25 @@ const image = {
   taken_at: 1_766_754_000,
   image_versions2: { candidates: [{ width: 640, height: 1136, url: 'https://cdn.example/i640.jpg' }, { width: 1440, height: 2560, url: 'https://cdn.example/i1440.jpg' }] },
 };
-const reels = (items: unknown[]) => json({ reels: { 777: { id: 777, items } }, reels_media: [{ id: 777, items }], status: 'ok' });
+const storiesHtml = (reelsMedia: unknown[]) =>
+  html(
+    `<!DOCTYPE html><html><body><script type="application/json">${JSON.stringify({
+      require: [['RelayPrefetchedStreamCache', 'next', [], {
+        __bbox: { result: { data: { xdt_api__v1__feed__reels_media: { reels_media: reelsMedia } } } },
+      }]],
+    })}</script></body></html>`,
+  );
+const reels = (items: unknown[], id = '777', username = 'design_hsbi') =>
+  storiesHtml([{ id, user: { pk: id, username }, items }]);
 
 describe('DummySessionInstagramProvider.fetchActiveStoriesByHandle', () => {
-  it('resolves the user id first when none is cached and maps videos and images', async () => {
-    const { provider, calls } = setup(json({ data: { user: { id: '777' } }, status: 'ok' }), reels([video, image]));
+  it('fetches stories in one SSR request, prefers full-frame portrait over square crops, and extracts webUserId', async () => {
+    const { provider, calls } = setup(reels([video, image]));
     const result = await provider.fetchActiveStoriesByHandle('design_hsbi', null, CREDS);
-    expect(calls.map((c) => c.url.pathname)).toEqual(['/api/v1/users/web_profile_info/', '/api/v1/feed/reels_media/']);
-    expect(calls[0]!.url.searchParams.get('username')).toBe('design_hsbi');
-    expect(calls[1]!.url.searchParams.get('reel_ids')).toBe('777');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url.origin + calls[0]!.url.pathname).toBe('https://www.instagram.com/stories/design_hsbi/');
+    expect(calls[0]!.headers.get('sec-fetch-dest')).toBe('document');
+    expect(calls[0]!.headers.get('sec-fetch-mode')).toBe('navigate');
     expect(result).toEqual({
       webUserId: '777',
       stories: [
@@ -232,12 +227,13 @@ describe('DummySessionInstagramProvider.fetchActiveStoriesByHandle', () => {
     });
   });
 
-  it('skips the profile lookup with a cached id', async () => {
-    const { provider, calls } = setup(reels([video]));
-    const result = await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS);
-    expect(calls.map((c) => c.url.pathname)).toEqual(['/api/v1/feed/reels_media/']);
-    expect(result.webUserId).toBe('777');
-    expect(result.stories).toHaveLength(1);
+  it('handles video_versions without width/height fields by picking the first rendition', async () => {
+    const { provider } = setup(reels([{
+      ...video,
+      video_versions: [{ type: 101, url: 'https://cdn.example/type101.mp4' }, { type: 102, url: 'https://cdn.example/type102.mp4' }],
+    }]));
+    const { stories } = await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS);
+    expect(stories[0]!.mediaUrl).toBe('https://cdn.example/type101.mp4');
   });
 
   it('uses the string id when a numeric pk already lost precision in JSON.parse', async () => {
@@ -252,40 +248,43 @@ describe('DummySessionInstagramProvider.fetchActiveStoriesByHandle', () => {
     expect(stories).toEqual([expect.objectContaining({ mediaType: 'VIDEO', mediaUrl: null, thumbnailUrl: 'https://cdn.example/t1080.jpg' })]);
   });
 
-  it('reads the reels_media array when the reels map is missing', async () => {
-    const { provider } = setup(json({ reels_media: [{ id: '777', items: [image] }], status: 'ok' }));
-    expect((await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS)).stories).toHaveLength(1);
-  });
-
   it('accepts a reel whose item list is empty', async () => {
     const { provider } = setup(reels([]));
     expect((await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS)).stories).toEqual([]);
   });
 
-  it('returns an empty list only for a well-formed answer without a reel', async () => {
-    const { provider } = setup(json({ reels: {}, reels_media: [], status: 'ok' }));
-    expect(await provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS)).toEqual({ webUserId: '777', stories: [] });
+  it('returns an empty list for an existing profile with empty reels_media array', async () => {
+    const { provider } = setup(storiesHtml([]));
+    expect(await provider.fetchActiveStoriesByHandle('design_hsbi', null, CREDS)).toEqual({ webUserId: null, stories: [] });
   });
 
   it.each<[string, () => Response]>([
-    ['no reels at all', () => json({ status: 'ok' })],
-    ['a reel without items', () => json({ reels: { 777: { id: 777 } }, status: 'ok' })],
-    ['only a foreign reel', () => json({ reels: { 888: { id: 888, items: [] } }, status: 'ok' })],
-    ['status fail', () => json({ reels: {}, status: 'fail' })],
-    ['HTML', () => html('<html>Wartung</html>')],
-    ['a JSON list', () => json([])],
+    ['HTML without reels_media payload', () => html('<html>Wartung</html>')],
+    ['a reel without items', () => storiesHtml([{ id: '777' }])],
     ['HTTP 400', () => json({ message: 'invalid reel', status: 'fail' }, 400)],
-    ['an unrelated redirect', () => redirect('https://www.instagram.com/')],
+    ['an unrelated redirect', () => redirect('https://www.instagram.com/other/')],
     ['items of which none is readable', () => reels([{ ...video, taken_at: undefined }, { ...image, media_type: 'photo' }])],
   ])('throws a channel-level error instead of reporting "no stories" for %s', async (_name, reply) => {
     const { provider } = setup(reply);
     expect(await failure(provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS))).toMatchObject({ kind: 'unexpected', retryable: false });
   });
 
+  it.each<[string, () => Response, string]>([
+    ['redirect to root homepage', () => redirect('https://www.instagram.com/'), 'expired'],
+    ['redirect to login', () => redirect('/accounts/login/'), 'expired'],
+    ['HTML login page', () => html('<html class="not-logged-in"><a href="/accounts/login/">Log in</a></html>'), 'expired'],
+    ['redirect to challenge', () => redirect('https://www.instagram.com/challenge/'), 'checkpoint'],
+    ['HTTP 400 checkpoint JSON', () => json({ message: 'checkpoint_required', status: 'fail' }, 400), 'checkpoint'],
+    ['HTTP 429', () => json({}, 429), 'rate_limited'],
+  ])('classifies %s as %s', async (_name, reply, kind) => {
+    const { provider } = setup(reply);
+    expect(await failure(provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS))).toMatchObject({ kind });
+  });
+
   it.each<[string, () => Response]>([
     ['HTTP 404', () => json({ status: 'fail' }, 404)],
     ['HTTP 404 HTML', () => html('<html>Seite nicht gefunden <a href="/accounts/login/">Log in</a></html>', 404)],
-    ['an empty user', () => json({ data: { user: null }, status: 'ok' })],
+    ['PolarisErrorRoot HTML', () => html('<html><script>{"PolarisErrorRoot":true}</script></html>', 200)],
   ])('reports an unknown handle as not_found (%s)', async (_name, reply) => {
     const { provider, calls } = setup(reply);
     const error = await failure(provider.fetchActiveStoriesByHandle('gone', null, CREDS));
@@ -295,26 +294,11 @@ describe('DummySessionInstagramProvider.fetchActiveStoriesByHandle', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('falls back to profile HTML id extraction when web_profile_info returns an unexpected refusal', async () => {
-    const { provider, calls } = setup(
-      redirect('https://www.instagram.com/'),
-      html('<html><script>{"profile_id":"777"}</script></html>'),
-      reels([video]),
-    );
-    const result = await provider.fetchActiveStoriesByHandle('design_hsbi', null, CREDS);
-    expect(calls.map((c) => c.url.origin + c.url.pathname)).toEqual([
-      'https://www.instagram.com/api/v1/users/web_profile_info/',
-      'https://www.instagram.com/design_hsbi/',
-      'https://i.instagram.com/api/v1/feed/reels_media/',
-    ]);
-    expect(result.webUserId).toBe('777');
-    expect(result.stories).toHaveLength(1);
-  });
-
-  it('reports HTTP 429 immediately as retryable rate limit without issuing a fallback request', async () => {
-    const { provider, calls } = setup(json({}, 429));
-    expect(await failure(provider.fetchActiveStoriesByHandle('design_hsbi', null, CREDS))).toMatchObject({ kind: 'rate_limited', retryable: true, status: 429 });
+  it('resolves user id via friendships/following without hitting web_profile_info', async () => {
+    const { provider, calls } = setup(json({ users: [{ pk: '777', username: 'design_hsbi' }], status: 'ok' }));
+    expect(await provider.resolveUserId('design_hsbi', CREDS)).toBe('777');
     expect(calls).toHaveLength(1);
+    expect(calls[0]!.url.pathname).toBe('/api/v1/friendships/12345678/following/');
   });
 });
 

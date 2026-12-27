@@ -23,11 +23,18 @@ const COOKIE = '55555%3AtopSECRETvalue%3A27';
 const COOKIE_2 = '66666%3AotherSECRETvalue%3A28';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const storiesPage = (reelsMedia: unknown[]) =>
+  new Response(
+    `<!DOCTYPE html><html><body><script type="application/json">${JSON.stringify({
+      xdt_api__v1__feed__reels_media: { reels_media: reelsMedia },
+    })}</script></body></html>`,
+    { status: 200, headers: { 'content-type': 'text/html' } },
+  );
 const CHECKPOINT = () => json({ message: 'checkpoint_required', status: 'fail' }, 400);
 const LOGGED_OUT = () => json({ message: 'login_required', status: 'fail' }, 401);
 const THROTTLED = () => json({ message: 'slow down' }, 429);
 
-/** Instagram's web API as seen through `fetch`; counts every request the real provider sends. */
+/** Instagram's web API & SSR stories pages as seen through `fetch`; counts every request the real provider sends. */
 class FakeInstagram {
   requests: string[] = [];
   cookies: string[] = [];
@@ -43,14 +50,18 @@ class FakeInstagram {
     this.cookies.push(new Headers(init.headers).get('cookie') ?? '');
     const override = await this.api?.(url);
     if (override) return override;
-    if (url.pathname.endsWith('/current_user/')) return json({ user: { username: 'dummy_hsbi', pk: '55555' }, status: 'ok' });
-    if (url.pathname.endsWith('/web_profile_info/')) {
-      const id = this.userIds[url.searchParams.get('username')!];
-      return id ? json({ data: { user: { id } }, status: 'ok' }) : json({ status: 'fail' }, 404);
+    if (url.pathname.endsWith('/reels_tray/')) {
+      return json({ tray: [], user: { username: 'dummy_hsbi', pk: '55555' }, status: 'ok' });
     }
-    const id = url.searchParams.get('reel_ids')!;
-    const items = this.stories[id];
-    return json({ reels: items ? { [id]: { id, items } } : {}, reels_media: [], status: 'ok' });
+    const storyMatch = /^\/stories\/([^/]+)\/$/.exec(url.pathname);
+    if (storyMatch) {
+      const handle = decodeURIComponent(storyMatch[1]!);
+      const id = this.userIds[handle];
+      if (!id) return new Response('<html>Not Found</html>', { status: 404 });
+      const items = this.stories[id];
+      return storiesPage(items ? [{ id, user: { pk: id, username: handle }, items }] : []);
+    }
+    return json({ status: 'fail' }, 404);
   }) as typeof fetch;
 }
 
@@ -147,7 +158,7 @@ describe('Instagram dual-mode sync and session routes', () => {
       ig.requests = [];
       ig.stories['1001'] = [story('901')];
       expect((await sync().syncAll()).channels[0]).toMatchObject({ newStories: 0, expiredStories: 1 });
-      expect(ig.requests).toEqual(['/api/v1/feed/reels_media/?reel_ids=1001']);
+      expect(ig.requests).toEqual(['/stories/design_hsbi/']);
       expect(activeIds('design_hsbi')).toEqual(['901']);
     });
 
@@ -287,8 +298,8 @@ describe('Instagram dual-mode sync and session routes', () => {
 
     it.each([
       ['HTTP 400', () => json({ message: `invalid reel ${COOKIE}`, status: 'fail' }, 400)],
-      ['a malformed answer', () => json({ status: 'ok' })],
-      ['unreadable items', () => json({ reels: { 1002: { items: [{ pk: '801', media_type: 2 }] } }, status: 'ok' })],
+      ['a malformed answer', () => new Response('<html>unexpected</html>', { status: 200 })],
+      ['unreadable items', () => storiesPage([{ id: '1002', items: [{ pk: '801', media_type: 2 }] }])],
     ] as const)('keeps polling the other channels when one answers with %s', async (_name, reply) => {
       useSession();
       enable('digital_hsbi', 'design_hsbi'); // digital_hsbi (1002) is polled first
@@ -296,7 +307,7 @@ describe('Instagram dual-mode sync and session routes', () => {
       await sync().syncAll();
 
       ig.stories['1001'] = [story('901')];
-      ig.api = (url) => (url.searchParams.get('reel_ids') === '1002' ? reply() : null);
+      ig.api = (url) => (url.pathname === '/stories/digital_hsbi/' ? reply() : null);
       const summary = await sync().syncAll();
       expect(summary).toMatchObject({ synced: 1, failed: 1, skipped: 0 });
       expect(summary.channels[0]).not.toHaveProperty('sessionFailure');
@@ -333,7 +344,7 @@ describe('Instagram dual-mode sync and session routes', () => {
       useSession();
       enable('design_hsbi', 'digital_hsbi');
       let answer!: (response: Response) => void;
-      ig.api = (url) => (url.pathname.endsWith('/web_profile_info/') ? new Promise((resolve) => { answer = resolve; }) : null);
+      ig.api = (url) => (url.pathname.startsWith('/stories/') ? new Promise((resolve) => { answer = resolve; }) : null);
       const running = sync().syncAll();
       await vi.waitFor(() => expect(ig.requests).toHaveLength(1));
       expect((await request('PUT', '/session', { cookie: COOKIE_2 })).json().dummySession.status).toBe('connected');
@@ -348,7 +359,7 @@ describe('Instagram dual-mode sync and session routes', () => {
       useSession();
       enable('design_hsbi', 'digital_hsbi');
       await Promise.all([sync().syncAll(), sync().syncAll({ force: true })]);
-      expect(ig.requests.filter((r) => r.includes('reels_media'))).toHaveLength(2);
+      expect(ig.requests.filter((r) => r.startsWith('/stories/'))).toHaveLength(2);
     });
   });
 
@@ -628,7 +639,7 @@ describe('Instagram dual-mode sync and session routes', () => {
       const saving = request('PUT', '/session', { cookie: COOKIE });
       await vi.waitFor(() => expect(ig.requests).toHaveLength(1));
       await request('DELETE', '/session');
-      answer(json({ user: { username: 'dummy_hsbi', pk: '55555' } }));
+      answer(json({ tray: [], user: { username: 'dummy_hsbi', pk: '55555' } }));
       expect((await saving).json().dummySession).toMatchObject({ configured: false, status: 'disconnected' });
     });
 

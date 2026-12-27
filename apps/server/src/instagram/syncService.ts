@@ -213,13 +213,11 @@ export class InstagramSyncService {
 
     const secrets = sessionSecrets(creds);
     try {
-      let webUserId = instagram.getChannelWebUserId(channelId);
-      if (!webUserId) {
-        webUserId = await dummyProvider.resolveUserId(channel.handle, creds);
-        // Stored at once: the profile lookup is the most strictly limited request and should happen only once.
+      const cachedWebUserId = instagram.getChannelWebUserId(channelId);
+      const { webUserId, stories } = await dummyProvider.fetchActiveStoriesByHandle(channel.handle, cachedWebUserId, creds);
+      if (webUserId && webUserId !== cachedWebUserId) {
         instagram.setChannelWebUserId(channelId, webUserId);
       }
-      const { stories } = await dummyProvider.fetchActiveStoriesByHandle(channel.handle, webUserId, creds);
       if (this.mode() !== 'session') return this.skipped(channelId, 'provider_changed');
       if (info.status !== 'connected' || info.error !== null) this.updateSession(sessionEnc, 'connected', null);
       return await this.applyPoll(channelId, stories, options.force === true, {

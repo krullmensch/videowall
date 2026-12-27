@@ -11,17 +11,16 @@ import {
 
 const WEB_BASE = 'https://www.instagram.com';
 const API_BASE = `${WEB_BASE}/api/v1`;
-const MOBILE_API_BASE = 'https://i.instagram.com/api/v1';
 /** Public app id of Instagram's own web client; its private API rejects requests without it. */
 const WEB_APP_ID = '936619743392459';
+const WEB_ASBD_ID = '129477';
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
-const DEFAULT_MOBILE_USER_AGENT =
-  'Instagram 302.0.0.23.109 Android (33/13; 420dpi; 1080x2400; samsung; SM-G991B; o1s; exynos2100; de_DE; 520105397)';
 const COMPANION_COOKIE_NAMES = ['mid', 'ig_did', 'datr', 'rur', 'ig_nrcb', 'wd'] as const;
 const MAX_INPUT_LENGTH = 16_384;
 const MAX_SESSION_ID_LENGTH = 1024;
 const MAX_COMPANION_COOKIE_LENGTH = 512;
+const MAX_JSON_WALK_DEPTH = 32;
 const RELOGIN_HINT = 'Bitte einen neuen Session-Cookie speichern.';
 
 /** Decrypted dummy-account session. Never log or return it; pass `sessionSecrets()` to `sanitizeSecrets()`. */
@@ -59,7 +58,7 @@ export interface DummySessionProvider {
     handle: string,
     cachedWebUserId: string | null,
     creds: DummySessionCredentials,
-  ): Promise<{ webUserId: string; stories: RemoteInstagramStory[] }>;
+  ): Promise<{ webUserId: string | null; stories: RemoteInstagramStory[] }>;
   downloadMedia(url: string, targetPath: string): Promise<void>;
 }
 
@@ -134,13 +133,15 @@ export function parseDummySessionInput(
   return { ok: true, credentials };
 }
 
-/** Highest-resolution https-capable rendition; Instagram does not guarantee an order. */
+/** Highest-resolution rendition (preferring full-frame portrait over square crops); falls back to first URL when dimensions are omitted. */
 function bestUrl(candidates: unknown): string | null {
-  let best: { url: string; width: number } | null = null;
+  let best: { url: string; area: number } | null = null;
   for (const candidate of Array.isArray(candidates) ? candidates : []) {
     if (!isRecord(candidate) || typeof candidate.url !== 'string' || !candidate.url) continue;
     const width = Number(candidate.width) || 0;
-    if (!best || width > best.width) best = { url: candidate.url, width };
+    const height = Number(candidate.height) || width;
+    const area = width * height;
+    if (!best || area > best.area) best = { url: candidate.url, area };
   }
   return best?.url ?? null;
 }
@@ -179,12 +180,49 @@ function toRemoteStory(item: unknown): RemoteInstagramStory | null {
   };
 }
 
+function findReelsMediaArray(node: unknown, depth = 0): unknown[] | null {
+  if (!node || typeof node !== 'object' || depth > MAX_JSON_WALK_DEPTH) return null;
+  if (!Array.isArray(node)) {
+    const rec = node as Record<string, unknown>;
+    const holder = rec.xdt_api__v1__feed__reels_media;
+    if (isRecord(holder) && Array.isArray(holder.reels_media)) return holder.reels_media;
+    for (const value of Object.values(rec)) {
+      const found = findReelsMediaArray(value, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const entry of node) {
+    const found = findReelsMediaArray(entry, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Extracts `xdt_api__v1__feed__reels_media.reels_media` embedded in Instagram's SSR stories HTML. */
+function extractReelsMediaFromHtml(html: string): unknown[] | null {
+  const scriptRegex = /<script\b[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRegex.exec(html)) !== null) {
+    const content = match[1];
+    if (!content || !content.includes('xdt_api__v1__feed__reels_media')) continue;
+    try {
+      const parsed: unknown = JSON.parse(content);
+      const reels = findReelsMediaArray(parsed);
+      if (reels) return reels;
+    } catch {
+      // Ignore unrelated malformed script blocks.
+    }
+  }
+  return null;
+}
+
 export interface DummySessionInstagramProviderOptions {
   fetchImpl?: typeof fetch;
   maxDownloadBytes?: number;
 }
 
-/** Reads public stories through Instagram's web API with the browser session of a dedicated dummy account. */
+/** Reads public stories through Instagram's web pages/API with the browser session of a dedicated dummy account. */
 export class DummySessionInstagramProvider implements DummySessionProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly maxDownloadBytes: number;
@@ -196,39 +234,51 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
 
   async verifySession(creds: DummySessionCredentials): Promise<{ username?: string; userId?: string }> {
     const label = 'Session-Prüfung';
-    let body: Record<string, unknown>;
-    try {
-      body = await this.requestJson(label, `${API_BASE}/accounts/current_user/?edit=true`, creds, 'web');
-    } catch (error) {
-      // Only a non-auth refusal of this endpoint (e.g. HTTP 302 to homepage or 400 "useragent mismatch") says nothing about the session.
-      const endpointRefused = error instanceof DummySessionError
-        && (error.kind === 'not_found' || error.kind === 'unexpected');
-      if (!endpointRefused || !creds.dsUserId) throw error;
-      // Stories require a login, unlike public profiles, so a well-formed answer proves the session.
-      await this.fetchReelItems(label, creds.dsUserId, creds);
-      return { userId: creds.dsUserId };
-    }
-    if (!isRecord(body.user)) throw this.unexpected(label);
+    // `reels_tray` requires a valid logged-in session and returns 200 JSON (whereas `current_user` redirects on web).
+    const body = await this.requestJson(label, `${API_BASE}/feed/reels_tray/`, creds);
+    if (!Array.isArray(body.tray)) throw this.unexpected(label);
     const result: { username?: string; userId?: string } = {};
-    if (typeof body.user.username === 'string' && body.user.username) result.username = body.user.username;
-    const id = userId(body.user.pk) ?? creds.dsUserId;
+    if (isRecord(body.user) && typeof body.user.username === 'string' && body.user.username) {
+      result.username = body.user.username;
+    }
+    const id = (isRecord(body.user) ? userId(body.user.pk) : null) ?? creds.dsUserId;
     if (id) result.userId = id;
     return result;
   }
 
   async resolveUserId(handle: string, creds: DummySessionCredentials): Promise<string> {
     const label = 'Profil-Abruf';
+    const normalizedHandle = handle.toLowerCase();
+    // 1. Check the dummy account's following list (not rate-limited on datacenter IPs).
+    if (creds.dsUserId) {
+      try {
+        const body = await this.requestJson(
+          label,
+          `${API_BASE}/friendships/${encodeURIComponent(creds.dsUserId)}/following/?count=100`,
+          creds,
+        );
+        if (Array.isArray(body.users)) {
+          for (const entry of body.users) {
+            if (!isRecord(entry) || typeof entry.username !== 'string') continue;
+            if (entry.username.toLowerCase() !== normalizedHandle) continue;
+            const id = userId(entry.pk) ?? userId(entry.id);
+            if (id) return id;
+          }
+        }
+      } catch (error) {
+        if (error instanceof DummySessionError && (error.kind === 'expired' || error.kind === 'checkpoint' || error.kind === 'rate_limited')) {
+          throw error;
+        }
+      }
+    }
+    // 2. Fallback: web_profile_info.
     const notFound = (status: number) =>
       new DummySessionError('not_found', `Instagram-Profil @${handle} nicht gefunden (umbenannt oder gelöscht?).`, status);
     let body: Record<string, unknown>;
     try {
-      body = await this.requestJson(label, `${API_BASE}/users/web_profile_info/?username=${encodeURIComponent(handle)}`, creds, 'web');
+      body = await this.requestJson(label, `${API_BASE}/users/web_profile_info/?username=${encodeURIComponent(handle)}`, creds);
     } catch (error) {
       if (error instanceof DummySessionError && error.kind === 'not_found') throw notFound(error.status);
-      if (error instanceof DummySessionError && error.kind === 'unexpected') {
-        const fallbackId = await this.resolveUserIdFromHtml(label, handle, creds);
-        if (fallbackId) return fallbackId;
-      }
       throw error;
     }
     if (!isRecord(body.data)) throw this.unexpected(label);
@@ -238,69 +288,72 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
     return id;
   }
 
-  private async resolveUserIdFromHtml(label: string, handle: string, creds: DummySessionCredentials): Promise<string | null> {
-    const secrets = sessionSecrets(creds);
-    try {
-      const init: RequestInit = {
-        headers: {
-          ...this.headers(creds, 'web'),
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        },
-        redirect: 'manual',
-      };
-      const response = await sendRequest(
-        this.fetchImpl,
-        label,
-        `${WEB_BASE}/${encodeURIComponent(handle)}/`,
-        init,
-        API_TIMEOUT_MS,
-        secrets,
-      );
-      if (!response.ok) return null;
-      const html = await response.text();
-      const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const match =
-        /"profile_id":"(\d+)"/.exec(html) ??
-        /profilePage_(\d+)/.exec(html) ??
-        new RegExp(`"id":"(\\d+)"[^}]{0,200}"username":"${escaped}"`, 'i').exec(html);
-      return match?.[1] ?? null;
-    } catch {
-      return null;
-    }
-  }
-
+  /**
+   * Fetches active stories directly from the SSR stories page (`www.instagram.com/stories/<handle>/`),
+   * which embeds `xdt_api__v1__feed__reels_media` in one request without hitting the 429-throttled profile API.
+   */
   async fetchActiveStoriesByHandle(
     handle: string,
     cachedWebUserId: string | null,
     creds: DummySessionCredentials,
-  ): Promise<{ webUserId: string; stories: RemoteInstagramStory[] }> {
+  ): Promise<{ webUserId: string | null; stories: RemoteInstagramStory[] }> {
     const label = 'Story-Abruf';
-    const webUserId = cachedWebUserId ?? (await this.resolveUserId(handle, creds));
-    const items = await this.fetchReelItems(label, webUserId, creds);
-    const stories = items.map(toRemoteStory).filter((story) => story !== null);
-    // Not one readable item means the format changed, not that the stories are gone.
-    if (items.length > 0 && stories.length === 0) throw this.unexpected(label);
-    return { webUserId, stories };
-  }
+    const secrets = sessionSecrets(creds);
+    const url = `${WEB_BASE}/stories/${encodeURIComponent(handle)}/`;
+    let response: Response;
+    let html: string;
+    try {
+      const init: RequestInit = { headers: this.docHeaders(creds), redirect: 'manual' };
+      response = await sendRequest(this.fetchImpl, label, url, init, API_TIMEOUT_MS, secrets);
+      html = await response.text();
+    } catch (error) {
+      const message = error instanceof InstagramApiError ? error.message : `${label}: Verbindung zu Instagram abgebrochen.`;
+      throw new DummySessionError('transient', message);
+    }
 
-  /** Raw story items of a user; missing stories are expired by the caller, so malformed answers throw, never yield []. */
-  private async fetchReelItems(label: string, webUserId: string, creds: DummySessionCredentials): Promise<unknown[]> {
-    const body = await this.requestJson(
-      label,
-      `${MOBILE_API_BASE}/feed/reels_media/?reel_ids=${encodeURIComponent(webUserId)}`,
-      creds,
-      'mobile',
-    );
-    const reels = isRecord(body.reels)
-      ? Object.entries(body.reels)
-      : Array.isArray(body.reels_media)
-        ? body.reels_media.map((reel): [string, unknown] => [isRecord(reel) ? String(reel.id) : '', reel])
-        : null;
-    if (!reels) throw this.unexpected(label);
-    if (reels.length === 0) return [];
-    const reel = reels.find(([id]) => id === webUserId)?.[1];
+    const kind = classifyHtml(response, html);
+    if (kind === 'not_found') {
+      throw new DummySessionError('not_found', `Instagram-Profil @${handle} nicht gefunden (umbenannt oder gelöscht?).`, response.status);
+    }
+    if (kind) {
+      throw new DummySessionError(kind, `${label}: ${KIND_MESSAGES[kind]} (HTTP ${response.status})`, response.status);
+    }
+
+    const reels = extractReelsMediaFromHtml(html);
+    if (!reels) {
+      if (/\/(?:challenge|checkpoint|accounts\/suspended)\b|"checkpoint_required"|"challenge_required"/.test(html)) {
+        throw new DummySessionError('checkpoint', `${label}: ${KIND_MESSAGES.checkpoint} (HTTP ${response.status})`, response.status);
+      }
+      if (/\/accounts\/login\b|\bnot-logged-in\b/.test(html)) {
+        throw new DummySessionError('expired', `${label}: ${KIND_MESSAGES.expired} (HTTP ${response.status})`, response.status);
+      }
+      if (/PolarisErrorRoot|Page Not Found|Sorry, this page isn&#039;t available|Diese Seite ist leider nicht verfügbar/i.test(html)) {
+        throw new DummySessionError('not_found', `Instagram-Profil @${handle} nicht gefunden (umbenannt oder gelöscht?).`, response.status);
+      }
+      throw this.unexpected(label, response.status);
+    }
+
+    if (reels.length === 0) {
+      return { webUserId: cachedWebUserId, stories: [] };
+    }
+
+    const normalizedHandle = handle.toLowerCase();
+    const reel =
+      reels.find((entry) => {
+        if (!isRecord(entry)) return false;
+        if (isRecord(entry.user) && typeof entry.user.username === 'string' && entry.user.username.toLowerCase() === normalizedHandle) {
+          return true;
+        }
+        return Boolean(cachedWebUserId && userId(entry.id) === cachedWebUserId);
+      }) ?? reels[0];
+
     if (!isRecord(reel) || !Array.isArray(reel.items)) throw this.unexpected(label);
-    return reel.items;
+    const resolvedId =
+      userId(reel.id) ?? (isRecord(reel.user) ? userId(reel.user.pk) ?? userId(reel.user.id) : null) ?? cachedWebUserId;
+    const stories = reel.items.map(toRemoteStory).filter((story) => story !== null);
+    // Not one readable item means the format changed, not that the stories are gone.
+    if (reel.items.length > 0 && stories.length === 0) throw this.unexpected(label);
+    return { webUserId: resolvedId, stories };
   }
 
   /** Media live on Instagram's CDN with signed URLs; the session cookie is deliberately not sent there. */
@@ -310,7 +363,7 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
 
   // ------------------------------------------------------------------ helpers
 
-  private headers(creds: DummySessionCredentials, mode: 'web' | 'mobile'): Record<string, string> {
+  private cookieHeader(creds: DummySessionCredentials): string {
     const cookies = [`sessionid=${creds.sessionId}`];
     if (creds.dsUserId) cookies.push(`ds_user_id=${creds.dsUserId}`);
     if (creds.csrfToken) cookies.push(`csrftoken=${creds.csrfToken}`);
@@ -319,15 +372,35 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
         cookies.push(`${name}=${value}`);
       }
     }
+    return cookies.join('; ');
+  }
+
+  private apiHeaders(creds: DummySessionCredentials): Record<string, string> {
     return {
       Accept: '*/*',
       'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
-      'User-Agent': creds.userAgent ?? (mode === 'mobile' ? DEFAULT_MOBILE_USER_AGENT : DEFAULT_USER_AGENT),
+      'User-Agent': creds.userAgent ?? DEFAULT_USER_AGENT,
       'x-ig-app-id': WEB_APP_ID,
+      'x-asbd-id': WEB_ASBD_ID,
       'x-requested-with': 'XMLHttpRequest',
+      'Sec-Fetch-Dest': 'empty',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Site': 'same-origin',
       Referer: `${WEB_BASE}/`,
-      Cookie: cookies.join('; '),
+      Cookie: this.cookieHeader(creds),
       ...(creds.csrfToken ? { 'x-csrftoken': creds.csrfToken } : {}),
+    };
+  }
+
+  private docHeaders(creds: DummySessionCredentials): Record<string, string> {
+    return {
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
+      'User-Agent': creds.userAgent ?? DEFAULT_USER_AGENT,
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': 'none',
+      Cookie: this.cookieHeader(creds),
     };
   }
 
@@ -335,18 +408,13 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
     return new DummySessionError('unexpected', `${label}: unerwartete Antwort von Instagram.`, status);
   }
 
-  private async requestJson(
-    label: string,
-    url: string,
-    creds: DummySessionCredentials,
-    mode: 'web' | 'mobile',
-  ): Promise<Record<string, unknown>> {
+  private async requestJson(label: string, url: string, creds: DummySessionCredentials): Promise<Record<string, unknown>> {
     const secrets = sessionSecrets(creds);
     let response: Response;
     let text: string;
     try {
       // `manual`: a redirect to the login or challenge page is the answer, not something to follow.
-      const init: RequestInit = { headers: this.headers(creds, mode), redirect: 'manual' };
+      const init: RequestInit = { headers: this.apiHeaders(creds), redirect: 'manual' };
       response = await sendRequest(this.fetchImpl, label, url, init, API_TIMEOUT_MS, secrets);
       text = await response.text();
     } catch (error) {
@@ -381,13 +449,43 @@ const KIND_MESSAGES: Record<DummySessionErrorKind, string> = {
   unexpected: 'Instagram hat die Anfrage abgelehnt',
 };
 
-/** Failure class of a response, `null` when it is usable. Explicit markers beat the bare HTTP status. */
+/** Instagram redirects logged-out web API and `/stories/` requests either to `/accounts/login/` or the root homepage. */
+function isExpiredRedirect(location: string): boolean {
+  if (/\/accounts\/login\b/.test(location)) return true;
+  if (!location) return false;
+  try {
+    const parsed = new URL(location, WEB_BASE);
+    return parsed.origin === WEB_BASE && (parsed.pathname === '/' || parsed.pathname === '');
+  } catch {
+    return false;
+  }
+}
+
+/** Failure class of an SSR HTML response, `null` when HTTP 200 HTML can be parsed. */
+function classifyHtml(response: Response, text: string): DummySessionErrorKind | null {
+  const { status } = response;
+  if (status >= 300 && status < 400) {
+    const location = response.headers.get('location') ?? '';
+    if (/\/(?:challenge|checkpoint|accounts\/suspended)\b/.test(location)) return 'checkpoint';
+    return isExpiredRedirect(location) ? 'expired' : 'unexpected';
+  }
+  if (!response.ok) {
+    let parsed: unknown = null;
+    if (text.trimStart().startsWith('{')) {
+      try { parsed = JSON.parse(text); } catch { /* not JSON */ }
+    }
+    return classify(response, isRecord(parsed) ? parsed : null, text);
+  }
+  return null;
+}
+
+/** Failure class of a JSON API response, `null` when it is usable. Explicit markers beat the bare HTTP status. */
 function classify(response: Response, body: Record<string, unknown> | null, text: string): DummySessionErrorKind | null {
   const { status } = response;
   if (status >= 300 && status < 400) {
     const location = response.headers.get('location') ?? '';
     if (/\/(?:challenge|checkpoint|accounts\/suspended)\b/.test(location)) return 'checkpoint';
-    return /\/accounts\/login\b/.test(location) ? 'expired' : 'unexpected';
+    return isExpiredRedirect(location) ? 'expired' : 'unexpected';
   }
   const failed = !response.ok || body?.status === 'fail';
   if (body && failed) {
