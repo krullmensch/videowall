@@ -162,9 +162,9 @@ export function InstagramSessionPanel({
           />
         </label>
         <ol className={cn(styles.text, 'list-decimal space-y-1 pl-5 text-zinc-400')}>
-          <li>Im Browser auf instagram.com mit dem Dummy-Account anmelden und angemeldet bleiben.</li>
-          <li>Entwicklertools (F12) öffnen: Application bzw. Web-Speicher, dann Cookies, dann instagram.com.</li>
-          <li>Den Wert von „sessionid“ kopieren und hier einfügen.</li>
+          <li>Im Browser auf instagram.com mit einem reinen Dummy-Account anmelden (keinen persönlichen Account nutzen) und angemeldet bleiben.</li>
+          <li>Entwicklertools (F12) → Netzwerk-Tab öffnen, Seite neu laden und eine Anfrage an instagram.com anklicken.</li>
+          <li>Den gesamten Request-Header „cookie“ (inkl. sessionid, csrftoken, mid, datr) kopieren und hier einfügen (alternativ reicht auch nur der Wert von „sessionid“).</li>
         </ol>
         <div className="flex flex-wrap gap-2">
           <button type="submit" disabled={locked || !cookie.trim()} className={styles.primary}>

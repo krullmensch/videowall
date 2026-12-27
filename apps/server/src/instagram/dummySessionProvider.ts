@@ -11,12 +11,17 @@ import {
 
 const WEB_BASE = 'https://www.instagram.com';
 const API_BASE = `${WEB_BASE}/api/v1`;
+const MOBILE_API_BASE = 'https://i.instagram.com/api/v1';
 /** Public app id of Instagram's own web client; its private API rejects requests without it. */
 const WEB_APP_ID = '936619743392459';
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+const DEFAULT_MOBILE_USER_AGENT =
+  'Instagram 302.0.0.23.109 Android (33/13; 420dpi; 1080x2400; samsung; SM-G991B; o1s; exynos2100; de_DE; 520105397)';
+const COMPANION_COOKIE_NAMES = ['mid', 'ig_did', 'datr', 'rur', 'ig_nrcb', 'wd'] as const;
 const MAX_INPUT_LENGTH = 16_384;
 const MAX_SESSION_ID_LENGTH = 1024;
+const MAX_COMPANION_COOKIE_LENGTH = 512;
 const RELOGIN_HINT = 'Bitte einen neuen Session-Cookie speichern.';
 
 /** Decrypted dummy-account session. Never log or return it; pass `sessionSecrets()` to `sanitizeSecrets()`. */
@@ -26,6 +31,8 @@ export interface DummySessionCredentials {
   csrfToken?: string;
   dsUserId?: string;
   userAgent?: string;
+  /** Safe companion cookies extracted from a full browser `Cookie:` header (mid, ig_did, datr, rur, …). */
+  extraCookies?: Record<string, string>;
 }
 
 /**
@@ -69,7 +76,10 @@ function safeDecode(value: string): string | null {
 
 /** Everything that must be masked in text derived from a request made with these credentials. */
 export function sessionSecrets(creds: DummySessionCredentials): string[] {
-  return [creds.sessionId, safeDecode(creds.sessionId) ?? '', creds.csrfToken ?? ''].filter((secret) => secret !== '');
+  const extras = creds.extraCookies ? Object.values(creds.extraCookies) : [];
+  return [creds.sessionId, safeDecode(creds.sessionId) ?? '', creds.csrfToken ?? '', ...extras].filter(
+    (secret) => secret !== '',
+  );
 }
 
 /** Cookies of a pasted `Cookie:` header (first occurrence wins), without surrounding quotes. */
@@ -111,6 +121,16 @@ export function parseDummySessionInput(
   if (/^[A-Za-z0-9_-]{1,256}$/.test(csrfToken)) credentials.csrfToken = csrfToken;
   const dsUserId = cookies?.get('ds_user_id') ?? '';
   credentials.dsUserId = /^\d+$/.test(dsUserId) ? dsUserId : match[1]!;
+  if (cookies) {
+    const extraCookies: Record<string, string> = {};
+    for (const name of COMPANION_COOKIE_NAMES) {
+      const val = cookies.get(name) ?? '';
+      if (val.length >= 1 && val.length <= MAX_COMPANION_COOKIE_LENGTH && /^[A-Za-z0-9%:_.~+/=\\,-]+$/.test(val)) {
+        extraCookies[name] = val;
+      }
+    }
+    if (Object.keys(extraCookies).length > 0) credentials.extraCookies = extraCookies;
+  }
   return { ok: true, credentials };
 }
 
@@ -178,11 +198,11 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
     const label = 'Session-Prüfung';
     let body: Record<string, unknown>;
     try {
-      body = await this.requestJson(label, '/accounts/current_user/?edit=true', creds);
+      body = await this.requestJson(label, `${API_BASE}/accounts/current_user/?edit=true`, creds, 'web');
     } catch (error) {
-      // Only a refusal of this particular endpoint (e.g. "useragent mismatch") says nothing about the session.
+      // Only a non-auth refusal of this endpoint (e.g. HTTP 302 to homepage or 400 "useragent mismatch") says nothing about the session.
       const endpointRefused = error instanceof DummySessionError
-        && (error.kind === 'not_found' || error.kind === 'unexpected') && error.status >= 400;
+        && (error.kind === 'not_found' || error.kind === 'unexpected');
       if (!endpointRefused || !creds.dsUserId) throw error;
       // Stories require a login, unlike public profiles, so a well-formed answer proves the session.
       await this.fetchReelItems(label, creds.dsUserId, creds);
@@ -202,9 +222,13 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
       new DummySessionError('not_found', `Instagram-Profil @${handle} nicht gefunden (umbenannt oder gelöscht?).`, status);
     let body: Record<string, unknown>;
     try {
-      body = await this.requestJson(label, `/users/web_profile_info/?username=${encodeURIComponent(handle)}`, creds);
+      body = await this.requestJson(label, `${API_BASE}/users/web_profile_info/?username=${encodeURIComponent(handle)}`, creds, 'web');
     } catch (error) {
       if (error instanceof DummySessionError && error.kind === 'not_found') throw notFound(error.status);
+      if (error instanceof DummySessionError && error.kind === 'unexpected') {
+        const fallbackId = await this.resolveUserIdFromHtml(label, handle, creds);
+        if (fallbackId) return fallbackId;
+      }
       throw error;
     }
     if (!isRecord(body.data)) throw this.unexpected(label);
@@ -212,6 +236,37 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
     const id = isRecord(body.data.user) ? userId(body.data.user.id) : null;
     if (!id) throw this.unexpected(label);
     return id;
+  }
+
+  private async resolveUserIdFromHtml(label: string, handle: string, creds: DummySessionCredentials): Promise<string | null> {
+    const secrets = sessionSecrets(creds);
+    try {
+      const init: RequestInit = {
+        headers: {
+          ...this.headers(creds, 'web'),
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+        redirect: 'manual',
+      };
+      const response = await sendRequest(
+        this.fetchImpl,
+        label,
+        `${WEB_BASE}/${encodeURIComponent(handle)}/`,
+        init,
+        API_TIMEOUT_MS,
+        secrets,
+      );
+      if (!response.ok) return null;
+      const html = await response.text();
+      const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match =
+        /"profile_id":"(\d+)"/.exec(html) ??
+        /profilePage_(\d+)/.exec(html) ??
+        new RegExp(`"id":"(\\d+)"[^}]{0,200}"username":"${escaped}"`, 'i').exec(html);
+      return match?.[1] ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async fetchActiveStoriesByHandle(
@@ -230,7 +285,12 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
 
   /** Raw story items of a user; missing stories are expired by the caller, so malformed answers throw, never yield []. */
   private async fetchReelItems(label: string, webUserId: string, creds: DummySessionCredentials): Promise<unknown[]> {
-    const body = await this.requestJson(label, `/feed/reels_media/?reel_ids=${encodeURIComponent(webUserId)}`, creds);
+    const body = await this.requestJson(
+      label,
+      `${MOBILE_API_BASE}/feed/reels_media/?reel_ids=${encodeURIComponent(webUserId)}`,
+      creds,
+      'mobile',
+    );
     const reels = isRecord(body.reels)
       ? Object.entries(body.reels)
       : Array.isArray(body.reels_media)
@@ -250,14 +310,19 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
 
   // ------------------------------------------------------------------ helpers
 
-  private headers(creds: DummySessionCredentials): Record<string, string> {
+  private headers(creds: DummySessionCredentials, mode: 'web' | 'mobile'): Record<string, string> {
     const cookies = [`sessionid=${creds.sessionId}`];
     if (creds.dsUserId) cookies.push(`ds_user_id=${creds.dsUserId}`);
     if (creds.csrfToken) cookies.push(`csrftoken=${creds.csrfToken}`);
+    if (creds.extraCookies) {
+      for (const [name, value] of Object.entries(creds.extraCookies)) {
+        cookies.push(`${name}=${value}`);
+      }
+    }
     return {
       Accept: '*/*',
       'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
-      'User-Agent': creds.userAgent ?? DEFAULT_USER_AGENT,
+      'User-Agent': creds.userAgent ?? (mode === 'mobile' ? DEFAULT_MOBILE_USER_AGENT : DEFAULT_USER_AGENT),
       'x-ig-app-id': WEB_APP_ID,
       'x-requested-with': 'XMLHttpRequest',
       Referer: `${WEB_BASE}/`,
@@ -270,14 +335,19 @@ export class DummySessionInstagramProvider implements DummySessionProvider {
     return new DummySessionError('unexpected', `${label}: unerwartete Antwort von Instagram.`, status);
   }
 
-  private async requestJson(label: string, path: string, creds: DummySessionCredentials): Promise<Record<string, unknown>> {
+  private async requestJson(
+    label: string,
+    url: string,
+    creds: DummySessionCredentials,
+    mode: 'web' | 'mobile',
+  ): Promise<Record<string, unknown>> {
     const secrets = sessionSecrets(creds);
     let response: Response;
     let text: string;
     try {
       // `manual`: a redirect to the login or challenge page is the answer, not something to follow.
-      const init: RequestInit = { headers: this.headers(creds), redirect: 'manual' };
-      response = await sendRequest(this.fetchImpl, label, `${API_BASE}${path}`, init, API_TIMEOUT_MS, secrets);
+      const init: RequestInit = { headers: this.headers(creds, mode), redirect: 'manual' };
+      response = await sendRequest(this.fetchImpl, label, url, init, API_TIMEOUT_MS, secrets);
       text = await response.text();
     } catch (error) {
       const message = error instanceof InstagramApiError ? error.message : `${label}: Verbindung zu Instagram abgebrochen.`;

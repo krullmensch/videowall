@@ -534,7 +534,12 @@ describe('Instagram dual-mode sync and session routes', () => {
       const { sessionEnc } = repo().getDummySessionRecord();
       expect(sessionEnc).toMatch(/^v1:/);
       expect(sessionEnc).not.toContain('SECRET');
-      expect(JSON.parse(new TokenCrypto(ENC_KEY).decrypt(sessionEnc!))).toEqual({ sessionId: COOKIE, csrfToken: 'csrfSECRET', dsUserId: '55555' });
+      expect(JSON.parse(new TokenCrypto(ENC_KEY).decrypt(sessionEnc!))).toEqual({
+        sessionId: COOKIE,
+        csrfToken: 'csrfSECRET',
+        dsUserId: '55555',
+        extraCookies: { mid: 'x' },
+      });
       const overview = await request('GET', '');
       expect(overview.body).not.toContain('SECRET');
       expect(overview.body).not.toContain(sessionEnc!);

@@ -56,10 +56,21 @@ describe('parseDummySessionInput', () => {
     });
   });
 
-  it('extracts sessionid, csrftoken and ds_user_id from a full Cookie header', () => {
-    const expected = { ok: true, credentials: { sessionId: '12345%3Afoo', csrfToken: 'xyz', dsUserId: '999' } };
-    expect(parseDummySessionInput('csrftoken=xyz; sessionid=12345%3Afoo; ds_user_id=999')).toEqual(expected);
-    expect(parseDummySessionInput('Cookie: mid=a=b; csrftoken=xyz; ds_user_id=999; sessionid="12345%3Afoo"; rur="X\\054"')).toEqual(expected);
+  it('extracts sessionid, csrftoken, ds_user_id and safe companion cookies from a full Cookie header', () => {
+    expect(parseDummySessionInput('csrftoken=xyz; sessionid=12345%3Afoo; ds_user_id=999')).toEqual({
+      ok: true, credentials: { sessionId: '12345%3Afoo', csrfToken: 'xyz', dsUserId: '999' },
+    });
+    expect(
+      parseDummySessionInput('Cookie: mid=a=b; ig_did=DID-123; datr=DATR_1; csrftoken=xyz; ds_user_id=999; sessionid="12345%3Afoo"; rur="RUR_054"; unknown_x=skip'),
+    ).toEqual({
+      ok: true,
+      credentials: {
+        sessionId: '12345%3Afoo',
+        csrfToken: 'xyz',
+        dsUserId: '999',
+        extraCookies: { mid: 'a=b', ig_did: 'DID-123', datr: 'DATR_1', rur: 'RUR_054' },
+      },
+    });
   });
 
   it('derives ds_user_id when the header lacks it and drops an unusable csrftoken', () => {
@@ -116,10 +127,27 @@ describe('DummySessionInstagramProvider.verifySession', () => {
 
   const REFUSED = () => json({ message: 'useragent mismatch', status: 'fail' }, 400);
 
-  it('falls back to the login-only story endpoint when the account endpoint is refused for other reasons', async () => {
-    const { provider, calls } = setup(REFUSED(), json({ reels: {}, reels_media: [], status: 'ok' }));
-    expect(await provider.verifySession(CREDS)).toEqual({ userId: '12345678' });
-    expect(calls[1]!.url.pathname + calls[1]!.url.search).toBe('/api/v1/feed/reels_media/?reel_ids=12345678');
+  it('falls back to i.instagram.com reels_media when current_user is refused with HTTP 400 or HTTP 302 to homepage', async () => {
+    for (const firstReply of [REFUSED(), redirect('https://www.instagram.com/')]) {
+      const { provider, calls } = setup(firstReply, json({ reels: {}, reels_media: [], status: 'ok' }));
+      expect(await provider.verifySession(CREDS)).toEqual({ userId: '12345678' });
+      expect(calls[1]!.url.origin + calls[1]!.url.pathname + calls[1]!.url.search).toBe(
+        'https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=12345678',
+      );
+      expect(calls[1]!.headers.get('user-agent')).toMatch(/^Instagram /);
+    }
+  });
+
+  it('sends companion cookies and scrubs them from error messages', async () => {
+    const credsWithExtras: DummySessionCredentials = {
+      ...CREDS,
+      extraCookies: { mid: 'MID_SECRET_1', datr: 'DATR_SECRET_2' },
+    };
+    const { provider, calls } = setup(json({ message: 'bad MID_SECRET_1 DATR_SECRET_2', status: 'fail' }, 401));
+    const err = await failure(provider.verifySession(credsWithExtras));
+    expect(calls[0]!.headers.get('cookie')).toContain('mid=MID_SECRET_1; datr=DATR_SECRET_2');
+    expect(err.message).not.toContain('MID_SECRET_1');
+    expect(err.message).not.toContain('DATR_SECRET_2');
   });
 
   it.each<[string, Reply, string]>([
@@ -267,9 +295,26 @@ describe('DummySessionInstagramProvider.fetchActiveStoriesByHandle', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('reports HTTP 429 as retryable rate limit', async () => {
-    const { provider } = setup(json({}, 429));
-    expect(await failure(provider.fetchActiveStoriesByHandle('design_hsbi', '777', CREDS))).toMatchObject({ kind: 'rate_limited', retryable: true, status: 429 });
+  it('falls back to profile HTML id extraction when web_profile_info returns an unexpected refusal', async () => {
+    const { provider, calls } = setup(
+      redirect('https://www.instagram.com/'),
+      html('<html><script>{"profile_id":"777"}</script></html>'),
+      reels([video]),
+    );
+    const result = await provider.fetchActiveStoriesByHandle('design_hsbi', null, CREDS);
+    expect(calls.map((c) => c.url.origin + c.url.pathname)).toEqual([
+      'https://www.instagram.com/api/v1/users/web_profile_info/',
+      'https://www.instagram.com/design_hsbi/',
+      'https://i.instagram.com/api/v1/feed/reels_media/',
+    ]);
+    expect(result.webUserId).toBe('777');
+    expect(result.stories).toHaveLength(1);
+  });
+
+  it('reports HTTP 429 immediately as retryable rate limit without issuing a fallback request', async () => {
+    const { provider, calls } = setup(json({}, 429));
+    expect(await failure(provider.fetchActiveStoriesByHandle('design_hsbi', null, CREDS))).toMatchObject({ kind: 'rate_limited', retryable: true, status: 429 });
+    expect(calls).toHaveLength(1);
   });
 });
 
